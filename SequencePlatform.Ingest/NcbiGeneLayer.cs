@@ -34,8 +34,9 @@ namespace SequencePlatform.Ingest
     /// <param name="Proteins">One per gene of <paramref name="Genes"/>, in its order; kept in memory only.</param>
     /// <param name="AllProteins">Every kept coding sequence's protein, under 50 aa too, as the 4-mers count them.</param>
     /// <param name="Names">NCBI's protein name of each gene of <paramref name="Genes"/>, in its order (<see cref="GeneNames"/>).</param>
+    /// <param name="Codon">The same genes on the codon layer (W3b phase 6e), stored beside the classic rows and marked done for the codon pass.</param>
     internal sealed record EukaryoteGenes(ZCurveGeneProfile Genes, List<string> Proteins, List<string> AllProteins, List<string> SequenceNames,
-        CdsTally Tally, byte[] CdsSha256, string?[] Names);
+        CdsTally Tally, byte[] CdsSha256, string?[] Names, ZCurveCodonProfile Codon);
 
     /// <summary>What the pass did with one record.</summary>
     internal sealed record EukaryoteGeneResult(PendingEukaryote Record, string Status, string Note, EukaryoteGenes? Layer = null, int MaxBucketBytes = 0);
@@ -362,7 +363,8 @@ namespace SequencePlatform.Ingest
                 proteinAt.TryAdd((number[c.SequenceName], c.Start, c.End, c.Reverse), protein);
             }
             var proteins = genes.Genes.Select(g => proteinAt[(g.Chromosome, g.Start, g.End, g.Reverse)]).ToList();
-            return new EukaryoteGenes(genes, proteins, all, names, tally, sha256, GeneNames.Match(genes, ProductsByPlace(kept, nuclear)).Names);
+            return new EukaryoteGenes(genes, proteins, all, names, tally, sha256, GeneNames.Match(genes, ProductsByPlace(kept, nuclear)).Names,
+                ComputeCodon(kept, nuclear, table).Genes);
         }
 
         /// <summary>The sequences that carry a kept gene, in assembly order, and each one's number in that order (the genes' Chromosome).</summary>
@@ -445,6 +447,9 @@ namespace SequencePlatform.Ingest
             await using var transaction = await connection.BeginTransactionAsync();
             if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Genes))
                 throw new InvalidOperationException($"A gene profile bucket of record {sequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
+            if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Codon))
+                throw new InvalidOperationException($"A codon gene profile bucket of record {sequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
+            await GeneCodonPass.WriteAsync(connection, transaction, sequenceId, GeneCodonPass.Done, null);
             foreach (var k in ProteinKmers.Ks)
                 await ProteinKmers.WriteAsync(connection, transaction, sequenceId, k, ProteinKmers.Done, layer.Genes.Genes.Count,
                     AminoAcidKmers.Count(layer.AllProteins, k));

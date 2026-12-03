@@ -10,6 +10,9 @@ using SequenceAnalyses;
 // (RBH) under the platform's candidate rule (>= 500 aa: long genes; else within +-10% of length). Judged by NCBI's protein names:
 // pass if >= 70% of RBH pairs with informative names on both sides share the normalized name, in both pairs. Reported with the chance
 // rate (a random candidate under the same rule sharing the name) and an amino-acid 4-mer cosine RBH as a sequence-based reference.
+// Codon arm (W3b phase 6c, 2026-12-03): the same RBH by the codon layer's score (ZCurveCodonProfile, 27 int8 numbers per window), method
+// "zcodon". Rule fixed before its run: GeneMatching moves to the codon layer if its share of same-named RBH pairs (all lengths) is >= 70%
+// and at most 1 point under the classic score's, in both pairs.
 var folder = args.Length > 0 ? args[0] : "data/genomes/eukaryotes";
 var output = args.Length > 1 ? args[1] : "results/GeneMatch_Check.csv";
 var pairs = new[]
@@ -26,18 +29,25 @@ foreach (var (label, a, b) in pairs)
     var profileA = Profile(genesA); var profileB = Profile(genesB);
     var queryA = genesA.Select(g => ZCurveGeneProfile.QueryFromGene(g.Dna)).ToArray();
     var queryB = genesB.Select(g => ZCurveGeneProfile.QueryFromGene(g.Dna)).ToArray();
+    var codonA = CodonProfile(genesA); var codonB = CodonProfile(genesB);
+    var codonQueryA = genesA.Select(g => ZCurveCodonProfile.QueryFromGene(g.Dna)).ToArray();
+    var codonQueryB = genesB.Select(g => ZCurveCodonProfile.QueryFromGene(g.Dna)).ToArray();
 
     var stopwatch = System.Diagnostics.Stopwatch.StartNew();
     var zAB = Best(genesA, genesB, (i, j) => profileB.Score(queryA[i], j));
     var zBA = Best(genesB, genesA, (j, i) => profileA.Score(queryB[j], i));
     Console.WriteLine($"  z-curve scores {stopwatch.Elapsed.TotalSeconds:F0} s");
     stopwatch.Restart();
+    var cAB = Best(genesA, genesB, (i, j) => codonB.Score(codonQueryA[i], j));
+    var cBA = Best(genesB, genesA, (j, i) => codonA.Score(codonQueryB[j], i));
+    Console.WriteLine($"  codon scores {stopwatch.Elapsed.TotalSeconds:F0} s");
+    stopwatch.Restart();
     var kA = genesA.Select(g => Kmers(g.Protein)).ToArray(); var kB = genesB.Select(g => Kmers(g.Protein)).ToArray();
     var kAB = Best(genesA, genesB, (i, j) => Cosine(kA[i], kB[j]));
     var kBA = Best(genesB, genesA, (j, i) => Cosine(kB[j], kA[i]));
     Console.WriteLine($"  4-mer scores {stopwatch.Elapsed.TotalSeconds:F0} s");
 
-    foreach (var (method, ab, ba) in new[] { ("zcurve", zAB, zBA), ("aa4mer", kAB, kBA) })
+    foreach (var (method, ab, ba) in new[] { ("zcurve", zAB, zBA), ("zcodon", cAB, cBA), ("aa4mer", kAB, kBA) })
         foreach (var lengthClass in new[] { "all", "short", "long" })
         {
             bool In(Gene g) => lengthClass == "all" || (lengthClass == "long") == (g.Residues >= ZCurveGeneProfile.LongResidues);
@@ -63,6 +73,9 @@ static string Share(int part, int whole) => whole == 0 ? "" : (part / (double)wh
 
 static ZCurveGeneProfile Profile(List<Gene> genes) =>
     ZCurveGeneProfile.FromCodingSequences(genes.Select((g, i) => (0, i * 10, i * 10 + g.Dna.Length, false, i, g.Dna)));
+
+static ZCurveCodonProfile CodonProfile(List<Gene> genes) =>
+    ZCurveCodonProfile.FromCodingSequences(genes.Select((g, i) => (0, i * 10, i * 10 + g.Dna.Length, false, i, g.Dna)));
 
 // For each gene of `from`, the index of the best-scoring candidate in `to` under the platform's rule, or -1.
 static int[] Best(List<Gene> from, List<Gene> to, Func<int, int, double> score)

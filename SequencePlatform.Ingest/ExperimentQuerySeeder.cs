@@ -20,7 +20,7 @@ namespace SequencePlatform.Ingest
         private static readonly Dictionary<string, int> genomesPerKind = new() { ["bacterium"] = 6, ["archaeon"] = 2, ["plasmid"] = 2, ["virus"] = 3 };
         private static readonly string[] mycoplasmaOrders = ["Mycoplasmatales", "Entomoplasmatales", "Mycoplasmoidales"];
 
-        public static async Task<int> SeedAsync(NpgsqlDataSource dataSource, string experiment, string? contactEmail)
+        public static async Task<int> SeedAsync(NpgsqlDataSource dataSource, string experiment, string? contactEmail, GeneLayer layer = GeneLayer.Classic)
         {
             if (experiment != ProteinHomolog.ExperimentName)
             {
@@ -43,9 +43,9 @@ namespace SequencePlatform.Ingest
                     "select s.accession, r.id, r.record_id, r.tax_order from sequence_record r join sequence_source s on s.id = r.source_id " +
                     "where r.kind = $1 and s.provider = 'BV-BRC' and s.owner_id is null and s.accession in (" +
                     "  select s2.accession from sequence_source s2 join sequence_record r2 on r2.source_id = s2.id " +
-                    "  join gene_profile g on g.sequence_id = r2.id and g.bucket = 0 " +
+                    $"  join {GeneProfiles.TableOf(layer)} g on g.sequence_id = r2.id and g.bucket = 0 " +
                     "  where r2.kind = $1 group by s2.accession order by md5(s2.accession || $2) limit $3) and exists (" +
-                    "  select 1 from gene_profile g where g.sequence_id = r.id)"))
+                    $"  select 1 from {GeneProfiles.TableOf(layer)} g where g.sequence_id = r.id)"))
                 {
                     command.Parameters.AddWithValue(kind);
                     command.Parameters.AddWithValue(seed.ToString(CultureInfo.InvariantCulture));
@@ -71,7 +71,7 @@ namespace SequencePlatform.Ingest
                         foreach (var p in (await GetAsync($"https://www.bv-brc.org/api/feature_sequence/?in(md5,({string.Join(",", chunk)}))&select(md5,sequence)&limit(1000)")).EnumerateArray())
                             proteins[p.GetProperty("md5").GetString()!] = p.GetProperty("sequence").GetString()!;
                     var taken = new int[5];
-                    var profiles = new Dictionary<long, ZCurveGeneProfile>();
+                    var profiles = new Dictionary<long, IReadOnlyList<ZCurveGeneProfile.Gene>>();
                     foreach (var feature in picked)
                     {
                         var record = records[feature.GetProperty("accession").GetString()!];
@@ -80,20 +80,26 @@ namespace SequencePlatform.Ingest
                         if (protein.Length < ZCurveGeneProfile.MinResidues) continue;
                         int band = ProteinHomolog.BandOf(protein.Length);
                         if (taken[band] == perBand) continue;
-                        if (!profiles.TryGetValue(record.Id, out var profile)) profiles[record.Id] = profile = (await GeneProfiles.ReadAsync(dataSource, record.Id))!;
+                        if (!profiles.TryGetValue(record.Id, out var genes))
+                            profiles[record.Id] = genes = layer == GeneLayer.Codon ? (await GeneProfiles.ReadCodonAsync(dataSource, record.Id))!.Genes
+                                : (await GeneProfiles.ReadAsync(dataSource, record.Id))!.Genes;
                         int start = feature.GetProperty("start").GetInt32() - 1, end = feature.GetProperty("end").GetInt32();
                         bool reverse = feature.GetProperty("strand").GetString() == "-";
-                        if (!profile.Genes.Any(g => g.Start == start && g.End == end && g.Reverse == reverse)) continue;
+                        if (!genes.Any(g => g.Start == start && g.End == end && g.Reverse == reverse)) continue;
                         var code = record.Order is not null && mycoplasmaOrders.Contains(record.Order) ? ZCurveGeneProfile.mycoplasmaCode : ZCurveGeneProfile.standardCode;
-                        queries.Add(ProteinHomolog.ToQuery(record.Id, new ProteinHomolog.QueryFields(kind, protein.Length, start, end, reverse),
-                            ZCurveGeneProfile.QueryFromProtein(protein, null, code)));
+                        queries.Add(layer == GeneLayer.Codon
+                            ? ProteinHomolog.ToQuery(record.Id, new ProteinHomolog.QueryFields(kind, protein.Length, start, end, reverse, "codon"),
+                                ZCurveCodonProfile.FeaturesFromProtein(protein, null, code))
+                            : ProteinHomolog.ToQuery(record.Id, new ProteinHomolog.QueryFields(kind, protein.Length, start, end, reverse),
+                                ZCurveGeneProfile.QueryFromProtein(protein, null, code)));
                         taken[band]++;
                     }
                     Console.WriteLine($"{kind} {genome.Key}: {string.Join(" / ", taken)} proteins by band");
                 }
             }
             await ExperimentQueries.ReplaceAsync(dataSource, experiment, queries);
-            Console.WriteLine($"Stored {queries.Count} queries for {experiment} (profiles only; the proteins were not kept).");
+            Console.WriteLine($"Stored {queries.Count} queries for {experiment} on the {layer.ToString().ToLowerInvariant()} gene layer " +
+                "(profiles only; the proteins were not kept).");
             return 0;
         }
     }

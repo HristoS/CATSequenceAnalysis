@@ -100,6 +100,13 @@ namespace SequenceAnalyses
             return Build(genes.Select(g => (g.Gene, (Func<int, int, double>)((w, f) => g.Windows[w * FeatureCount + f]))).ToList());
         }
 
+        /// <summary>
+        /// A profile of genes whose windows are already computed (<see cref="FeatureCount"/> per window, window-major), in the order given:
+        /// <see cref="ZCurveCodonProfile.ToGeneProfile"/>'s windows rebuilt from the codon layer.
+        /// </summary>
+        public static ZCurveGeneProfile FromWindows(IEnumerable<(Gene Gene, double[] Windows)> genes) =>
+            Build(genes.Select(g => (g.Gene, (Func<int, int, double>)((w, f) => g.Windows[w * FeatureCount + f]))).ToList());
+
         /// <summary>The genes at <paramref name="indices"/> (a storage bucket), with their windows, kept in order of start.</summary>
         public ZCurveGeneProfile Select(IEnumerable<int> indices) =>
             Build(indices.Order().Select(g => (genes[g], (Func<int, int, double>)((w, f) => (double)features[f][genes[g].FirstWindow + w]))).ToList());

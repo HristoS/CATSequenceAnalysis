@@ -1,5 +1,8 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using SequenceAnalyses;
 using SequencePlatform.Core;
 using SequencePlatform.Ingest;
@@ -195,6 +198,60 @@ namespace SequencePlatform.Tests
             Assert.That(codon.Genes.Select(g => g.Chromosome), Is.EqualTo(new[] { 0, 0, 1 }));
             Assert.That(proteins, Is.EqualTo(classic.Proteins));
             Assert.That(CodonBackfill.Difference(classic.Genes.Genes, codon.Genes), Is.Null);
+        }
+
+        // W3b phase 6: gene windows come from the codon layer when a record has it (the 9 rebuilt, the 27 beside them), and a codon search's
+        // query windows are served in both shapes, so the hit view can draw one over the other.
+        [Test]
+        public async Task GeneAndQueryWindowsComeFromTheCodonLayer()
+        {
+            const string provider = "codon-windows";
+            var genes = new[] { RandomGene(120, seed: 1_400), RandomGene(640, seed: 1_401) };
+            var (id, _, _) = await StoreAsync(provider, "windows", genes.Select((g, i) => (g, i == 1, 90 + i)).ToList());
+            var (classicOnly, _, _) = await StoreAsync(provider, "classic", new[] { (RandomGene(300, seed: 1_402), false, 92) }, codon: false);
+            await using var factory = ApiHost.Create(proteinLayer: "codon");
+            var (_, client) = await factory.NewClientAsync("alice");
+
+            var classic = (await GeneProfiles.ReadAsync(ThrowawayDatabase.DataSource, id))!;
+            var codon = (await GeneProfiles.ReadCodonAsync(ThrowawayDatabase.DataSource, id))!;
+            static double[] Flat(JsonElement windows) => windows.EnumerateArray().SelectMany(w => w.EnumerateArray().Select(v => v.GetDouble())).ToArray();
+            for (int g = 0; g < 2; g++)
+            {
+                var gene = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes/{g}"))!;
+                Assert.That(Flat(gene.GetProperty("codonWindows")), Is.EqualTo(codon.WindowsOf(g)).Within(1e-9), $"gene {g}: the stored 27");
+                Assert.That(Flat(gene.GetProperty("windows")), Is.EqualTo(codon.MixedWindowsOf(g)).Within(2e-3), $"gene {g}: the 9 rebuilt (float16)");
+                Assert.That(Flat(gene.GetProperty("windows")), Is.EqualTo(classic.WindowsOf(g)).Within(0.05), $"gene {g}: close to the classic rows");
+            }
+            var plain = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{classicOnly}/genes/0"))!;
+            Assert.That(plain.TryGetProperty("codonWindows", out _), Is.False, "no codon layer: classic windows only");
+            Assert.That(Flat(plain.GetProperty("windows")), Is.EqualTo((await GeneProfiles.ReadAsync(ThrowawayDatabase.DataSource, classicOnly))!.WindowsOf(0)).Within(1e-9));
+            var list = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes"))!;
+            Assert.That(list.GetProperty("genes").EnumerateArray().Select(g => g.GetProperty("hydropathy").GetDouble()),
+                Is.EqualTo(Enumerable.Range(0, 2).Select(g => GeneProfiles.Hydropathy(codon.ToGeneProfile(), g))).Within(0.0005), "hydropathy from the rebuilt numbers");
+            // Gene matching on the codon score when both records have the layer: the same genes in another record pair one to one.
+            var (twin, _, _) = await StoreAsync(provider, "twin", genes.Select((g, i) => (g, i == 1, 90 + i)).ToList());
+            for (int g = 0; g < 2; g++)
+            {
+                var matches = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes/{g}/matches?in={twin}&top=1"))!;
+                Assert.That(matches.GetProperty("layer").GetString(), Is.EqualTo("codon"));
+                var best = matches.GetProperty("matches")[0];
+                Assert.That((best.GetProperty("gene").GetProperty("index").GetInt32(), best.GetProperty("reciprocal").GetBoolean(), best.GetProperty("score").GetDouble()),
+                    Is.EqualTo((g, true, 1.0)), $"gene {g}");
+            }
+            var mixed = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes/0/matches?in={classicOnly}"))!;
+            Assert.That(mixed.GetProperty("layer").GetString(), Is.EqualTo("classic"), "one side without the codon layer");
+            var path = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes/path"))!;
+            Assert.That(path.GetProperty("coordinates").GetArrayLength(), Is.EqualTo(3 * (codon.WindowCount + 1)));
+
+            var protein = ZCurveGeneProfile.Translate(genes[1]).TrimEnd('*');
+            var posted = await client.PostAsync($"/api/searches/protein?provider={provider}", new StringContent(protein, Encoding.ASCII, "text/plain"));
+            Assert.That(posted.StatusCode, Is.EqualTo(HttpStatusCode.Accepted), await posted.Content.ReadAsStringAsync());
+            var search = (await posted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            var query = (await client.GetFromJsonAsync<JsonElement>($"/api/searches/{search}/query"))!;
+            var features = ZCurveCodonProfile.FeaturesFromProtein(protein);
+            Assert.That(Flat(query.GetProperty("codonWindows")), Is.EqualTo(features).Within(1e-9));
+            Assert.That(Flat(query.GetProperty("windows")), Is.EqualTo(ZCurveGeneProfile.QueryFromProtein(protein)).Within(1e-9),
+                "the 9 rebuilt from the 27 are the classic query's");
         }
 
         [Test]

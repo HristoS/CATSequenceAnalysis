@@ -91,6 +91,61 @@ namespace SequenceAnaliseTests
             }
         }
 
+        // Both positions' moments are taken on the mixed window's coordinate, so trend and curvature rebuild as exactly as the mean.
+        [Test]
+        public void MixedMomentsGiveTheClassicWindows()
+        {
+            foreach (var gene in new[] { RandomGene(53, 4), RandomGene(700, 5), RandomGene(1_234, 7) })
+            {
+                var protein = Translate(gene).TrimEnd('*');
+                Assert.That(ZCurveCodonProfile.MixedMoments(ZCurveCodonProfile.FeaturesFromGene(gene), protein.Length),
+                    Is.EqualTo(ZCurveGeneProfile.QueryFromGene(gene)).Within(1e-12), "from the gene");
+                Assert.That(ZCurveCodonProfile.MixedMoments(ZCurveCodonProfile.FeaturesFromProtein(protein), protein.Length),
+                    Is.EqualTo(ZCurveGeneProfile.QueryFromProtein(protein)).Within(1e-12), "from the protein");
+            }
+            Assert.That(() => ZCurveCodonProfile.MixedMoments(new double[2 * features], 53), Throws.ArgumentException, "53 aa has 5 windows");
+        }
+
+        // From stored rows the rebuild carries the int8 rounding (half a step in whitened units per number) and the classic float16, except
+        // where a position's number was clipped at +-127 steps (short windows' curvature can pass 4 sd), which is left out of the bound.
+        [Test]
+        public void StoredRowsRebuildTheClassicProfile()
+        {
+            var genes = new[] { RandomGene(80, 11), RandomGene(400, 12), RandomGene(900, 13) };
+            var flank = Generator.GetRandomDNA(200, seed: 14);
+            var record = new System.Text.StringBuilder(flank);
+            var cds = new List<(int Start, int End, bool Reverse, int Family)>();
+            foreach (var gene in genes)
+            {
+                cds.Add((record.Length, record.Length + gene.Length, false, cds.Count));
+                record.Append(gene).Append(flank);
+            }
+            var classic = ZCurveGeneProfile.FromRecord(record.ToString(), cds);
+            var codon = ZCurveCodonProfile.FromBinary(ZCurveCodonProfile.FromRecord(record.ToString(), cds).ToBinary());
+            var rebuilt = codon.ToGeneProfile();
+
+            Assert.That(rebuilt.Genes, Is.EqualTo(classic.Genes));
+            const int mixedCount = ZCurveGeneProfile.FeatureCount;
+            var bound = Enumerable.Range(0, mixedCount)
+                .Select(f => ZCurveCodonProfile.Step / 2 * Math.Max(1 / ZCurveCodonProfile.Scale[f], 1 / ZCurveCodonProfile.Scale[9 + f]) + 2e-3).ToArray();
+            bool Clipped(double value, int f) =>
+                Math.Abs(Math.Round((ZCurveCodonProfile.Scale[f] * value - ZCurveCodonProfile.Mean[f]) / ZCurveCodonProfile.Step)) >= 127;
+            int compared = 0;
+            for (int g = 0; g < classic.Genes.Count; g++)
+            {
+                double[] want = classic.WindowsOf(g), got = rebuilt.WindowsOf(g), stored = codon.WindowsOf(g);
+                Assert.That(got, Is.EqualTo(ZCurveCodonProfile.MixedMoments(stored, codon.Genes[g].Residues)).Within(2e-3), $"gene {g}: float16 of the mix");
+                for (int i = 0; i < want.Length; i++)
+                {
+                    int w = i / mixedCount, f = i % mixedCount;
+                    if (Clipped(stored[w * features + f], f) || Clipped(stored[w * features + 9 + f], 9 + f)) continue;
+                    Assert.That(got[i], Is.EqualTo(want[i]).Within(bound[f]), $"gene {g}, number {i}");
+                    compared++;
+                }
+            }
+            Assert.That(compared, Is.GreaterThan(0.9 * classic.WindowCount * mixedCount), "clipping is the exception");
+        }
+
         [Test]
         public void ProteinQueryWithOneCodonPerAminoAcidEqualsItsBackTranslation()
         {

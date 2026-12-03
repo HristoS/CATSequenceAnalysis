@@ -41,6 +41,8 @@ namespace SequencePlatform.Api
             sequences.MapGet("/{id:long}/genes/{index:int}", WindowsAsync)
                 .WithName("GetGeneWindows")
                 .WithSummary("One gene's stored windows: mean, trend and curvature of x, y and z over codon positions 1 and 2")
+                .WithDescription("windows: 9 numbers per window, rebuilt from the codon layer when the record has it. codonWindows: that layer's " +
+                    "27 (positions 1 and 2 apart, then their 9 pair products), or null.")
                 .ProducesProblem(StatusCodes.Status404NotFound);
 
             sequences.MapGet("/{id:long}/genes/{index:int}/matches", MatchesAsync)
@@ -60,8 +62,10 @@ namespace SequencePlatform.Api
         {
             var detail = await Catalogue.DetailAsync(dataSource, id, user.UserId(), cancellationToken);
             if (detail is null) return TypedResults.Problem($"No sequence {id}.", statusCode: StatusCodes.Status404NotFound);
-            var profile = await GeneProfiles.ReadAsync(dataSource, id);
-            if (profile is null) return TypedResults.Ok(new GeneListResponse(id, 0, 0, [], [], []));
+            // Hydropathy, the membrane marks and the mean window read the 9 numbers rebuilt from the codon layer when the record has it: on
+            // every stored record they moved the membrane call on 0.09-0.28% of a kind's genes (codon_rebuild_check.cs, 2026-12-03).
+            if (await GeneProfiles.ReadPreferringCodonAsync(dataSource, id) is not (var profile, _))
+                return TypedResults.Ok(new GeneListResponse(id, 0, 0, [], [], []));
 
             var products = await ProteinFamilies.ProductsAsync(dataSource,
                 profile.Genes.Where(g => g.Family != ZCurveGeneProfile.NoFamily).Select(g => g.Family).Distinct().ToList(), cancellationToken);
@@ -85,8 +89,8 @@ namespace SequencePlatform.Api
         {
             var detail = await Catalogue.DetailAsync(dataSource, id, user.UserId(), cancellationToken);
             if (detail is null) return TypedResults.Problem($"No sequence {id}.", statusCode: StatusCodes.Status404NotFound);
-            var profile = await GeneProfiles.ReadAsync(dataSource, id);
-            if (profile is null) return TypedResults.Ok(new GenePathResponse(id, 0, 0, [], [], [], sequence));
+            if (await GeneProfiles.ReadPreferringCodonAsync(dataSource, id) is not (var profile, _))
+                return TypedResults.Ok(new GenePathResponse(id, 0, 0, [], [], [], sequence));
             if (sequence is { } s && !profile.Genes.Any(g => g.Chromosome == s))
                 return TypedResults.Problem($"Sequence {id} has no genes on its sequence {s}.", statusCode: StatusCodes.Status404NotFound);
 
@@ -107,18 +111,20 @@ namespace SequencePlatform.Api
         {
             if (!await Catalogue.IsVisibleAsync(dataSource, id, user.UserId(), cancellationToken))
                 return TypedResults.Problem($"No sequence {id}.", statusCode: StatusCodes.Status404NotFound);
-            var profile = await GeneProfiles.ReadAsync(dataSource, id);
-            if (profile is null || index < 0 || index >= profile.Genes.Count)
+            if (await GeneProfiles.ReadPreferringCodonAsync(dataSource, id) is not (var profile, var codon) || index < 0 || index >= profile.Genes.Count)
                 return TypedResults.Problem($"Sequence {id} has no gene {index}.", statusCode: StatusCodes.Status404NotFound);
 
             var gene = profile.Genes[index];
             var products = gene.Family == ZCurveGeneProfile.NoFamily ? [] : await ProteinFamilies.ProductsAsync(dataSource, [gene.Family], cancellationToken);
-            var windows = profile.WindowsOf(index);
             var geneNames = await GeneNames.ReadAsync(dataSource, id, cancellationToken);
             return TypedResults.Ok(new GeneWindowsResponse(id, Gene(gene, index, products, geneNames), ZCurveGeneProfile.WindowOf(gene.Residues),
-                Enumerable.Range(0, gene.WindowCount)
-                    .Select(w => (IReadOnlyList<double>)windows.AsSpan(w * ZCurveGeneProfile.FeatureCount, ZCurveGeneProfile.FeatureCount).ToArray()).ToList()));
+                Split(profile.WindowsOf(index), ZCurveGeneProfile.FeatureCount),
+                codon is null ? null : Split(codon.WindowsOf(index), ZCurveCodonProfile.FeatureCount)));
         }
+
+        /// <summary>Window-major values as one list per window.</summary>
+        internal static List<IReadOnlyList<double>> Split(double[] values, int perWindow) =>
+            Enumerable.Range(0, values.Length / perWindow).Select(w => (IReadOnlyList<double>)values[(w * perWindow)..((w + 1) * perWindow)]).ToList();
 
         private static async Task<Results<Ok<GeneMatchListResponse>, ValidationProblem, ProblemHttpResult>> MatchesAsync(NpgsqlDataSource dataSource,
             ClaimsPrincipal user, long id, int index, [FromQuery(Name = "in")] long? other, int top = 5, CancellationToken cancellationToken = default)
@@ -129,20 +135,25 @@ namespace SequencePlatform.Api
             foreach (var record in new[] { id, target })
                 if (!await Catalogue.IsVisibleAsync(dataSource, record, user.UserId(), cancellationToken))
                     return TypedResults.Problem($"No sequence {record}.", statusCode: StatusCodes.Status404NotFound);
-            var profile = await GeneProfiles.ReadAsync(dataSource, id);
-            if (profile is null || index < 0 || index >= profile.Genes.Count)
+            if (await GeneProfiles.ReadPreferringCodonAsync(dataSource, id) is not (var profile, var codon) || index < 0 || index >= profile.Genes.Count)
                 return TypedResults.Problem($"Sequence {id} has no gene {index}.", statusCode: StatusCodes.Status404NotFound);
-            var searched = target == id ? profile : await GeneProfiles.ReadAsync(dataSource, target);
+            var (searched, searchedCodon) = target == id ? (profile, codon)
+                : await GeneProfiles.ReadPreferringCodonAsync(dataSource, target) ?? (null!, null);
             if (searched is null) return TypedResults.Problem($"Sequence {target} has no stored genes.", statusCode: StatusCodes.Status404NotFound);
 
-            var (matches, compared) = GeneMatching.Find(profile, index, searched, top, sameRecord: target == id);
+            // The codon score when both records have the codon layer: the same share of same-named reciprocal pairs, 2-3% more of them
+            // (gene_match_check.cs, 2026-12-03). Else the classic score on the 9 numbers as read (a rebuilt side is within about 1% of a
+            // feature's spread of its classic rows, codon_rebuild_check.cs).
+            bool onCodon = codon is not null && searchedCodon is not null;
+            var (matches, compared) = onCodon ? GeneMatching.Find(codon!, index, searchedCodon!, top, sameRecord: target == id)
+                : GeneMatching.Find(profile, index, searched, top, sameRecord: target == id);
             var families = matches.Select(m => searched.Genes[m.Gene].Family).Append(profile.Genes[index].Family)
                 .Where(f => f != ZCurveGeneProfile.NoFamily).Distinct().ToList();
             var products = families.Count == 0 ? new Dictionary<int, string>() : await ProteinFamilies.ProductsAsync(dataSource, families, cancellationToken);
             var geneNames = await GeneNames.ReadManyAsync(dataSource, [id, target], cancellationToken);
             return TypedResults.Ok(new GeneMatchListResponse(id, Gene(profile.Genes[index], index, products, geneNames.GetValueOrDefault(id)), target, compared,
                 matches.Select(m => new GeneMatchResponse(Gene(searched.Genes[m.Gene], m.Gene, products, geneNames.GetValueOrDefault(target)),
-                    Math.Round(m.Score, 6), m.Reciprocal)).ToList()));
+                    Math.Round(m.Score, 6), m.Reciprocal)).ToList(), onCodon ? "codon" : "classic"));
         }
 
         private static GeneResponse Gene(ZCurveGeneProfile.Gene g, int index, Dictionary<int, string> products, string?[]? names = null) =>

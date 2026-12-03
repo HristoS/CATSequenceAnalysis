@@ -35,8 +35,12 @@ namespace SequencePlatform.Api
     /// <param name="WindowPositions">Codon positions 1 and 2 per window.</param>
     /// <param name="Windows">Per window, 9 values in <see cref="GeneProfiles.Features"/> order: x, y, z mean, then trend, then curvature,
     /// each a Legendre moment scaled by sqrt(2k + 1). Inside a window of W positions, the running sum of an axis at t in [-1, 1] is
-    /// W / 2 * (m0 (t + 1) + sqrt(3) m1 (t^2 - 1) / 2 + sqrt(5) m2 (t^3 - t) / 2).</param>
-    public sealed record GeneWindowsResponse(long Id, GeneResponse Gene, int WindowPositions, IReadOnlyList<IReadOnlyList<double>> Windows);
+    /// W / 2 * (m0 (t + 1) + sqrt(3) m1 (t^2 - 1) / 2 + sqrt(5) m2 (t^3 - t) / 2). Rebuilt exactly from <c>CodonWindows</c> when the
+    /// record has the codon layer (up to its int8 rounding), else the classic layer's.</param>
+    /// <param name="CodonWindows">Per window, the codon layer's 27 values (ZCurveCodonProfile): codon position 1's 9 as above, position 2's 9,
+    /// then the 9 means of position 1's axis a times position 2's axis b (3a + b, x y z); null for a record without the codon layer.</param>
+    public sealed record GeneWindowsResponse(long Id, GeneResponse Gene, int WindowPositions, IReadOnlyList<IReadOnlyList<double>> Windows,
+        IReadOnlyList<IReadOnlyList<double>>? CodonWindows = null);
 
     /// <summary>
     /// A record's Z-curve path built from its gene layer alone (<see cref="GenePath"/>): genes in chromosome order from <c>StartBp</c>,
@@ -58,9 +62,15 @@ namespace SequencePlatform.Api
 
     /// <summary>A gene's best matches in record <c>In</c>, best first.</summary>
     /// <param name="Compared">How many of <c>In</c>'s genes were comparable: from 500 aa its long genes, below that those within ±10% of the length.</param>
-    public sealed record GeneMatchListResponse(long Id, GeneResponse Gene, long In, int Compared, IReadOnlyList<GeneMatchResponse> Matches);
+    /// <param name="Layer">The gene layer the scores come from: "codon" when both records have it, else "classic"; scores of the two aren't
+    /// on one scale.</param>
+    public sealed record GeneMatchListResponse(long Id, GeneResponse Gene, long In, int Compared, IReadOnlyList<GeneMatchResponse> Matches,
+        string Layer = "classic");
 
     /// <summary>A protein search's query as the windows it was compared with: the protein's expected Z-curve, never its letters.</summary>
-    /// <param name="Windows">Per window, the same 9 values as <see cref="GeneWindowsResponse.Windows"/>.</param>
-    public sealed record ProteinQueryWindowsResponse(Guid SearchId, int LengthAa, int WindowPositions, IReadOnlyList<IReadOnlyList<double>> Windows);
+    /// <param name="Windows">Per window, the same 9 values as <see cref="GeneWindowsResponse.Windows"/> (rebuilt from the 27 for a codon search).</param>
+    /// <param name="CodonWindows">For a search on the codon layer, the 27 values it was compared with, as
+    /// <see cref="GeneWindowsResponse.CodonWindows"/>; null for a classic search.</param>
+    public sealed record ProteinQueryWindowsResponse(Guid SearchId, int LengthAa, int WindowPositions, IReadOnlyList<IReadOnlyList<double>> Windows,
+        IReadOnlyList<IReadOnlyList<double>>? CodonWindows = null);
 }

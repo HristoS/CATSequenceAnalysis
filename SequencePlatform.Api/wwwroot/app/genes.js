@@ -5,6 +5,9 @@ import { drawCurve, useZoom, views } from "./zcurve3d.js";
 const rowsPerPage = 25;
 const samplesPerWindow = 24;
 const featureNames = ["x mean", "y mean", "z mean", "x trend", "y trend", "z trend", "x curvature", "y curvature", "z curvature"];
+// The codon layer's 27 per window (codonWindows): codon position 1's 9, position 2's 9, then position 1's axis times position 2's.
+const codonFeatureNames = [1, 2].flatMap(p => featureNames.map(n => `${p}: ${n}`))
+  .concat(["x", "y", "z"].flatMap(a => ["x", "y", "z"].map(b => `${a}₁ × ${b}₂`)));
 
 export { loadGenes };
 
@@ -188,7 +191,8 @@ export function GeneView({ id, index, viewSet, drift }) {
   if (error) return html`<div class="zpath empty">${error}</div>`;
   if (!gene) return html`<div class="zpath empty">Loading the gene's windows…</div>`;
   const g = gene.gene;
-  const peak = Math.max(...gene.windows.flat().map(Math.abs), 1e-9);
+  const strip = gene.codonWindows ?? gene.windows;
+  const peak = Math.max(...strip.flat().map(Math.abs), 1e-9);
   return html`<div class="zpath">
       <canvas ref=${canvas} role="img" aria-label=${`Z-curve of gene ${index + 1} over codon positions 1 and 2; drag to rotate`}
         onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up}
@@ -197,22 +201,27 @@ export function GeneView({ id, index, viewSet, drift }) {
     </div>
     <p class="hint">${`${formatBp(g.startBp)}–${formatBp(g.endBp)} on the ${g.strand === "Reverse" ? "reverse" : "forward"} strand · ` +
       `${g.residues.toLocaleString()} aa · ${formatGc12(gene.windows)} · ${g.windows} windows; rings mark window ends`}</p>
-    <${HeatStrip} windows=${gene.windows} peak=${peak} />
+    <${HeatStrip} windows=${strip} peak=${peak} />
     <${HowTo}><p>The gene's Z-curve over codon positions 1 and 2, redrawn from its stored windows alone (no bases): each window's mean,
       trend and curvature give a smooth piece that ends exactly where the true curve does. Between window ends it's an approximation: on
       E. coli genes the worst gap is about 11–13% of the whole path, but about 40% of what's left once the drift (the gene's overall coding
       composition) is removed, so read the drift-removed bends as a sketch.</p>
-      <p>x is purine − pyrimidine, y amino − keto, z strong − weak (GC). The strip shows the 9 stored numbers per window over codon
-      positions 1 and 2: blue positive, orange negative, darker further from zero. Mean is the window's average, trend how it changes along
-      the window, curvature how that change bends.</p><//>`;
+      <p>x is purine − pyrimidine, y amino − keto, z strong − weak (GC). Mean is the window's average, trend how it changes along the
+      window, curvature how that change bends. ${gene.codonWindows
+        ? html`The strip shows the 27 stored numbers per window: those 9 for codon position 1 alone (rows "1:") and position 2 alone ("2:"),
+          then how often position 1's axis and position 2's go together in a codon (x₁ × y₂ and so on), which nearly fixes the amino acid.
+          The curve is drawn from the first 18, weighted by each position's share of the window.`
+        : "The strip shows the 9 stored numbers per window over codon positions 1 and 2."} Blue is positive, orange negative, darker
+      further from zero.</p><//>`;
 }
 
-// One gene's windows as a heat strip: a row per stored feature, a column per window; peak sets full colour, so strips shown side by
-// side share one.
+// One gene's windows as a heat strip: a row per stored feature (9, or the codon layer's 27), a column per window; peak sets full colour,
+// so strips shown side by side share one.
 export function HeatStrip({ windows, peak }) {
-  return html`<div class="heat" style=${{ gridTemplateColumns: `110px repeat(${windows.length}, minmax(18px, 1fr))` }}>
+  const names = windows[0]?.length === codonFeatureNames.length ? codonFeatureNames : featureNames;
+  return html`<div class="heat" style=${{ gridTemplateColumns: `${names === featureNames ? 110 : 130}px repeat(${windows.length}, minmax(18px, 1fr))` }}>
     <span></span>${windows.map((_, w) => html`<span class="mono heathead" key=${w}>${w + 1}</span>`)}
-    ${featureNames.map((name, f) => html`<span class="mono" key=${name}>${name}</span>
+    ${names.map((name, f) => html`<span class="mono" key=${name}>${name}</span>
       ${windows.map((m, w) => html`<i key=${`${name}${w}`} title=${`${name}, window ${w + 1}: ${m[f].toFixed(3)}`}
         style=${{ background: `color-mix(in srgb, var(${m[f] < 0 ? "--p2" : "--p1"}) ${Math.round(Math.abs(m[f]) / peak * 100)}%, transparent)` }}></i>`)}`)}
   </div>`;

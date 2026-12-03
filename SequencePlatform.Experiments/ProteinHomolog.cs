@@ -18,6 +18,9 @@ namespace SequencePlatform.Experiments
     /// the best hit's PGfam, and whether the query's PGfam is in the top 10. Tiers: gene (only the exact gene removed), genome (every record
     /// of the query's source), species, genus (records with the same NCBI tax_species / tax_genus; a query without that name is left out of
     /// the tier). A query counts in a tier only if some gene of its family is left there ("reachable").
+    /// A query set seeded for the codon layer (W3b phase 6, <see cref="QueryFields.Layer"/> "codon": 27 numbers per window) is scored as
+    /// protein search scores that layer (<see cref="ZCurveCodonProfile.Score"/> on gene_profile_codon); its family rows equal
+    /// scripts/platform-checks/codon_catalogue_check.cs's codon column on the same database and selection.
     /// Rule fixed before the article run: family top-1 with the own species removed under 50% of reachable queries in any band fails.
     /// </summary>
     public sealed class ProteinHomolog : IExperiment
@@ -34,14 +37,16 @@ namespace SequencePlatform.Experiments
         public static int BandOf(int residues) => residues < 100 ? 0 : residues < 167 ? 1 : residues < 333 ? 2 : residues < 500 ? 3 : 4;
 
         /// <summary>A stored query's fields: the gene it came from, located in its record's gene profile, and the protein's length.</summary>
-        public sealed record QueryFields(string Kind, int Residues, int Start, int End, bool Reverse);
+        /// <param name="Layer">"codon" when the profile is the codon layer's 27 numbers per window; absent for the classic 9.</param>
+        public sealed record QueryFields(string Kind, int Residues, int Start, int End, bool Reverse, string? Layer = null);
 
         public static ExperimentQuery ToQuery(long sequenceId, QueryFields fields, double[] axes) =>
             new(sequenceId, JsonSerializer.SerializeToElement(fields), axes);
 
         private sealed record Taxon(long Source, string? Species, string? Genus);
 
-        private sealed record Query(int Band, int Residues, long SequenceId, Taxon Taxon, ZCurveGeneProfile.Gene Truth, double[] Axes, HashSet<int> Buckets);
+        private sealed record Query(int Band, int Residues, long SequenceId, Taxon Taxon, ZCurveGeneProfile.Gene Truth, double[] Axes, sbyte[]? CodonQuery,
+            HashSet<int> Buckets);
 
         private sealed class Tally
         {
@@ -63,24 +68,32 @@ namespace SequencePlatform.Experiments
                     taxa[reader.GetInt64(0)] = new Taxon(reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2),
                         reader.IsDBNull(3) ? null : reader.GetString(3));
 
+            // The set's layer: every query was seeded for one.
+            var layers = stored.Select(q => q.Fields.Deserialize<QueryFields>()!.Layer).Distinct().ToList();
+            if (layers.Count != 1) throw new ExperimentNotRunnableException($"The stored query set of {ExperimentName} mixes gene layers; seed it again.");
+            var layer = layers[0] == "codon" ? GeneLayer.Codon : GeneLayer.Classic;
+
             // Each query's own gene as stored today, which gives its family; a query whose gene is no longer stored drops out.
             var queries = new List<Query>();
-            var profiles = new Dictionary<long, ZCurveGeneProfile?>();
+            var profiles = new Dictionary<long, IReadOnlyList<ZCurveGeneProfile.Gene>?>();
             foreach (var query in stored)
             {
                 var fields = query.Fields.Deserialize<QueryFields>()!;
-                if (!profiles.TryGetValue(query.SequenceId, out var profile))
-                    profiles[query.SequenceId] = profile = await GeneProfiles.ReadAsync(dataSource, query.SequenceId);
-                int gene = profile is null ? -1 : Enumerable.Range(0, profile.Genes.Count).FirstOrDefault(g => profile.Genes[g].Start == fields.Start
-                    && profile.Genes[g].End == fields.End && profile.Genes[g].Reverse == fields.Reverse, -1);
+                if (!profiles.TryGetValue(query.SequenceId, out var genes))
+                    profiles[query.SequenceId] = genes = layer == GeneLayer.Codon
+                        ? (await GeneProfiles.ReadCodonAsync(dataSource, query.SequenceId))?.Genes
+                        : (await GeneProfiles.ReadAsync(dataSource, query.SequenceId))?.Genes;
+                int gene = genes is null ? -1 : Enumerable.Range(0, genes.Count).FirstOrDefault(g => genes[g].Start == fields.Start
+                    && genes[g].End == fields.End && genes[g].Reverse == fields.Reverse, -1);
                 if (gene < 0 || !taxa.TryGetValue(query.SequenceId, out var taxon)) continue;
-                queries.Add(new Query(BandOf(fields.Residues), fields.Residues, query.SequenceId, taxon, profile!.Genes[gene], query.Profile,
+                queries.Add(new Query(BandOf(fields.Residues), fields.Residues, query.SequenceId, taxon, genes![gene], query.Profile,
+                    layer == GeneLayer.Codon ? ZCurveCodonProfile.QueryFromFeatures(query.Profile) : null,
                     GeneProfiles.BucketsFor(fields.Residues, ProteinSearch.LengthBand).ToHashSet()));
             }
             var scoredQueries = queries.Where(q => q.Truth.Family != ZCurveGeneProfile.NoFamily).ToList();
             context.Progress($"{stored.Count} stored proteins, {queries.Count} with their gene still stored, {scoredQueries.Count} with a PGfam");
 
-            var perWorker = await ScoreAsync(dataSource, scoredQueries, taxa, context, cancellationToken);
+            var perWorker = await ScoreAsync(dataSource, layer, scoredQueries, taxa, context, cancellationToken);
 
             // Per query and tier: merged top 10 over the workers, and whether any same-family gene was left.
             var outcomes = new List<(Query Query, int Tier, bool Reachable, bool Top1, bool Top10)>();
@@ -127,7 +140,8 @@ namespace SequencePlatform.Experiments
                     ? "Under 50% family top-1 with the own species removed in any band reframes the claim. No band was under 50%."
                     : $"Under 50% family top-1 with the own species removed in any band reframes the claim. Under 50% in {string.Join(", ", failing)}.",
                 ["analysed"] = scoredQueries.Count,
-                ["analysedNote"] = "proteins with a PGfam from the stored query set, weighted score",
+                ["analysedNote"] = layer == GeneLayer.Codon ? "proteins with a PGfam from the stored query set, codon gene layer"
+                    : "proteins with a PGfam from the stored query set, weighted score",
             };
             var csv = string.Join("\n", lines) + "\n";
             return new ExperimentResult(failing.Count == 0 ? ExperimentStore.Pass : ExperimentStore.Fail, snapshot,
@@ -155,7 +169,7 @@ namespace SequencePlatform.Experiments
 
         // One pass over the gene rows the queries need, scored on every worker: per worker, query and tier, the top 10 families and how
         // many same-family genes were left.
-        private static async Task<Tally[][][]> ScoreAsync(NpgsqlDataSource dataSource, List<Query> scoredQueries, Dictionary<long, Taxon> taxa,
+        private static async Task<Tally[][][]> ScoreAsync(NpgsqlDataSource dataSource, GeneLayer layer, List<Query> scoredQueries, Dictionary<long, Taxon> taxa,
             ExperimentContext context, CancellationToken cancellationToken)
         {
             var needed = scoredQueries.SelectMany(q => q.Buckets).Distinct().Select(b => (short)b).ToArray();
@@ -167,24 +181,35 @@ namespace SequencePlatform.Experiments
                 foreach (var (id, bucket, payload) in rows.GetConsumingEnumerable(cancellationToken))
                 {
                     var candidate = taxa[id];
-                    var profile = ZCurveGeneProfile.FromBinary(payload);
+                    IReadOnlyList<ZCurveGeneProfile.Gene> genes;
+                    Func<Query, int, double> score;
+                    if (layer == GeneLayer.Codon)
+                    {
+                        var profile = ZCurveCodonProfile.FromBinary(payload);
+                        (genes, score) = (profile.Genes, (query, g) => profile.Score(query.CodonQuery!, g));
+                    }
+                    else
+                    {
+                        var profile = ZCurveGeneProfile.FromBinary(payload);
+                        (genes, score) = (profile.Genes, (query, g) => profile.Score(query.Axes, g));
+                    }
                     for (int q = 0; q < scoredQueries.Count; q++)
                     {
                         var query = scoredQueries[q];
                         if (!query.Buckets.Contains(bucket)) continue;
-                        for (int g = 0; g < profile.Genes.Count; g++)
+                        for (int g = 0; g < genes.Count; g++)
                         {
-                            var gene = profile.Genes[g];
+                            var gene = genes[g];
                             if (!Comparable(query, gene) || (id == query.SequenceId && gene.Start == query.Truth.Start && gene.End == query.Truth.End
                                 && gene.Reverse == query.Truth.Reverse)) continue;
-                            double score = profile.Score(query.Axes, g);
+                            double s = score(query, g);
                             for (int t = 0; t < tierNames.Length; t++)
                             {
                                 if (!Kept(query, candidate, t)) continue;
                                 var tally = tallies[q][t];
                                 if (gene.Family == query.Truth.Family) tally.SameFamily++;
-                                if (tally.Top.Count < topK) tally.Top.Enqueue(gene.Family, score);
-                                else if (tally.Top.TryPeek(out _, out double lowest) && score > lowest) tally.Top.EnqueueDequeue(gene.Family, score);
+                                if (tally.Top.Count < topK) tally.Top.Enqueue(gene.Family, s);
+                                else if (tally.Top.TryPeek(out _, out double lowest) && s > lowest) tally.Top.EnqueueDequeue(gene.Family, s);
                             }
                         }
                     }
@@ -193,7 +218,8 @@ namespace SequencePlatform.Experiments
             }, cancellationToken)).ToArray();
             try
             {
-                await using var command = dataSource.CreateCommand("select sequence_id, bucket, payload from gene_profile where bucket = any($1) and window_count > 0");
+                await using var command = dataSource.CreateCommand(
+                    $"select sequence_id, bucket, payload from {GeneProfiles.TableOf(layer)} where bucket = any($1) and window_count > 0");
                 command.Parameters.AddWithValue(needed);
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken)) rows.Add((reader.GetInt64(0), reader.GetInt16(1), reader.GetFieldValue<byte[]>(2)), cancellationToken);

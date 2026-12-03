@@ -81,7 +81,7 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   families already stored; `--registered-only` (2026-11-22) takes only the taxon's crawl items already registered and not stored
   (pending, failed) and draws nothing new, which is how failed genomes are retried.
 - `backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck]` (P7 S7.T, migration 0020) builds the gene layer for
-  NCBI eukaryotes without downloading a genome. For each record with no 4-mer row it looks the assembly's annotation and nuclear genetic
+  NCBI eukaryotes without downloading a genome (both layers since 2026-12-03, as `backfill-genes`). For each record with no 4-mer row it looks the assembly's annotation and nuclear genetic
   code up in NCBI Datasets, then streams the assembly report (which sequences are nuclear) and `*_cds_from_genomic.fna.gz` (each coding
   sequence already spliced, in coding orientation, with its location). Per gene (GeneID) it keeps the longest isoform and leaves out
   partial, pseudo and `exception`-flagged coding sequences, since the windows are anchored at the start codon. It stores the
@@ -157,7 +157,8 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
 - `backfill-genes [--limit N] [--sample SEED] [--check-search N] [--parallel P]` (P7, migrations 0014–0018) builds the gene layer
   for BV-BRC records: it downloads each genome and its coding sequences (BV-BRC's own calls and PGfam numbers), checks the SHA-256 as
   `backfill-kmers` does, and stores per record its amino-acid 4-mer counts (`protein_kmer`) and its `ZCurveGeneProfile` as
-  `gene_profile` rows by length bucket (genes of 500 aa and up in bucket 0, 50–499 aa in buckets 1–25), plus 6-mer counts where
+  `gene_profile` rows by length bucket (genes of 500 aa and up in bucket 0, 50–499 aa in buckets 1–25), and since 2026-12-03 (W3b 6e) the
+  same genes as `gene_profile_codon` rows, marked done in `gene_codon_pass`, plus 6-mer counts where
   they are missing; then it deletes the file. A
   record is pending while it has no 4-mer row, or no `gene_profile` row. `--parallel` downloads that many genomes at once.
   `--check-search N` then searches N proteins per record and length band from the protein alone, as `ProteinSearch` compares them,
@@ -205,6 +206,8 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
 - `seed-experiment-queries NAME` stores the query set of a database experiment whose queries come from outside the database, so it reruns
   from the database alone (`experiment_query`, migration 0024). Only `protein-homolog` has one: the proteins its script draws from BV-BRC
   (seed 20261105), downloaded, profiled with `QueryFromProtein` and dropped; the record, the gene's place, the length and the axes are kept.
+  `--codon` (W3b phase 6) stores them for the codon gene layer instead: 27 numbers per window (`ZCurveCodonProfile.FeaturesFromProtein`),
+  marked `"Layer": "codon"`, and the rerun then scores `gene_profile_codon`. A new seed replaces the stored set.
 - `run-experiment NAME [--publish] [--out DIR]` reruns a database experiment (`SequencePlatform.Experiments`: `gc-stratum`,
   `protein-homolog`) and writes its result files to `DIR`; `--publish` also stores it as the experiment's server run, as a rerun queued
   on the experiments page does. It reads the catalogue and writes only experiment tables, so P9 round 2 allows it.

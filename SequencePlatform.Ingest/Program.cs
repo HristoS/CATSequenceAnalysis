@@ -32,7 +32,7 @@ using SequencePlatform.Ingest;
 //   search-similar --fasta X | --profile X.zcwp [list's filters] [--ratio R] [--top N]   records of comparable length (ratio 0.25-1, default 0.5) ranked by similarity (P3 S3.4)
 //   localize --fasta X | --profile X.zcwp [--record ID] [list's filters] [--top N]   where each fragment sits: over records at least as long (>= 4 kbp), or inside one record (P3 S3.5)
 //   publish-experiments [--registry results/experiments.json] [--name N]   every experiment an article states, with its CSVs, for the experiments page (0023)
-//   seed-experiment-queries NAME [--contact EMAIL]   an experiment's query set from outside the database, profiles only (0024)
+//   seed-experiment-queries NAME [--codon] [--contact EMAIL]   an experiment's query set from outside the database, profiles only (0024); --codon: for the codon gene layer
 //   run-experiment NAME [--publish] [--out DIR]       reruns a database experiment; --publish stores it as the server run (0024)
 //   add-user NAME [--admin]                   an API user (D3); prints their key once, only its hash is stored; --admin may queue reruns
 //   set-admin NAME true|false                 lets an enabled user queue experiment reruns, or stops them
@@ -51,7 +51,7 @@ const string usage =
     "       | build-protein-null [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
     "       | profile --fasta X --out X.zcwp | search-similar --fasta X | --profile X.zcwp [list's filters] [--ratio R] [--top N]\n" +
     "       | localize --fasta X | --profile X.zcwp [--record ID] [list's filters] [--top N]\n" +
-    "       | publish-experiments [--registry results/experiments.json] [--name N] | seed-experiment-queries NAME [--contact EMAIL]\n" +
+    "       | publish-experiments [--registry results/experiments.json] [--name N] | seed-experiment-queries NAME [--codon] [--contact EMAIL]\n" +
     "       | run-experiment NAME [--publish] [--out DIR] | add-user NAME [--admin] | set-admin NAME true|false | rotate-key NAME | disable-user NAME";
 
 if (args.Length == 0)
@@ -234,7 +234,7 @@ switch (args[0])
         return await ExperimentPublisher.PublishAsync(dataSource, Option("--registry") ?? Path.Combine("results", "experiments.json"), Option("--name"));
 
     case "seed-experiment-queries" when args.Length > 1:
-        return await ExperimentQuerySeeder.SeedAsync(dataSource, args[1], Option("--contact"));
+        return await ExperimentQuerySeeder.SeedAsync(dataSource, args[1], Option("--contact"), LayerOption());
 
     case "run-experiment" when args.Length > 1:
         return await RunExperimentAsync(dataSource, args[1], args.Contains("--publish"), Option("--out") ?? ".");

@@ -116,6 +116,13 @@ namespace SequencePlatform.Tests
 
             var stored = (await GeneProfiles.ReadAsync(dataSource, id))!;
             Assert.That(stored.Genes, Is.EqualTo(layer.Genes.Genes));
+            // The codon layer is stored in the same pass and marked done, so the codon pass leaves the record alone (W3b 6e).
+            Assert.That((await GeneProfiles.ReadCodonAsync(dataSource, id))!.Genes, Is.EqualTo(layer.Genes.Genes));
+            await using (var pass = dataSource.CreateCommand("select status from gene_codon_pass where sequence_id = $1"))
+            {
+                pass.Parameters.AddWithValue(id);
+                Assert.That(await pass.ExecuteScalarAsync(), Is.EqualTo(GeneCodonPass.Done));
+            }
             // Each bucket row says its own version: the long gene is spliced on sequence 1, the short one plain on sequence 0.
             await using (var versions = dataSource.CreateCommand("select array_agg(format_version order by bucket) from gene_profile where sequence_id = $1"))
             {

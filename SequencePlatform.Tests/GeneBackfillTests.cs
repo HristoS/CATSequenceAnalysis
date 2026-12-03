@@ -35,6 +35,9 @@ namespace SequencePlatform.Tests
             Assert.That(result.HexamerCounts!.Sum(), Is.EqualTo(dna.Length - 5));
             Assert.That(result.Families, Is.EqualTo(new[] { (421071, "Aspartokinase") }));
             Assert.That(result.Names, Is.EqualTo(new[] { "Aspartokinase", null }), "BV-BRC's product per stored gene, in the profile's order");
+            Assert.That(result.CodonGenes!.Genes, Is.EqualTo(result.Genes.Genes), "the codon layer's genes are the classic ones (W3b 6e)");
+            Assert.That(result.CodonGenes.WindowsOf(1), Is.EqualTo(ZCurveCodonProfile.FromRecord(dna, [(2_000 + gene.Length, 2_000 + 2 * gene.Length, true,
+                ZCurveGeneProfile.NoFamily)]).WindowsOf(0)));
         }
 
         [Test]

@@ -188,6 +188,41 @@ namespace SequenceAnalyses
             return windows;
         }
 
+        /// <summary>
+        /// <see cref="ZCurveGeneProfile"/>'s 9 numbers per window rebuilt from these 27 (<see cref="FeatureCount"/> per window, as
+        /// <see cref="FeaturesFromGene"/>, <see cref="FeaturesFromProtein"/> or <see cref="WindowsOf"/> give them) for a gene or protein of
+        /// <paramref name="residues"/> amino acids: each order's moment is position 1's and position 2's weighted by how many of the
+        /// window's bases each holds. Exact for the mean, trend and curvature alike, since both positions are measured on the mixed
+        /// window's coordinate; only <see cref="WindowsOf"/>'s int8 rounding is left.
+        /// </summary>
+        public static double[] MixedMoments(ReadOnlySpan<double> features, int residues)
+        {
+            if (features.Length % FeatureCount != 0) throw new ArgumentException($"Features come {FeatureCount} per window.", nameof(features));
+            int window = ZCurveGeneProfile.WindowOf(residues), count = features.Length / FeatureCount;
+            if (count > 0 && (window == 0 || count != 2 * residues / window))
+                throw new ArgumentException($"{count} windows don't fit {residues} residues.", nameof(residues));
+            const int mixedCount = ZCurveGeneProfile.FeatureCount;
+            var mixed = new double[count * mixedCount];
+            for (int w = 0; w < count; w++)
+            {
+                // Position 1 holds the even positions-1-and-2 bases of [w * window, (w + 1) * window).
+                int first = ((w + 1) * window + 1) / 2 - (w * window + 1) / 2, second = window - first;
+                for (int f = 0; f < mixedCount; f++)
+                    mixed[w * mixedCount + f] = (first * features[w * FeatureCount + f] + second * features[w * FeatureCount + 9 + f]) / window;
+            }
+            return mixed;
+        }
+
+        /// <summary>Gene <paramref name="gene"/>'s <see cref="ZCurveGeneProfile"/> windows rebuilt from its stored ones (<see cref="MixedMoments"/>).</summary>
+        public double[] MixedWindowsOf(int gene) => MixedMoments(WindowsOf(gene), genes[gene].Residues);
+
+        /// <summary>
+        /// The same genes as a <see cref="ZCurveGeneProfile"/> with <see cref="MixedWindowsOf"/>'s windows, for what reads the classic 9
+        /// numbers (gene curves, the gene path, hydropathy and the membrane rules) once only this layer is stored.
+        /// </summary>
+        public ZCurveGeneProfile ToGeneProfile() =>
+            ZCurveGeneProfile.FromWindows(Enumerable.Range(0, genes.Length).Select(g => (genes[g], MixedWindowsOf(g))));
+
         /// <summary>1 - the mean over the common windows of the Euclidean distance, in whitened units, between a query and gene <paramref name="gene"/>.</summary>
         public double Score(sbyte[] query, int gene)
         {

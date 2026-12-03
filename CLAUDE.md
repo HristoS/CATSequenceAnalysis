@@ -81,8 +81,8 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   stores it beside the classic layer in `gene_profile_codon` (migration 0026, filled by `backfill-genes --codon` / `backfill-genes-ncbi
   --codon`, which must rebuild the stored gene list gene for gene). Protein search uses it when `ProteinSearch:Layer` is `codon` (set in
   `hosting/local/` since 2026-12-03; the code default and the server are still classic; a job keeps the layer it was built for); its score
-  null is method version "3". Until W3b phase 6 the gene pages, membrane marks, gene matching and the hit view still read the classic
-  layer, and the hit view has no query windows for codon jobs. Same genes
+  null is method version "3". Gene windows, the gene path, hydropathy and the membrane marks read the classic 9 numbers rebuilt exactly from
+  the codon 27 (`ZCurveCodonProfile.ToGeneProfile`, `GeneProfiles.ReadPreferringCodonAsync`), and classic rows only where a record has no codon layer. Same genes
   and windows. Per window 27 numbers: P0–P2 of codon position 1 and of position 2 apart, plus the 9 position-1 × position-2 axis products
   (the codon Z-curve's pair terms). Stored as int8 after whitening and centring (`Scale`, `Mean`, `Step`, fitted 2026-11-25 on a
   catalogue sample by `scripts/platform-checks/codon_constants_fit.cs`; changing them means re-encoding the layer), as ZCGP v4/v5 (the same gene list, window-major payload), and scored by an AVX2 `ScoreRow` that is bit-identical to
@@ -130,7 +130,7 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   sequences genes lie on listed in `annotations.ncbi.gene_layer` and kept on protein hits as `search_hit.gene_sequence`, migration 0020),
   `ProteinSearch` (P7, migrations 0015 and 0017: a protein ≥ 50 aa, never stored, as expected Z-curve windows, compared with the long
   genes or with the genes within ±10% of its length, reading only those buckets from the database and scoring them in place (`ZCurveGeneProfile.ScoreRow`, no decode and no
-  per-query hash: `verify-genes` checks the rows; since then PostgreSQL's transfer is most of a query, `results/SearchBreakdown_*.csv`, and `cluster-genes` keeps each bucket's rows together); each hit carries p and E against genes of other families, `ProteinScoreNull`, migration 0019, built by `build-protein-null`). `GeneMatching` pairs a gene with its reciprocal best hit in another record by the same score, for genes without a family (NCBI eukaryotes; `results/GeneMatch_Check.csv`), served on demand, nothing stored. `GeneNames` (migration
+  per-query hash: `verify-genes` checks the rows; since then PostgreSQL's transfer is most of a query, `results/SearchBreakdown_*.csv`, and `cluster-genes` keeps each bucket's rows together); each hit carries p and E against genes of other families, `ProteinScoreNull`, migration 0019, built by `build-protein-null`). `GeneMatching` pairs a gene with its reciprocal best hit in another record by the same score (the codon score when both records have that layer), for genes without a family (NCBI eukaryotes; `results/GeneMatch_Check.csv`), served on demand, nothing stored. `GeneNames` (migration
   0025) keeps each gene's name as its provider gives it (BV-BRC product, NCBI `[protein=]`), one int array per record in gene-profile order;
   the gene passes write it and `backfill-gene-names` fills older records.
 - `SequencePlatform.Api/`: ASP.NET Core minimal API on localhost:5080 (P4; see its README). Per-user API keys (`Users` in Core,

@@ -194,20 +194,26 @@ function HitView({ id, hit }) {
 
   if (error) return html`<${Message}>${error}<//>`;
   if (!query || !gene) return html`<${Message}>Loading the windows…<//>`;
-  const peak = Math.max(...query.windows.flat().concat(gene.windows.flat()).map(Math.abs), 1e-9);
+  // A codon search was scored on the 27 numbers, so the strips show those when the gene has them; a classic search, the 9.
+  const codon = !!(query.codonWindows && gene.codonWindows);
+  const [queryStrip, geneStrip] = codon ? [query.codonWindows, gene.codonWindows] : [query.windows, gene.windows];
+  const peak = Math.max(...queryStrip.flat().concat(geneStrip.flat()).map(Math.abs), 1e-9);
   return html`<div class="hitview"><h3 class="genetitle">${gene.gene.name ?? gene.gene.product ?? "gene"} <span class="mono">${gene.gene.familyId ?? ""}</span></h3>
     <p class="legend"><span><span class="dot" style=${{ "--swatch": "var(--p4)" }}></span>the protein's expected curve</span>
       <span><span class="dot" style=${{ "--swatch": "var(--p1)" }}></span>the stored gene in ${hit.sequence?.name ?? `record ${hit.sequenceId}`}</span></p>
     <${CurveCanvas} curves=${curves} unit="bases" label="The query protein's expected Z-curve over the hit gene's; drag to rotate"
       controls=${html`<${Segmented} label="Drift" value=${drift} onChange=${setDrift} help=${helpText.geneDrift} options=${[["kept", "Kept"], ["removed", "Removed"]]} />`} />
     <${HowTo}><p>Both curves are over codon positions 1 and 2. The protein's averages each amino acid's synonymous codons, weighted equally;
-      the gene's comes from its stored windows. The score is 1 minus their mean per-window distance over the windows they share.</p>
-      <p>The heat strips show the 9 numbers per window: blue positive, orange negative, darker further from zero.</p><//>
+      the gene's comes from its stored windows. The score is 1 minus their mean per-window distance over the windows they share${codon
+        ? ", taken over the 27 numbers per window, each scaled by how much it varies across the catalogue's genes" : ""}.</p>
+      <p>${codon
+        ? "The heat strips show the 27 numbers per window the score compares: codon position 1 alone, position 2 alone, and how their axes go together in a codon."
+        : "The heat strips show the 9 numbers per window."} Blue is positive, orange negative, darker further from zero.</p><//>
     <div class="heatgrid">
       <div><p class="heatlabel"><span class="dot" style=${{ "--swatch": "var(--p4)" }}></span>${`query, ${query.lengthAa} aa`}</p>
-        <${HeatStrip} windows=${query.windows} peak=${peak} /></div>
+        <${HeatStrip} windows=${queryStrip} peak=${peak} /></div>
       <div><p class="heatlabel"><span class="dot" style=${{ "--swatch": "var(--p1)" }}></span>${`hit gene, ${gene.gene.residues} aa`}</p>
-        <${HeatStrip} windows=${gene.windows} peak=${peak} /></div>
+        <${HeatStrip} windows=${geneStrip} peak=${peak} /></div>
     </div></div>`;
 }
 

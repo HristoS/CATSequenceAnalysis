@@ -299,6 +299,17 @@ namespace SequencePlatform.Core
             return parts.Count == 0 ? null : ZCurveCodonProfile.Combine(parts.Select(p => ZCurveCodonProfile.FromBinary(p)));
         }
 
+        /// <summary>
+        /// The record's genes with the classic 9 numbers per window, for what draws or reads them (W3b phase 6): rebuilt from the codon layer
+        /// when the record has it (<see cref="ZCurveCodonProfile.ToGeneProfile"/>; same genes in the same order), else its classic rows;
+        /// with the codon profile itself when there is one. Null when the record has neither.
+        /// </summary>
+        public static async Task<(ZCurveGeneProfile Profile, ZCurveCodonProfile? Codon)?> ReadPreferringCodonAsync(NpgsqlDataSource dataSource, long sequenceId)
+        {
+            if (await ReadCodonAsync(dataSource, sequenceId) is { } codon) return (codon.ToGeneProfile(), codon);
+            return await ReadAsync(dataSource, sequenceId) is { } classic ? (classic, null) : null;
+        }
+
         private static async Task<List<byte[]>> ReadPayloadsAsync(NpgsqlDataSource dataSource, long sequenceId, GeneLayer layer)
         {
             await using var command = dataSource.CreateCommand($"select payload, sha256 from {TableOf(layer)} where sequence_id = $1 order by bucket");

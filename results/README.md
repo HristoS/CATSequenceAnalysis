@@ -142,7 +142,10 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     68–366), streamed localization 0.70–0.88×, cached localization 0.92–1.18× (CPU only). The local platform runs in Docker since. No CSV.
 - `GeneMatch_Check.csv`: reciprocal best hits by gene score alone, for genes without a family. Same-name agreement 99.7% (Podospora)
   and 92.9% (Nelumbo) against 0.5% and 0.2% by chance, with the weighted score (2026-11-20; unweighted 99.8% and 92.9%, at commit
-  f5cb655). The weights find 0.5–0.75% fewer reciprocal pairs.
+  f5cb655). The weights find 0.5–0.75% fewer reciprocal pairs. Codon arm (`zcodon`, W3b 6c, 2026-12-03): same-name 99.73% and 92.94%
+  against classic's 99.72% and 92.92%, with 1.6% and 2.6% more reciprocal pairs (9,023 / 18,039 against 8,879 / 17,588), scoring
+  3–4× faster. Rule fixed before (≥ 70% and ≤ 1 point under classic in both pairs): pass, so `GeneMatching` scores on the codon
+  layer when both records have it.
 - **The window metric: weighted Euclidean stays** (2026-11-22, three checks, no CSV kept). Is the weighted Euclidean distance the
   right way to compare the 9 window numbers, or should each moment get its own comparison and the results be combined?
   - *Each moment on its own* (`protein_family_diagnostic.cs --moments` at commit f7c796e, removed after; G4's tuning half, 576 proteins; family top-1 with the own genus
@@ -283,6 +286,17 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       98.7%. The one protein (545 aa, record 34921) has a stand-in as its best other gene on both layers, but on codon some gene that
       isn't a stand-in also outscores it (not identified: the per-query file keeps only the best other gene). Still a stop by the rule's
       letter; the author switched protein search to the codon layer with this known (local stack, 2026-12-03).
+  - **The classic numbers rebuilt from the codon layer** (W3b phase 6, 2026-12-03). Both codon positions' moments are taken on the mixed
+    window's coordinate, so each classic number (mean, trend and curvature alike) is position 1's and position 2's weighted by their
+    share of the window's bases: exact (`ZCurveCodonProfile.MixedMoments`, tested to 1e-12 from a gene and from a protein). On every
+    stored record (`scripts/platform-checks/codon_rebuild_check.cs`, 58,291 records, 324 M windows, 12 min; no CSV): gene lists
+    identical; rebuilt against the classic float16 rows, mean absolute difference 0.7–0.9% of each feature's spread (largest 0.09–0.25,
+    where int8 clipped a short window's extreme). Membrane call changed on 0.087% of archaeal genes, 0.165% bacterial, 0.167%
+    eukaryote (model), 0.284% viral (peak); rule fixed before (≤ 0.5% per kind): **pass**, so the marks read the rebuilt numbers with
+    no refit.
+  - **protein-homolog rerun on the codon layer** (W3b 6d, 2026-12-03): the stored query set re-seeded for codon (301 proteins, 157 with
+    a PGfam); the port's 48 family cells equal `codon_catalogue_check.cs`'s codon column exactly. Server run (local): genus-removed
+    top-1 73.3%, top-10 88.9%, gene tier 87.1%, scoring pass 120 s.
 - **What the axes mean for the protein** (2026-11-22, `AminoAcidAxisProperties`, under 1 s; no CSV kept). Each amino acid's expected
   axes at codon positions 1 and 2, over the 20 amino acids, against residue properties (permutation p, n = 20):
   - position 2 x + y (A against T): Kyte–Doolittle hydropathy **r = −0.86** (Spearman −0.83, p < 0.001). x alone −0.72, y alone −0.64.

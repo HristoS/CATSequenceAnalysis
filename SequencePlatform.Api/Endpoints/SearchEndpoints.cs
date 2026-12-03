@@ -212,12 +212,12 @@ namespace SequencePlatform.Api
         {
             if (await OwnRunAsync(dataSource, user, id, cancellationToken) is null) return TypedResults.NotFound();
             if (await SearchLog.ProteinQueryAsync(dataSource, id, cancellationToken) is not { } query) return TypedResults.NotFound();
-            // A codon job's 27 numbers per window get their own shape with the gene pages' move to codon (W3b phase 6); until then only
-            // classic jobs have windows to show, and the default layer is classic.
-            if (query.Layer != GeneLayer.Classic) return TypedResults.NotFound();
-            const int features = ZCurveGeneProfile.FeatureCount;
+            // A codon job keeps its 27 numbers per window; the 9 the curves are drawn from are rebuilt from them exactly (W3b phase 6).
+            bool codon = query.Layer == GeneLayer.Codon;
+            var windows = codon ? ZCurveCodonProfile.MixedMoments(query.Axes, query.LengthAa) : query.Axes;
             return TypedResults.Ok(new ProteinQueryWindowsResponse(id, query.LengthAa, ZCurveGeneProfile.WindowOf(query.LengthAa),
-                Enumerable.Range(0, query.Axes.Length / features).Select(w => (IReadOnlyList<double>)query.Axes[(w * features)..((w + 1) * features)]).ToList()));
+                GeneEndpoints.Split(windows, ZCurveGeneProfile.FeatureCount),
+                codon ? GeneEndpoints.Split(query.Axes, ZCurveCodonProfile.FeatureCount) : null));
         }
 
         private static async Task<Results<NoContent, NotFound>> DeleteAsync(NpgsqlDataSource dataSource, ClaimsPrincipal user, Guid id,
