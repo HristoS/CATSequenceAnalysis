@@ -26,7 +26,7 @@ namespace SequenceAnaliseTests
     /// a card for a database check on G4's sets; otherwise Euclidean stays. Writes ProteinMomentCredits.csv and
     /// ProteinMomentCredits_Tables.csv.
     /// </summary>
-    public class ProteinMomentCreditBenchmark
+    public partial class ProteinMomentCreditBenchmark
     {
         private const int minResidues = 50, queriesPerGenome = 20, prefilterTop = 50, topK = 10, negativesPerQuery = 200,
             bootstrapRounds = 2000, seed = 20261122, zBins = 64, quantileBins = 12;
@@ -37,7 +37,7 @@ namespace SequenceAnaliseTests
         private static readonly string[] bandNames = { "50-99 aa", "100-166 aa", "167-332 aa", "333-499 aa", "500+ aa" };
         private static readonly double[] weights = ZCurveGeneProfile.FeatureWeights.ToArray();
 
-        private sealed record Gene(int Genome, string Protein, double[] Windows, double[] QueryWindows, int[] Trimers);
+        private sealed record Gene(int Genome, string Protein, double[] Windows, double[] QueryWindows, int[] Trimers, double[] Codon, double[] CodonQuery);
 
         private sealed record Outcome(int Band, bool Reachable, double BestIdentity, bool[] Top1, bool[] Top10);
 
@@ -119,7 +119,8 @@ namespace SequenceAnaliseTests
                     var windows = ZCurveGeneProfile.QueryFromGene(dna, code).Select(v => (double)(Half)v).ToArray();
                     if (genome == 0 && indices.Count < 20) CheckAgainstLibrary(dna, code, windows, pool.Count > 0 ? pool[0].QueryWindows : windows);
                     indices.Add(pool.Count);
-                    pool.Add(new Gene(genome, protein, windows, ZCurveGeneProfile.QueryFromProtein(protein, null, code), G9.Trimers(protein)));
+                    pool.Add(new Gene(genome, protein, windows, ZCurveGeneProfile.QueryFromProtein(protein, null, code), G9.Trimers(protein),
+                        CodonFromGene(dna, protein.Length), CodonFromProtein(protein, code)));
                 }
                 byGenome.Add(indices);
             }

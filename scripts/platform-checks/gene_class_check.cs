@@ -13,7 +13,7 @@ using SequencePlatform.Core;
 // phylum, the model never saw? The profile's x + y tracks hydropathy (results/README.md section 2, r -0.84 per window), so the property
 // tested is membrane vs soluble protein, labelled from BV-BRC product names (independent of hydropathy). Database only, no downloads.
 // Fixed before the run:
-// - Corpus: round 2 (sequence_platform_p9b, fingerprint verified), bacteria and archaea, partial left out, one genome per GTDB genus
+// - Corpus: the live database (ExperimentCorpus; fingerprint recorded), bacteria and archaea, partial left out, one genome per GTDB genus
 //   (lowest id), genera ordered by MD5 of the name, the first 1,000 with a gene profile.
 // - Labels from protein_family.product, case-insensitive: membrane = permease, transmembrane, integral membrane, symporter, antiporter;
 //   soluble = ribosomal protein [LS]<digit>, tRNA synthetase, tRNA ligase, DNA-directed RNA polymerase subunit, elongation factor,
@@ -70,7 +70,7 @@ using SequencePlatform.Core;
 // The most hydrophobic window (--transfer --live --peak, fixed 2026-11-23 before its run): peak = max over a gene's windows of
 // -(P0 x + P0 y). Same labels (set (b) for eukaryotes and viruses), same eukaryote halves. Arms in order; the first that passes for a
 // group is the one to ship for it:
-// 1. peak, one cut for all: the cut of best balanced accuracy on round-2 bacteria; kept for bacteria only if their balanced accuracy is
+// 1. peak, one cut for all: the cut of best balanced accuracy on the corpus bacteria; kept for bacteria only if their balanced accuracy is
 //    >= 0.874 (today's 0.894 minus 0.02) and >= 0.80 in every GC tertile; archaea, eukaryotes and viruses get it if their AUC and
 //    balanced accuracy at that cut are both within 0.05 of the bacteria's (the C2 rule; gate 2,000 genes per class, 30 genomes);
 // 2. peak, a eukaryote cut fitted on half A: on half B balanced accuracy >= 0.844 overall and >= 0.80 in every scored kingdom;
@@ -80,7 +80,7 @@ using SequencePlatform.Core;
 // check: each class's mean and median peak per part. Writes <prefix>_Peak.csv.
 // Result: arm 1 passes for archaea and viruses, arm 3 for eukaryotes (0.869); the peak didn't close the gap (shipped per kind).
 // Length bands (--transfer --live --length-bands, fixed 2026-11-23 before its run): is the window rule (5 equal windows below 500 aa,
-// 166-aa windows from 500) behind the bacteria-eukaryote membrane gap? Same genes and labels as --peak (bacteria round 2 by family name;
+// 166-aa windows from 500) behind the bacteria-eukaryote membrane gap? Same genes and labels as --peak (corpus bacteria by family name;
 // eukaryotes and viruses by their own names, set (b)). Bands by residues: 50-149, 150-299, 300-499, 500-699, 700-999, 1000+.
 // 1. Per band and part (bacteria, eukaryotes, viruses): genes and mean of the mean -(x + y) and of the peak per class, AUC of each.
 //    Confound: the length-matched gap (bacterial minus eukaryote membrane mean -(x + y) per band, weighted by eukaryote membrane genes
@@ -109,9 +109,9 @@ var notEnzyme = new Regex(@"NADH|quinone|cytochrome|ATP synthase|succinate dehyd
 var hypothetical = new Regex("hypothetical", RegexOptions.IgnoreCase);
 string[] classNames = ["membrane", "machinery", "enzyme"];
 
-await using var dataSource = ExperimentCorpus.OpenRoundTwo();
-var verified = ExperimentCorpus.VerifyRoundTwoAsync(dataSource);
-var genomes = (await ExperimentCorpus.LoadAsync(dataSource, ExperimentCorpus.RoundTwoMaxId))
+await using var dataSource = ExperimentCorpus.OpenLive();
+var fingerprinting = ExperimentCorpus.CorpusFingerprintAsync(dataSource);
+var genomes = (await ExperimentCorpus.LoadAsync(dataSource))
     .Where(g => !g.Excluded && g.Group == SignatureIndex.Cellular && g.Gtdb?.Genus is not null && g.Gtdb.Phylum is not null)
     .GroupBy(g => g.Gtdb!.Genus!).Select(g => g.MinBy(x => x.Id)!)
     .OrderBy(g => Hash(g.Gtdb!.Genus!), StringComparer.Ordinal).ToList();
@@ -152,7 +152,7 @@ async Task<List<GeneRow>> LabelledGenesAsync(CorpusGenome genome, string group)
 
 if (transfer)
 {
-    var corpus = await ExperimentCorpus.LoadAsync(dataSource, ExperimentCorpus.RoundTwoMaxId);
+    var corpus = await ExperimentCorpus.LoadAsync(dataSource);
     bool IsArchaeon(CorpusGenome g) => g.Gtdb?.Superkingdom?.Contains("Archaea", StringComparison.OrdinalIgnoreCase) == true;
     var groups = new List<(string Name, List<GeneRow> Genes, int Genomes)>();
     async Task AddGroupAsync(string name, IEnumerable<CorpusGenome> candidates, int cap)
@@ -174,7 +174,7 @@ if (transfer)
     await AddGroupAsync("archaea", genomes.Where(IsArchaeon), maxGenomes);
     await AddGroupAsync("viruses", corpus.Where(g => !g.Excluded && g.Group == SignatureIndex.Viral)
         .OrderBy(g => Hash(g.Id.ToString(CultureInfo.InvariantCulture)), StringComparer.Ordinal), maxViruses);
-    var transferFingerprint = await verified;
+    var transferFingerprint = await fingerprinting;
 
     static double Score(GeneRow g) => -(g.Profile[0] + g.Profile[1]);
     static double BalancedAt(List<GeneRow> rows, double cut) =>
@@ -381,7 +381,7 @@ if (transfer)
             ScoreGroup(kind, "(b) without holins", ofKind.Where(x => x.Row.Class != 3 && !x.Holin).Select(x => x.Row).ToList(), rule: false);
     }
     liveOut.Add("");
-    liveOut.Add($"Bacterial cut,-(x + y) >= {F(cut)} (round 2 bacteria: AUC {F(bacteriaAuc)}; balanced accuracy {F(bacteriaBalanced)}; fingerprint {transferFingerprint})");
+    liveOut.Add($"Bacterial cut,-(x + y) >= {F(cut)} (corpus bacteria: AUC {F(bacteriaAuc)}; balanced accuracy {F(bacteriaBalanced)}; fingerprint {transferFingerprint})");
     liveOut.Add($"Rule,(b) only: AUC >= {F(bacteriaAuc - transferTolerance)} and balanced accuracy >= {F(bacteriaBalanced - transferTolerance)}; " +
         $"at least {minPerClass} genes per class and {minLiveGenomes} genomes");
     File.WriteAllLines($"{prefix}_TransferLive.csv", liveOut);
@@ -439,7 +439,7 @@ if (transfer)
         // Which side moved: each class's -(x + y), GC12 and length, and the part's own best cut, for every eukaryote gene and for bacteria.
         lines.Add("");
         lines.Add("Part,Class,Genes,Mean -(x + y),Median -(x + y),Mean GC12,Median length (aa),Own best cut,Own balanced accuracy,AUC of -(x + y)");
-        var parts = new List<(string Name, List<GeneRow> Rows)> { ("bacteria (round 2)", groups[0].Genes), ("eukaryotes", euk) };
+        var parts = new List<(string Name, List<GeneRow> Rows)> { ("bacteria (corpus)", groups[0].Genes), ("eukaryotes", euk) };
         parts.AddRange(kingdoms.Select(k => (k, euk.Where(r => kingdomOf[r.Phylum] == k).ToList())));
         foreach (var (name, rows) in parts)
         {
@@ -659,7 +659,7 @@ if (transfer)
         // The dilution check: the peak per class and part.
         lines.Add("");
         lines.Add("Part,Class,Genes,Mean peak,Median peak,Mean -(x + y),Own best peak cut,Own balanced accuracy,AUC of the peak");
-        var parts = new List<(string Name, List<GeneRow> Rows)> { ("bacteria (round 2)", bacteriaRows), ("archaea (round 2)", groups[1].Genes), ("eukaryotes", euk) };
+        var parts = new List<(string Name, List<GeneRow> Rows)> { ("bacteria (corpus)", bacteriaRows), ("archaea (corpus)", groups[1].Genes), ("eukaryotes", euk) };
         parts.AddRange(kingdoms.Select(k => (k, euk.Where(r => kingdomOf[r.Phylum] == k).ToList())));
         parts.Add(("viruses", virus.Select(x => x.Row).ToList()));
         foreach (var (name, rows) in parts)
@@ -742,7 +742,7 @@ foreach (int c in new[] { 0, 1, 2 })
     foreach (var group in genes.Where(g => g.Class == c).GroupBy(g => labels[g.Family].Product).OrderByDescending(g => g.Count()).Take(namesShown))
         Console.WriteLine($"  {group.Count(),6}  {group.Key}");
 }
-var fingerprint = await verified;
+var fingerprint = await fingerprinting;
 WritePlotFiles(prefix, genes, labels, classNames, fingerprint, bins, mapMinGenes);
 if (namesOnly) return;
 

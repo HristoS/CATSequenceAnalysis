@@ -1,0 +1,124 @@
+# The platform on this machine, everything in Docker (2026-11-25): PostgreSQL 17, migrate, the API, the search worker, the experiment
+# worker, and the Ingest for every command. Replaces the AppHost's run mode locally; the server keeps the AppHost's published stack.
+# Images are built from the repository's Dockerfile inside Docker, so nothing on the host runs dotnet. See README.md next to this file.
+#
+#   docker compose -f hosting/local/docker-compose.yaml build
+#   docker compose -f hosting/local/docker-compose.yaml up -d
+#   docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats
+#
+# The services mirror SequencePlatform.AppHost/AppHost.cs; keep their settings in step with it.
+# Why the database is in Docker too: from a container to the host's PostgreSQL, Docker Desktop's forwarding carries about 20 MB/s, and
+# protein search became 3.6-16x slower; between containers reads run at native speed (results/README.md, SearchBreakdown).
+name: sequence-platform-local
+
+x-database: &database "Host=postgres;Port=5432;Username=postgres;Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in hosting/local/.env};Database=sequence_platform;Timeout=300;CommandTimeout=300"
+
+x-api-build: &api-build
+  context: ../..
+  dockerfile: Dockerfile
+  target: api
+
+x-ingest-build: &ingest-build
+  context: ../..
+  dockerfile: Dockerfile
+  target: ingest
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in hosting/local/.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Localhost only, and not 5432, which the Windows PostgreSQL (other projects' databases) keeps. For host tools: platform tests,
+    # scripts/platform-checks, psql.
+    ports:
+      - "127.0.0.1:5433:5432"
+    # Parallel query workers share memory through /dev/shm, which Docker caps at 64 MB by default.
+    shm_size: 1gb
+    # Over TCP, as the AppHost's: the image's first-time setup server listens on a socket only.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+    # Time for a clean shutdown (Docker's default 10 s can cut a checkpoint short).
+    stop_grace_period: 2m
+
+  migrate:
+    image: sequence-platform-ingest:local
+    build: *ingest-build
+    command: ["migrate"]
+    environment:
+      SEQUENCE_PLATFORM_DB: *database
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    image: sequence-platform-api:local
+    build: *api-build
+    environment:
+      ConnectionStrings__SequencePlatform: *database
+      # As the http launch profile (keeps /openapi). The "worker" and "experiments" services run the two workers.
+      ASPNETCORE_ENVIRONMENT: Development
+      SearchWorker__Enabled: "false"
+      ExperimentWorker__Enabled: "false"
+      # New protein searches score the codon gene layer (W3b, switched 2026-12-03); each job keeps the layer it was built with, so the
+      # worker needs no setting. "classic" switches back.
+      ProteinSearch__Layer: codon
+    ports:
+      - "127.0.0.1:5080:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # The same image with the search worker on and no port anyone calls. Exactly one: at startup it requeues every running job as its own.
+  worker:
+    image: sequence-platform-api:local
+    build: *api-build
+    environment:
+      ConnectionStrings__SequencePlatform: *database
+      ASPNETCORE_URLS: http://127.0.0.1:0
+      # Nobody asks this process for relatives, so it doesn't build the index's CVTree vectors (about 0.7 GB).
+      SignatureIndex__Warm: "false"
+      # Localization keeps its levels in memory: 1.4-9.6x faster for about 0.8 GB (results/SearchBreakdown_Before.csv).
+      SearchWorker__CacheLocalization: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Experiment reruns (migration 0024), apart from searches; starts a rerun only while no search is pending. Exactly one.
+  experiments:
+    image: sequence-platform-api:local
+    build: *api-build
+    environment:
+      ConnectionStrings__SequencePlatform: *database
+      ASPNETCORE_URLS: http://127.0.0.1:0
+      SignatureIndex__Warm: "false"
+      SearchWorker__Enabled: "false"
+      ExperimentWorker__Enabled: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Every Ingest command, on demand: `run --rm ingest <command> ...`. Not started by `up`. The repository is mounted read-only at the working
+  # directory, so repository-relative paths (results/experiments.json, a query FASTA) work as before; files a command writes (profile --out,
+  # run-experiment --out) go under /out, which is hosting/local/out/ on the host (a writable mount can't sit inside the read-only one).
+  # Downloads stay in the container's /tmp and go with --rm.
+  ingest:
+    image: sequence-platform-ingest:local
+    build: *ingest-build
+    profiles: ["tools"]
+    environment:
+      SEQUENCE_PLATFORM_DB: *database
+    volumes:
+      - ../..:/work:ro
+      - ./out:/out
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

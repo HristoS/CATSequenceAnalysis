@@ -111,26 +111,21 @@ namespace SequencePlatform.Ingest
             var onRecord = codingSequences.GroupBy(c => c.Accession, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.OrderBy(c => c.Start).ToList(), StringComparer.Ordinal);
             var results = new List<RecordGeneResult>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            var buffer = new char[1 << 16];
             foreach (var (headerId, _, stream) in FastaReader.ReadRecordStreams(fasta))
             {
                 var sequence = stream.ReadToEnd();
                 var recordId = GenomeIngestor.RecordId(headerId);
                 if (!byId.TryGetValue(recordId, out var record) || !seen.Add(recordId)) continue;
-                using var features = new SequenceFeatureReader(new StringReader(sequence));
-                while (features.Read(buffer, 0, buffer.Length) > 0) { }
-                var (sha256, dinucleotides) = features.Finish();
-                bool same = record.Sha256 is not null && record.Sha256.AsSpan().SequenceEqual(sha256)
-                    && record.DinucleotideCounts is not null && record.DinucleotideCounts.AsSpan().SequenceEqual(dinucleotides);
+                var (same, hexamers) = MatchesStored(sequence, record);
                 if (!same)
                 {
                     results.Add(Failed(record.SequenceId, ProteinKmers.Mismatch));
                     continue;
                 }
 
-                var code = record.TaxOrder is not null && mycoplasmaOrders.Contains(record.TaxOrder) ? ZCurveGeneProfile.mycoplasmaCode : ZCurveGeneProfile.standardCode;
+                var code = GeneticCodeOf(record.TaxOrder);
                 var cds = onRecord.GetValueOrDefault(recordId) ?? new List<BvBrcCds>();
-                var usable = cds.Where(c => c.Start >= 0 && c.End <= sequence.Length && c.End > c.Start && (c.End - c.Start) % 3 == 0).ToList();
+                var usable = UsableCodingSequences(cds, sequence.Length);
                 var genes = ZCurveGeneProfile.FromRecord(sequence, usable.Select(c => (c.Start, c.End, c.Reverse, ProteinFamilies.Parse(c.FamilyId))), code);
                 var proteins = usable.Select(c => ZCurveGeneProfile.Translate(ZCurveGeneProfile.CodingSequence(sequence, c.Start, c.End, c.Reverse), code)).ToList();
                 var proteinAt = new Dictionary<(int, int, bool), string>();
@@ -139,13 +134,36 @@ namespace SequencePlatform.Ingest
                     .Select(c => (ProteinFamilies.Parse(c.FamilyId), c.Product!)).ToList();
                 results.Add(new RecordGeneResult(record.SequenceId, usable.Count > 0 ? ProteinKmers.Done : ProteinKmers.NoCds, genes,
                     usable.Count > 0 ? ProteinKmers.Ks.ToDictionary(k => k, k => AminoAcidKmers.Count(proteins, k)) : null,
-                    features.HexamerCounts, cds.Count, proteins.Count(p => !p.Contains('*')), cds.Count - usable.Count,
+                    hexamers, cds.Count, proteins.Count(p => !p.Contains('*')), cds.Count - usable.Count,
                     genes.Genes.Select(g => proteinAt[(g.Start, g.End, g.Reverse)]).ToList(), families,
                     GeneNames.Match(genes, ProductsByPlace(usable)).Names));
             }
             results.AddRange(stored.Where(s => !seen.Contains(s.RecordId)).Select(s => Failed(s.SequenceId, ProteinKmers.Missing)));
             return results;
         }
+
+        /// <summary>
+        /// Whether a downloaded record is the one profiled: the same SHA-256 and dinucleotide counts. Its 6-mer counts come from the same
+        /// read.
+        /// </summary>
+        internal static (bool Same, int[] HexamerCounts) MatchesStored(string sequence, StoredGeneRecord record)
+        {
+            using var features = new SequenceFeatureReader(new StringReader(sequence));
+            var buffer = new char[1 << 16];
+            while (features.Read(buffer, 0, buffer.Length) > 0) { }
+            var (sha256, dinucleotides) = features.Finish();
+            bool same = record.Sha256 is not null && record.Sha256.AsSpan().SequenceEqual(sha256)
+                && record.DinucleotideCounts is not null && record.DinucleotideCounts.AsSpan().SequenceEqual(dinucleotides);
+            return (same, features.HexamerCounts);
+        }
+
+        /// <summary>The translation table of a record by its NCBI order: 4 (TGA is Trp) for the Mycoplasma orders, else 11.</summary>
+        internal static string GeneticCodeOf(string? taxOrder) =>
+            taxOrder is not null && mycoplasmaOrders.Contains(taxOrder) ? ZCurveGeneProfile.mycoplasmaCode : ZCurveGeneProfile.standardCode;
+
+        /// <summary>The coding sequences a gene pass profiles: inside the record and a whole number of codons (the rest are skipped and counted).</summary>
+        internal static List<BvBrcCds> UsableCodingSequences(IEnumerable<BvBrcCds> codingSequences, int recordLength) =>
+            codingSequences.Where(c => c.Start >= 0 && c.End <= recordLength && c.End > c.Start && (c.End - c.Start) % 3 == 0).ToList();
 
         /// <summary>BV-BRC's product of each coding sequence of one record, by where it lies (the first where two share a place).</summary>
         internal static Dictionary<(int Sequence, int Start, int End, bool Reverse), string?> ProductsByPlace(IEnumerable<BvBrcCds> codingSequences)

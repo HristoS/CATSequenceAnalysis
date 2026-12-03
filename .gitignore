@@ -672,3 +672,7 @@ deploy/
 # Eukaryote genomes kept on this machine for the cheap checks (hundreds of MB): scripts/platform-checks/fetch_eukaryotes.cs
 data/genomes/eukaryotes/*
 !data/genomes/eukaryotes/README.md
+
+# Local Docker stack (hosting/local/): its .env holds the containers' database password; out/ is what Ingest commands write
+hosting/local/.env
+hosting/local/out/

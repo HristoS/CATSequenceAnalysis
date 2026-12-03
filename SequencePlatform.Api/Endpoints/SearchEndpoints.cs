@@ -114,14 +114,14 @@ namespace SequencePlatform.Api
         /// <param name="code">The genetic code the protein is read with: 11 (default) or 4 (Mycoplasma and relatives, TGA = Trp).</param>
         /// <param name="top">Genes kept, 1 to 1000; default 50.</param>
         private static async Task<Results<Accepted<SearchAcceptedResponse>, ProblemHttpResult>> ProteinAsync(HttpRequest request,
-            NpgsqlDataSource dataSource, ClaimsPrincipal user, ILoggerFactory loggers, string? kind, string? rank, string? taxon, long? minLength,
+            NpgsqlDataSource dataSource, ClaimsPrincipal user, ILoggerFactory loggers, IConfiguration configuration, string? kind, string? rank, string? taxon, long? minLength,
             long? maxLength, string? provider, string? name, int code = ProteinQuery.StandardCode, int top = defaultSimilarTop,
             CancellationToken cancellationToken = default)
         {
             var filter = Filter(user, kind, rank, taxon, minLength, maxLength, provider, name);
             var search = new SearchRequest(SearchKind.Protein, filter, CheckTop(top, MaxTop), GeneticCode: code);
             if (RequestBody.Format(request) != BodyFormat.Fasta) return RequestBody.Unsupported();
-            var query = ProteinQuery.FromProtein(await RequestBody.ReadProteinAsync(request, cancellationToken), code);
+            var query = ProteinQuery.FromProtein(await RequestBody.ReadProteinAsync(request, cancellationToken), code, ProteinLayer(configuration));
 
             var id = await SearchLog.EnqueueAsync(dataSource, search, query, cancellationToken);
             // Hash and length only: the protein never reaches a log.
@@ -197,11 +197,24 @@ namespace SequencePlatform.Api
                 new SearchHitPageResponse(list, items, hits.Count > limit ? page[^1].Position : null)));
         }
 
+        // Which gene layer new protein searches use (W3b): ProteinSearch:Layer, "classic" (the default) or "codon". A queued job keeps the
+        // layer it was built for (search_run.gene_layer), so changing this never mixes them.
+        private static GeneLayer ProteinLayer(IConfiguration configuration) =>
+            configuration.GetValue("ProteinSearch:Layer", "classic") switch
+            {
+                "classic" => GeneLayer.Classic,
+                "codon" => GeneLayer.Codon,
+                var other => throw new InvalidOperationException($"ProteinSearch:Layer is \"classic\" or \"codon\", not \"{other}\"."),
+            };
+
         private static async Task<Results<Ok<ProteinQueryWindowsResponse>, NotFound>> QueryWindowsAsync(NpgsqlDataSource dataSource,
             ClaimsPrincipal user, Guid id, CancellationToken cancellationToken)
         {
             if (await OwnRunAsync(dataSource, user, id, cancellationToken) is null) return TypedResults.NotFound();
             if (await SearchLog.ProteinQueryAsync(dataSource, id, cancellationToken) is not { } query) return TypedResults.NotFound();
+            // A codon job's 27 numbers per window get their own shape with the gene pages' move to codon (W3b phase 6); until then only
+            // classic jobs have windows to show, and the default layer is classic.
+            if (query.Layer != GeneLayer.Classic) return TypedResults.NotFound();
             const int features = ZCurveGeneProfile.FeatureCount;
             return TypedResults.Ok(new ProteinQueryWindowsResponse(id, query.LengthAa, ZCurveGeneProfile.WindowOf(query.LengthAa),
                 Enumerable.Range(0, query.Axes.Length / features).Select(w => (IReadOnlyList<double>)query.Axes[(w * features)..((w + 1) * features)]).ToList()));

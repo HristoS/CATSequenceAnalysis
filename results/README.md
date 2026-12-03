@@ -66,6 +66,39 @@ Measured after the manuscript:
   unchanged (0.830 / 0.794) but drop arbitrary-phase localization from 94.5% to 63.7%. x and y alone cost retrieval (0.606 / 0.709).
   The genome ladder keeps means.
 - Triangle inequality: 0 of 12,180 violations on the 30 bacteria, but 2.1% of 41.4 M on 437 catalogue genomes.
+- **Soft window edges** (W1, 2026-11-24, `SoftEdgeWindowBenchmark`, 3 min; no CSV kept). Each window cross-faded with its neighbours
+  over β·W on each side of a boundary: weight 1 → 0.5 at the boundary → 0, adjacent weights sum to 1, a neighbour never over half.
+  It is computed exactly from DNA, or post-hoc from the stored 500 bp windows, each taken as uniform. At β = 0.25 against today:
+  - bacteria: fine AUC 0.835 / 0.789 → 0.836–0.838 / 0.788; band per-query unchanged (0.853 / 0.745);
+  - viruses: fine AUC 0.881 / 0.594 → 0.882–0.884 / 0.595–0.599; band per-query close 0.912 → 0.906, related 0.735 → 0.731
+    (17 / 27 queries); β = 0.1 is the same within 0.002.
+  - Exact beats post-hoc by ≤ 0.002 AUC. Post-hoc equals exact from 8 kbp up (mean per-value difference ≤ 0.0004, against 0.003–0.009
+    at 500 bp–2 kbp), so a re-ingest for soft edges buys nothing.
+  - *Carry* (the author's version): window n starts from a fraction a of what window n−1 ended with, recursively, so memory fades
+    as aᵏ. It depends only on window totals, so stored windows give it exactly, as an ingest would. At a = 0.25: bacteria fine close
+    0.835 → 0.839, viruses fine close 0.881 → 0.885 and family 0.594 → 0.603, but viral band per-query close 0.912 → 0.897
+    (related 0.735 → 0.726). a = 0.5 goes further both ways (+0.006 / −0.015); carrying window n−1 alone is the same.
+  - **No-go** by the rules fixed before the run (carry: a gain ≥ 0.005 with no drop over 0.005). Every variant trades a little
+    all-pairs AUC for a loss on the length-band ranking that find-similar uses. Bundled corpora only (13 / 17 band queries), the
+    catalogue wasn't run. Don't retry window blending without a new idea.
+  - *Why so small* (`CarryDiagnostics`, 2.5 min). The formula passes a hand-computed toy check. Carry at a = 0.25 moves window values
+    by 0.015 on average (window x sd 0.09) and raises pair scores by 0.01–0.02. But it raises every pair alike: Spearman of pair scores
+    against today's is 0.9998 (bacteria) and 0.998 (viruses), so AUC barely moves. Even a = 0.9 (values moved 0.053) keeps 0.997 /
+    0.966 (AUC +0.012 / −0.003). The literal "add a of the previous value" form (v = m + a·v₋₁) lowers every score by about 0.04 but
+    keeps the order (0.9998 / 0.998). Blending works on a genome's own window-to-window noise; the order of pairs comes from what
+    differs between genomes, mostly composition (1 − `Compare` vs |ΔGC|: Spearman 0.993), which blending keeps.
+- **Markov chain over windows** (W2, 2026-11-24, `WindowMarkovBenchmark`, 40 s; no CSV kept). Each 500 bp window is a state (27:
+  three bins per axis; 8: halves). A genome is its window-to-window transitions, both strands, compared by Jensen–Shannon. 30 bundled
+  bacteria, 435 pairs, 8 same-genus and 105 same-phylum positives. Viruses (8–80 windows) and genes (3–6) have too few windows for
+  a transition matrix.
+  - **27 states, the rule's arm: no-go.** Markov 0.836 / 0.786 against `Compare` 0.835 / 0.789 (+0.001 at best, rule +0.01).
+    Order carries a little: the same chain over shuffled windows gets 0.827 / 0.772 (+0.014).
+  - Context arms, not tested by the rule, against `Compare` with 95% genome-bootstrap intervals:
+    - Markov with 8 states: close +0.040 (−0.027 to +0.139);
+    - composition-removed order, 27 states: close +0.040 (−0.007 to +0.114);
+    - composition-removed order, 8 states: related +0.046 (−0.027 to +0.104).
+    All include 0, and GC alone (+0.016) and log ρ\* (+0.015 / +0.025) land in the same range. Twenty comparisons on 8 close
+    positives can't tell these apart.
 
 ## 2. Gene profile and protein search (Paper A, gene part)
 
@@ -96,6 +129,17 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
 - `SearchBreakdown_*.csv`: reading rows into pooled buffers and scoring in place cut the time above the transfer floor by 58%
   (end to end −12%, 2.8–7.8 s); PostgreSQL's transfer is now 74–92% of a query. Clustering rows by bucket: read −17–18%. Two exact
   CPU cuts (`_EarlyStop`) gave nothing and were reverted.
+  - From a Linux container to the host's PostgreSQL (2026-11-24, `search_breakdown.cs` run natively and inside
+    `dotnet/sdk:10.0` on Docker Desktop, `host.docker.internal`; same hits): transfer drops from 68–366 to 13–21 MB/s. End to end,
+    protein search is 3.6–16× slower (3.2–7.2 s → 13–59 s), streamed localization 1.7–5.8×, cached localization 1.2–2.0×. Docker
+    Desktop's host forwarding is the bottleneck, so running the local platform in containers stopped at its 1.5× rule. No CSV kept.
+    PostgreSQL in Docker too (same day, a 1.14 GB table of 9 KB random bytea rows read with `\copy ... (format binary)`, median of
+    warm runs): container → container 5.7 s, native Windows → Windows 6.0 s, Windows → container's published port 10.0 s (1.7×),
+    container → `host.docker.internal` 47 s (7.9×, step 0b's path). So a database inside Docker reads at native speed from the services.
+  - After the move (2026-11-25: catalogue dumped, 22 min, 12 GB, 4 jobs; restored into the local stack's `postgres:17`, 15 min + 2 min
+    analyze; every table's row count and the 8 corpus table hashes identical), `search_breakdown.cs` in a container on the stack's
+    network, same hits as native: protein search end to end 0.45–0.75× native (3.2–7.2 s → 1.7–4.1 s; transfer 143–428 MB/s against
+    68–366), streamed localization 0.70–0.88×, cached localization 0.92–1.18× (CPU only). The local platform runs in Docker since. No CSV.
 - `GeneMatch_Check.csv`: reciprocal best hits by gene score alone, for genes without a family. Same-name agreement 99.7% (Podospora)
   and 92.9% (Nelumbo) against 0.5% and 0.2% by chance, with the weighted score (2026-11-20; unweighted 99.8% and 92.9%, at commit
   f5cb655). The weights find 0.5–0.75% fewer reciprocal pairs.
@@ -131,6 +175,114 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - What still loses homologs is low identity and indels (G9: top-1 13% under 40% identity, 98% from 80%), which no window metric
     reaches. The AUC over all same-family pairs is 0.49–0.53 for every score: almost all of them are remote members the profile
     doesn't see. Don't retry the metric without a new idea.
+- **Codon structure in the gene windows: passes** (W3, 2026-11-24, `ProteinMomentCreditBenchmark.CodonPairTerms`, 2.5 min; no CSV
+  kept).
+  - *The gap:* today's 9 numbers average x, y, z over codon positions 1 and 2 mixed together. They lose which position-1 base goes
+    with which position-2 base, the pairing that nearly fixes the amino acid.
+  - *The terms:* the codon Z-curve (each base as 1, x, y, z; a codon as the product over its positions; 64 = 1 + 9 + 27 + 27 terms)
+    keeps that pairing in the 9 products x₁x₂ … z₁z₂.
+  - *Setup:* G9's corpus, split and alignment key; queries from the protein, with the products averaged codon by codon over
+    synonyms; weights 1/variance on the training genomes; genome bootstrap.
+  - *Homolog top-1, own genus removed (199 test queries):*
+    - today 44.2%;
+    - + the 9 pair means (18 numbers) 57.3% (+13.1, CI +7.1 to +19.5);
+    - positions 1 and 2 apart with P0–P2 (18) 55.8% (+11.6, +4.7 to +19.3);
+    - both (27) **61.8% (+17.6, +8.9 to +27.1)**.
+    - Every length band gains, e.g. 36.9 → 58.3% at 167–332 aa.
+  - *Exact top-1 (own gene first, 300 queries):* 97.0% → 96.3–96.7% (CIs include 0). This 113k-gene pool can't show the catalogue's
+    500+ aa band (71.7%).
+  - *Rule* (B or C ≥ 2 points, CI above 0): **go**; a build card comes next. Arm B first ran with library weights mixed with raw
+    1/variance (pairs about 25× overweighted, 41.5%); fixed before the numbers above.
+  - *Which of the 27 matter* (W3c, `CodonFeatureImportance`, 9.5 min).
+    - *Dropping one group*, homolog top-1 against all 27 (59.7%, 206 test queries):
+      - not needed: position-1 mean (+0.0, CI −3.4 to +4.0), position-1 curvature (+1.9), position-2 curvature (+0.0);
+      - position-1 trend −1.0, position-2 trend −1.9, position-2 mean −3.4 (CI to +1.4);
+      - needed: the pairs −5.8 (−10.8 to −1.4), all of position 2 −10.2;
+      - by axis: x terms −9.2, y terms −8.3, z terms −2.4 (n.s.). The strong/weak axis matters least, as at position 2 before.
+    - No group works alone: position-1 mean scores 17%, its exact top-1 72%.
+    - *Backward elimination* on 616 training queries: flat from 27 to about 18 numbers (69–70%), then 12 → 63%, 9 → 60%, 6 → 53%.
+    - *Rule:* the picked 18 keeps +15.0 of +17.0 points (88%, needed 90%), CI +7.3 to +22.9, exact −0.3. **No-go by 0.3 points**,
+      so C or B stay the build candidates. Combinations of the dispensable groups were picked by looking at the test half, so they
+      need declared arms in a confirmation on new genomes.
+  - The author kept all 27 (2026-11-24).
+  - *Confirmation on new genomes: passes* (W3b, `CodonConfirmation` with `scripts/platform-checks/codon_confirm_download.cs`, 9 min;
+    no CSV kept).
+    - *Corpus:* 64 catalogue genomes, one per genus, bundled genera left out: 50 bacteria, 10 archaea, 2 fungi, 2 plants; 304,890
+      genes.
+    - *Method:* weights from the training half; 640 test queries from the protein, 4 per length band per genome. The CDS DNA was
+      held in a scratch directory for the run and deleted after.
+    - *Homolog top-1, own genus removed (382 queries):* today 38.2% → C **65.7% (+27.5, CI +23.7 to +31.3)**:
+      - by band: 50–99 aa +20.0, 100–166 aa +36.4, 167–332 aa +26.2, 333–499 aa +23.1, 500+ aa +31.8 (51.5 → 83.3%);
+      - by group: bacteria +27.2, archaea +30.4, eukaryotes +20.0 (6.7 → 26.7%, only 15 queries).
+    - *Exact top-1 (640):* 98.3 → 98.4%; 500+ aa 100% both. A 305k-gene pool can't show the catalogue's 71.7% band at 64M genes.
+    - *Rule* (≥ +5 points with CI above 0, exact loss ≤ 1 point overall and at 500+ aa): **go** for the build (W3b).
+  - **Compression and speed of the 27** (W3d, 2026-11-24, `CodonCompressionAccuracy` 6.4 min and `CodonScoringSpeed`, Release; no CSV
+    kept).
+    - *Setup:* the weights are folded in (√w · x), and the values centred.
+    - *Truncation fails.* After whitening the 27 barely overlap: PCA's first component holds 7.7% of the variance, 12 components
+      58%, 18 components 79%. Test homolog top-1 against the full 27 (60.0%, 205 queries):
+      - PCA-21 −2.9, PCA-18 −4.4, PCA-15 −8.3, PCA-12 −11.7, PCA-9 −14.6;
+      - Hadamard-k (rows by variance) is no better (−11.7 at 12, −4.9 at 18);
+      - Hadamard after PCA before int8 changes nothing.
+    - *8 bits are free.* int8 with one step (the 99.9th percentile of |value| / 127, fitted on training) keeps every test hit:
+      C int8 × 27 60.0% (+0.0), exact top-1 97.0% (W3's C 96.3%, today 97.0%). The rule's pick was PCA-27 int8 (+0.2 on training);
+      C int8 × 27 is equivalent and needs no stored matrix. **27 B per window instead of 54** (today 18).
+    - *Speed* (single thread, 13.7M gene-windows, W3's 300 test queries against their length-rule candidates, top 50 kept):
+      - scalar float16 × 27, as `ScoreRow` does it: 58.5 ns per gene-window;
+      - float32 Vector256: 17.0 ns (3.4×);
+      - **int8 × 27 padded to 32, AVX2 sign-extend + `MultiplyAddAdjacent`: 11.8 ns (4.95×)**, top 50 identical to its scalar
+        version on every query;
+      - int8 × 16: 9.4 ns;
+      - an exact early stop on top of it computes 88% of windows and adds only 1.13×, so it isn't worth the code.
+      - Rule (≥ 2×, same top 50): **go**.
+  - **The library layer** (W3b phases 1–2, 2026-11-24/25):
+    - `ZCurveCodonProfile`'s `ScoreRow` on the same stored rows as today's (`LibraryScoreRowSpeed`, 10 bundled genomes, 100 protein
+      queries, Release): 69.7 against 77.9 ns per scored gene-window. Decoding each row's gene list and the length rule dominate, so
+      the arithmetic's 5× doesn't show end to end. Rows 1.47× today's.
+    - Constants fitted on a catalogue sample (`codon_constants_fit.cs`: 300 BV-BRC sources plus 1 eukaryote, 2.18M windows; step
+      0.0335).
+    - With them, on W3's test half (`LibraryConstantsKeepAccuracy`): homolog top-1 63.3% (W3's float16 C 61.8%, today 44.2%), exact
+      top-1 96.7% (today 97.0%).
+  - **Backfill trial: passes** (W3b phase 4, 2026-12-02, `backfill-genes --codon --limit 50 --sample 20261125 --check-search 2
+    --parallel 4` in the `ingest` container, 0.7 min plus the self-search; log `.logs/codon-trial-2026-12-02.log`; no CSV):
+    - 50 BV-BRC genomes, 77 records, all `done` (0 `genes_differ` / `cds_changed`), 72,813 genes, 0.83 s per genome at 4 in parallel;
+    - self-search from the protein alone through `ProteinSearch` on the codon layer, 612 proteins: right gene first 99.5% (99.2–100%
+      per band), first or tied 99.8%; median 0.09 s per search (on a layer of 77 records, so not a speed measurement);
+    - rows 1.46× the same records' classic ones (10.1 MB against 6.9 MB).
+    - Extrapolated to the 43,727 BV-BRC genomes (58,081 records) still pending: about 10 h and about 9.3 GB (1.46 × 6.37 GB). The 134
+      NCBI eukaryotes come from their CDS files and weren't in the trial.
+    - Stop rules (right gene first ≥ 97%, ≤ 2% `genes_differ` / `cds_changed`, ≤ 15 GB and ≤ 2 days): none hit.
+  - **Full backfill** (W3b phase 4, 2026-12-02; logs `.logs/codon-full-2026-12-02/`; no CSV): 43,727 BV-BRC genomes in 5.4 h (0.44 s
+    each at 4 in parallel), 134 NCBI eukaryotes from their CDS files in 83 min. 58,291 of 58,292 classic records got a codon layer:
+    66.6 M genes, 9.28 GB, 1.46× the same records' classic rows (the trial's ratio). The one left out is S. pombe, whose CDS file NCBI
+    has replaced. The first pass marked 260 records (0.45%; NCBI 20 of 134) `genes_differ`, all the check's false alarm on genes
+    sharing a start (built in CDS-list order, read back in bucket order); after the fix every one was `done`. `verify-genes --codon`:
+    0 mismatches in 990,858 rows.
+  - **Catalogue check before the switch: stop rule hit** (W3b phase 5, 2026-12-03, `scripts/platform-checks/codon_catalogue_check.cs`,
+    about 15 min; CSV `.logs/CodonCatalogue_Check.csv`, not committed). Paired on both layers: `protein_homolog_check.cs`'s 301 BV-BRC
+    proteins (157 with a PGfam), from the protein alone, over the whole local catalogue.
+    - Right gene first (outscored by no other gene), classic → codon: 50–99 aa 95.0 → 96.7%, 100–166 93.5 → 95.2%, 167–332 88.3 →
+      90.0%, **333–499 86.4 → 84.7% (−1.7, one protein of 59)**, **500+ 76.7 → 73.3% (−3.3, two of 60)**; all 88.0 → 88.0%.
+    - Family top-1 with the own genus removed: 64.4 → 73.3% (+8.9, 95% CI +4.6 to +14.0 over query genomes, 135 reachable); top-10
+      78.5 → 88.9%. Gene tier 83.9 → 87.1%.
+    - `ProteinSearch.SearchAsync` end to end, 3 queries per band, codon run second each time: median 10.2 → 13.5 s (1.33×); per band
+      1.21–1.66×.
+    - Rule fixed before the run: stop if right gene first drops more than 1 point in any band, or the median time is over 1.5×.
+      **Stopped** on the 333–499 and 500+ bands; nothing switched. With about 60 proteins per band, a single protein is 1.7 points.
+    - Second look (same day, script reviewed, rerun with per-query output `.logs/CodonCatalogue_Check2.queries.csv`): accuracy numbers
+      identical; timing with the first layer alternating 9.5 → 13.1 s (1.38×). In the two long bands the layers disagree on 9 proteins,
+      3 to codon and 6 to classic. In all 9, what outscores the right gene is a gene of the **same length, in a genome of the same
+      genus** (one of the same species), and of the same PGfam wherever there is one. Three of classic's 6 "wins" are exact ties
+      (margin 0.00000: the float16 means can't tell the two genes apart, and the strict rule counts a tie as first); codon separates
+      them by their synonymous codons, which a protein query can't choose between. Every long-band miss on either layer (classic 22,
+      codon 25) is outscored by a same-family gene where the query has a family (15 / 15, 14 / 14), from the same genus in all but 2.
+      Reading: the loss is in picking one near-identical congeneric gene over another, not a scoring bug.
+    - Revised rule (author, 2026-12-03: *right gene or a stand-in first*, a stand-in being a gene of the same length and family in a
+      record of the query's genome, species or genus; `.logs/CodonCatalogue_Check3.csv`): classic → codon 100 → 100% (50–99 aa),
+      98.4 → 100% (100–166), 100 → 100% (167–332), 98.3 → 98.3% (333–499), **96.7 → 95.0% (500+, −1.7: one protein)**; all 98.7 →
+      98.7%. The one protein (545 aa, record 34921) has a stand-in as its best other gene on both layers, but on codon some gene that
+      isn't a stand-in also outscores it (not identified: the per-query file keeps only the best other gene). Still a stop by the rule's
+      letter; the author switched protein search to the codon layer with this known (local stack, 2026-12-03).
 - **What the axes mean for the protein** (2026-11-22, `AminoAcidAxisProperties`, under 1 s; no CSV kept). Each amino acid's expected
   axes at codon positions 1 and 2, over the 20 amino acids, against residue properties (permutation p, n = 20):
   - position 2 x + y (A against T): Kyte–Doolittle hydropathy **r = −0.86** (Spearman −0.83, p < 0.001). x alone −0.72, y alone −0.64.
@@ -345,7 +497,10 @@ Summary: 500 bp windows give identity only over many windows (≥ 10 kbp, locali
 Round 2 corpus (S9.9, 2026-11-12): live database, records ≤ 61,841, fingerprint `9a0baea856543d97f121ba45900d82c5` (eight table
 hashes, checked by every round-2 script, about 40 s; archive `sequence_platform_2026-11-12_P9b.dump`). 47,306 genomes, 170 excluded
 as partial: cellular 15,314 (all with 6-mers, amino-acid 4-mers and gene profiles), viral 31,405 (all 6-mers; 28,570 with genes),
-eukaryotic 587 (no 6-mers; 131 with genes). `p9_corpus.cs` writes `P9_S99_Corpus.csv` (not committed).
+eukaryotic 587 (no 6-mers; 131 with genes). Since 2026-11-25 there is no frozen corpus: the scripts read the live database (every
+public record) and record its fingerprint, so a rerun gives similar numbers, not the same; these round-2 numbers stay reproducible from
+the archive dump. That day the live corpus was 47,364 genomes (`1db863b5…`, hashed in UTC), unchanged for ids ≤ 61,841 except one annotation key no
+experiment reads. `p9_corpus.cs` writes `P9_Corpus.csv` (not committed).
 
 E1b checks (`p9_e1b_check.cs`, 2026-11-12, round-2 corpus, provider families with ≥ 5 genomes). **E1's GTDB key was mostly
 renames**: 87.0% of its 3,030 positives sit in provider families where most genomes are positive (Lysobacteraceae vs Xanthomonadaceae,

@@ -10,7 +10,7 @@ using SequencePlatform.Core;
 // P9 S9.12 (E5b): traits beyond ancestry with richer signatures. E5 (round 1, p9_e5_habitat.cs) passed on log rho*: within a genus,
 // a genome's nearest neighbours share its habitat more than a shuffle of the genus's labels predicts. Which signature carries more?
 // Fixed before the run (2026-11-22):
-// - Corpus: round 2 (records <= RoundTwoMaxId, fingerprint verified), bacteria and archaea, partial left out. Habitat labels, the
+// - Corpus: the live database (ExperimentCorpus; fingerprint recorded), bacteria and archaea, partial left out. Habitat labels, the
 //   >= 10 genomes / >= 2 habitats rule, k = 5 and 1,000 shuffles exactly as E5.
 // - Signatures on the same genomes: log rho* (Euclidean; the round-1 arm, recomputed), 6-mer frequency (both strands folded, Euclidean;
 //   E2b's A6), amino-acid composition (1-mers derived from the stored 4-mers, frequencies, Euclidean), amino-acid CVTree (Core's
@@ -36,9 +36,9 @@ var rules = new (string Habitat, Regex Pattern)[]
 };
 var challengers = new[] { "kmer6", "aminoAcid", "cvtree" };
 
-await using var dataSource = ExperimentCorpus.OpenRoundTwo();
-var verified = ExperimentCorpus.VerifyRoundTwoAsync(dataSource);
-var cellular = (await ExperimentCorpus.LoadAsync(dataSource, ExperimentCorpus.RoundTwoMaxId))
+await using var dataSource = ExperimentCorpus.OpenLive();
+var fingerprinting = ExperimentCorpus.CorpusFingerprintAsync(dataSource);
+var cellular = (await ExperimentCorpus.LoadAsync(dataSource))
     .Where(g => !g.Excluded && g.Group == SignatureIndex.Cellular).ToList();
 var labelled = new List<(CorpusGenome Genome, string Habitat)>();
 foreach (var g in cellular)
@@ -107,8 +107,8 @@ foreach (var grouping in new[] { "provider", "gtdb" })
     }
 }
 
-var fingerprint = await verified;
-Console.WriteLine($"Corpus fingerprint {fingerprint} verified.");
+var fingerprint = await fingerprinting;
+Console.WriteLine($"Corpus fingerprint {fingerprint}.");
 using (var csv = File.CreateText($"{prefix}_Habitat.csv"))
 {
     csv.WriteLine("Grouping, Genus, Genomes, Habitats, " + string.Join(", ", distances.Select(d => $"{d.Name}Share, {d.Name}Excess")) + ", Fingerprint");

@@ -18,6 +18,16 @@ then deletes the download. **The DNA sequence is never stored.** What goes into 
 
 ## Usage
 
+On this machine, run every command in the local Docker stack's `ingest` container (`hosting/local/README.md`): no dotnet on the host,
+and the stack's own PostgreSQL. The commands below take the same arguments there:
+
+```powershell
+docker compose -f hosting/local/docker-compose.yaml run --rm ingest ingest-bvbrc --group viruses --limit 100
+```
+
+`dotnet run`, as below, still works wherever dotnet is allowed. On the server, commands go through the `migrate` image instead
+(`hosting/tencent/README.md`).
+
 The connection string comes from the `SEQUENCE_PLATFORM_DB` environment variable or, when that's unset, from
 `SequencePlatform.Ingest/appsettings.json`. That file is git-ignored (it holds a password) and copied to the build output:
 
@@ -153,6 +163,19 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   `--check-search N` then searches N proteins per record and length band from the protein alone, as `ProteinSearch` compares them,
   and prints top-1 measured within the pass and extrapolated to the catalogue. On the local catalogue, the S7.S pass took 299.7 min
   at 4 in parallel (0.41 s per genome): 58,141 records, 64.3M genes, 6.14 GB of gene profiles (`results/S7S_FullPass.csv`).
+- `backfill-genes --codon [--retry] [--limit N] [--sample SEED] [--check-search N] [--parallel P]` (W3b, migration 0026) builds the
+  codon gene layer (`ZCurveCodonProfile`, 27 numbers per window, int8) for BV-BRC records that have the classic one, into
+  `gene_profile_codon` with the same buckets. It downloads each genome again, checks the SHA-256 and dinucleotides, lists the coding
+  sequences again and keeps them by the classic pass's rule. Each gene keeps the stored classic gene's family, and the rebuilt gene list
+  must equal the stored classic one, gene for gene, or nothing is written (`genes_differ`), so gene indices, names and matching stay
+  valid in both layers. Each record's outcome goes to `gene_codon_pass` (done, mismatch, missing, genes_differ, cds_changed), and a rerun
+  skips records with one; `--retry` takes those not done again. `--check-search N` searches N proteins per record and length band through
+  `ProteinSearch` on the codon layer (which holds only what is backfilled so far, so in a trial it is a smoke check) and prints the codon
+  rows' size against the same records' classic rows. `backfill-genes-ncbi --codon [--retry] [--limit N] [--accession A] [--dry-run]
+  [--check-search N]` does the same for annotated NCBI eukaryotes from their CDS files, which must still hash to the SHA-256 the classic
+  pass recorded (`cds_changed` otherwise). `verify-genes --codon`, `cluster-genes --codon` and `build-protein-null --codon` (method
+  version 3) act on the codon layer. `stats` lists both layers and the pass's outcomes. The API uses the layer `ProteinSearch:Layer` names
+  (default classic; `codon` in `hosting/local/` since 2026-12-03).
 - `build-protein-null [--per-bucket N] [--seed S]` (P7, migration 0019) builds p and E for protein hits: per query length bucket (the
   26 gene_profile buckets), N real BV-BRC proteins with a protein family (default 30, at most 2 per bucket from each stored genome, in a
   seeded order), each scored as a protein search scores it against the genes of other families; the cumulative counts go to

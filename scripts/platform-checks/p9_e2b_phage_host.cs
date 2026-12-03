@@ -11,7 +11,7 @@ using SequencePlatform.Core;
 // P9 S9.11 (E2b), arm A6: a phage's host genus from stored 6-mer frequencies. E2 (round 1) passed weakly on log rho* (top-1 0.057 vs
 // GC 0.024, but always guessing Escherichia scored 0.110); P9_KmerCheck put 6-mer frequencies at 0.256 against 0.150 on a balanced
 // sample. Fixed before the run (2026-11-12):
-// - Corpus: round 2 (records <= RoundTwoMaxId, fingerprint verified). Phages as E2: viruses whose host_name's first word is a stored
+// - Corpus: the live database (ExperimentCorpus; fingerprint recorded). Phages as E2: viruses whose host_name's first word is a stored
 //   cellular genus (provider lineage). Hosts: every cellular corpus genome with a genus (its largest chromosome).
 // - A6: both-strand 6-mer frequencies (each 6-mer counted with its reverse complement, 2,080 values; stored counts are one strand),
 //   Euclidean. Baselines recomputed on the same set: log rho* (E2's arm, Euclidean), |delta GC|, the most common host, and A6 against
@@ -29,9 +29,9 @@ const double minClassBacterial = 0.9;
 var prefix = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) ?? "P9_E2b";
 bool publish = args.Contains("--publish");
 
-await using var dataSource = ExperimentCorpus.OpenRoundTwo();
-var verified = ExperimentCorpus.VerifyRoundTwoAsync(dataSource);
-var corpus = (await ExperimentCorpus.LoadAsync(dataSource, ExperimentCorpus.RoundTwoMaxId)).Where(g => !g.Excluded).ToList();
+await using var dataSource = ExperimentCorpus.OpenLive();
+var fingerprinting = ExperimentCorpus.CorpusFingerprintAsync(dataSource);
+var corpus = (await ExperimentCorpus.LoadAsync(dataSource)).Where(g => !g.Excluded).ToList();
 var cellular = corpus.Where(g => g.Group == SignatureIndex.Cellular && g.Provider.Genus is not null).ToList();
 var generaIndex = cellular.Select(g => g.Provider.Genus!).Distinct().Order(StringComparer.Ordinal).Select((g, i) => (g, i))
     .ToDictionary(x => x.g, x => x.i, StringComparer.Ordinal);
@@ -78,7 +78,7 @@ var arms = new (string Name, int[][] Order)[]
 };
 var a6Unrecorded = GenusOrders(unrecorded.Count, generaIndex.Count, genusOf, (i, g) => SquaredFloat(unrecordedVectors[i], hostVectors[g]));
 Console.WriteLine($"Rankings in {watch.Elapsed.TotalSeconds:F0} s.");
-var fingerprint = await verified;
+var fingerprint = await fingerprinting;
 
 var hostName = phages.Select(p => HostGenus(p)!).ToArray();
 var macroGenera = hostName.GroupBy(h => h).Where(h => h.Count() >= minHostPhages).Select(h => h.Key).ToHashSet(StringComparer.Ordinal);
@@ -197,7 +197,7 @@ if (publish)
     await using var live = ExperimentCorpus.OpenLive();
     var (stored, skipped) = await ExperimentStore.PublishAsync(live, "e2b-phage-host", "Phage host from 6-mers",
         "Which bacterial or archaeal genus does a phage's 6-mer composition point to, and how often is that its recorded host?",
-        pass ? ExperimentStore.Pass : ExperimentStore.Fail, $"{ExperimentCorpus.RoundTwoDatabase}, records <= {ExperimentCorpus.RoundTwoMaxId}, fingerprint {fingerprint}",
+        pass ? ExperimentStore.Pass : ExperimentStore.Fail, ExperimentCorpus.Describe(fingerprint),
         "scripts/platform-checks/p9_e2b_phage_host.cs", summary, findings);
     Console.WriteLine($"Published e2b-phage-host: {stored} findings stored, {skipped} skipped.");
 }

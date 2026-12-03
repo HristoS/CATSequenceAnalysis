@@ -1,0 +1,20 @@
+# Build context for the Dockerfile: only the six projects it copies are needed. Never send connection strings, DNA or build output.
+**/bin/
+**/obj/
+**/appsettings.json
+**/appsettings.*.json
+.git/
+.vs/
+.logs/
+data/
+docs/
+deploy/
+**/deploy/
+hosting/
+results/
+scripts/
+SequenceAnaliseTests/
+SequencePlatform.Tests/
+SequencePlatform.AppHost/
+# The API's end-to-end scenario files are plain FASTA (DNA) made from data/genomes/.
+SequencePlatform.Api/scenario/

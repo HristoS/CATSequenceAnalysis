@@ -7,7 +7,7 @@ using System.Numerics;
 using System.Text.RegularExpressions;
 using SequencePlatform.Core;
 
-// Checks before P9 S9.10 (E1b, misplaced genomes on amino-acid CVTree neighbours). Reads the round-2 corpus, writes nothing to the
+// Checks before P9 S9.10 (E1b, misplaced genomes on amino-acid CVTree neighbours). Reads the live corpus, writes nothing to the
 // database. Fixed before the run (2026-11-12):
 // 1. Keys. E1's keys as E1 defines them, over the genomes E1 scores (provider family with >= 5 genomes in the group). A positive in a
 //    provider family where most scored genomes are positive is a wholesale rename, which no neighbour score can flag. A key with
@@ -22,12 +22,11 @@ var prefix = args.FirstOrDefault() ?? "P9_E1b_Check";
 var suffix = new Regex(@"_[A-Z]+$", RegexOptions.Compiled);
 string? Strip(string? name) => name is null ? null : suffix.Replace(name, "");
 
-await using var dataSource = ExperimentCorpus.OpenRoundTwo();
-var corpus = (await ExperimentCorpus.LoadAsync(dataSource, ExperimentCorpus.RoundTwoMaxId)).Where(g => !g.Excluded && g.Group != SignatureIndex.Eukaryotic).ToList();
+await using var dataSource = ExperimentCorpus.OpenLive();
+var corpus = (await ExperimentCorpus.LoadAsync(dataSource)).Where(g => !g.Excluded && g.Group != SignatureIndex.Eukaryotic).ToList();
 var withKmers = new HashSet<long>();
-await using (var command = dataSource.CreateCommand("select sequence_id from protein_kmer where k = 4 and status = 'done' and sequence_id <= $1"))
+await using (var command = dataSource.CreateCommand("select sequence_id from protein_kmer where k = 4 and status = 'done'"))
 {
-    command.Parameters.AddWithValue(ExperimentCorpus.RoundTwoMaxId);
     await using var reader = await command.ExecuteReaderAsync();
     while (await reader.ReadAsync()) withKmers.Add(reader.GetInt64(0));
 }

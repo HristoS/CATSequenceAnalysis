@@ -21,7 +21,7 @@ using SequencePlatform.Core;
 //   accuracy on those same phages.
 // Writes <prefix>_PhageHost.csv, and with --localize <prefix>_Localize.csv (per phage).
 // The experiments page reruns predictor A as SequencePlatform.Experiments/PhageHost.cs (2026-11-22), which gives <prefix>_PhageHost.csv byte
-// for byte (line endings aside) on the same database; this script stays as the round-1 record, reads the snapshot and keeps B.
+// for byte (line endings aside) on the same database; this script stays as the round-1 record and keeps B.
 const int minHostPhages = 5, shuffles = 200, bootstraps = 1000, seed = 20261104;
 const long minLengthCheck = 5_000;
 const double coveredLog10E = 0;
@@ -30,7 +30,7 @@ int localizeAt = Array.IndexOf(args, "--localize");
 int? localizeCount = localizeAt < 0 ? null : localizeAt + 1 < args.Length && int.TryParse(args[localizeAt + 1], out var count) ? count : int.MaxValue;
 string[] ranks = ["genus", "family", "order"];
 
-await using var dataSource = ExperimentCorpus.OpenSnapshot();
+await using var dataSource = ExperimentCorpus.OpenLive();
 var corpus = (await ExperimentCorpus.LoadAsync(dataSource)).Where(g => !g.Excluded).ToList();
 var cellular = corpus.Where(g => g.Group == SignatureIndex.Cellular && g.Provider.Genus is not null).ToList();
 var taxa = ranks.Select((_, r) => new TaxonIndex(cellular.Select(g => Taxon(g.Provider, r)).ToArray())).ToArray();

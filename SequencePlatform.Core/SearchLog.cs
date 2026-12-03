@@ -103,8 +103,8 @@ namespace SequencePlatform.Core
                 throw new ArgumentException("The request's genetic code is not the one the query was read with.", nameof(request));
 
             await using var command = dataSource.CreateCommand(
-                "insert into search_run (search_kind, query_sha256, query_length_bp, query_length_aa, genetic_code, query_profile, filters, top_k, owner_id) " +
-                "values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning public_id");
+                "insert into search_run (search_kind, query_sha256, query_length_bp, query_length_aa, genetic_code, query_profile, filters, top_k, owner_id, " +
+                "gene_layer) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning public_id");
             var p = command.Parameters;
             p.AddWithValue(KindName(request.Kind));
             p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = (object?)query.Sha256 ?? DBNull.Value });
@@ -115,10 +115,16 @@ namespace SequencePlatform.Core
             p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Jsonb, Value = JsonSerializer.Serialize(request.Filter with { ViewerId = null }, filterJson) });
             p.AddWithValue(request.Top);
             p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)request.Filter.ViewerId ?? DBNull.Value });
+            p.AddWithValue(LayerName(query.Layer));
             var id = (Guid)(await command.ExecuteScalarAsync(cancellationToken))!;
             await NotifyAsync(dataSource, id, cancellationToken);
             return id;
         }
+
+        // search_run.gene_layer (0026); null, from jobs before it, reads as classic.
+        private static string LayerName(GeneLayer layer) => layer == GeneLayer.Codon ? "codon" : "classic";
+
+        private static GeneLayer LayerOf(string? name) => name == "codon" ? GeneLayer.Codon : GeneLayer.Classic;
 
         private static async Task NotifyAsync(NpgsqlDataSource dataSource, Guid id, CancellationToken cancellationToken)
         {
@@ -202,13 +208,14 @@ namespace SequencePlatform.Core
         public static async Task<ProteinQuery?> ProteinQueryAsync(NpgsqlDataSource dataSource, Guid publicId, CancellationToken cancellationToken = default)
         {
             await using var command = dataSource.CreateCommand(
-                "select query_profile, query_length_aa, query_sha256, genetic_code from search_run " +
+                "select query_profile, query_length_aa, query_sha256, genetic_code, gene_layer from search_run " +
                 "where public_id = $1 and query_profile is not null and search_kind = 'protein'");
             command.Parameters.AddWithValue(publicId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken)) return null;
-            return new ProteinQuery(ProteinQuery.AxesFromBinary(reader.GetFieldValue<byte[]>(0)), reader.GetInt32(1),
-                reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2), reader.GetInt16(3));
+            var layer = LayerOf(reader.IsDBNull(4) ? null : reader.GetString(4));
+            return new ProteinQuery(ProteinQuery.AxesFromBinary(reader.GetFieldValue<byte[]>(0), layer), reader.GetInt32(1),
+                reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2), reader.GetInt16(3), layer);
         }
 
         /// <returns>false when the run is no longer queued or running (expired or deleted meanwhile): nothing is written.</returns>

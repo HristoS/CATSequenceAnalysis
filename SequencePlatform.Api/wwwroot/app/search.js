@@ -257,7 +257,8 @@ function Hits({ run, items, picked, setPicked }) {
       ${isSimilar
         ? html`<td class="num">${h.sharedNeighbours ?? "–"}</td>`
         : html`<td class="num">${h.offsetBp == null ? "–" : h.offsetBp.toLocaleString()}</td><td>${h.strand ?? "–"}</td>`}
-      <td class="num mono" title=${h.pKind === "Bound" ? "An upper bound: the null sample has too few scores this high" : ""}>${expected(h.log10E)}</td>
+      <td class="num mono" title=${h.pKind === "Bound" ? "An upper bound: the null sample has too few scores this high" : ""}>${
+        h.pKind === "Bound" ? `< ${expected(h.log10E)}` : expected(h.log10E)}</td>
     </tr>`)}</tbody>
   </table></div>`;
 }

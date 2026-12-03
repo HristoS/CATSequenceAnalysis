@@ -23,7 +23,9 @@ dotnet test SequenceAnaliseTests --filter "FullyQualifiedName~ZCurveWindowedProf
 dotnet test SequenceAnaliseTests -- 'NUnit.Where=test =~ /BuildTime\(20000\)/'             # one parameterized case
 dotnet build SequencePlatform.slnf        # platform projects only (library, Core, Api, Ingest, Tests)
 dotnet test SequencePlatform.Tests        # platform tests, ~1 s; need a reachable PostgreSQL (see below)
-dotnet run --project SequencePlatform.AppHost   # API, worker and dashboard under Aspire, on the local database
+docker compose -f hosting/local/docker-compose.yaml build      # the platform's images, built inside Docker (no host dotnet)
+docker compose -f hosting/local/docker-compose.yaml up -d      # PostgreSQL, migrate, API, search worker, experiment worker
+docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # any Ingest command
 ```
 
 - Open `SequenceAnalise.sln` in Visual Studio and use Test Explorer for more visibility into per-case progress.
@@ -75,6 +77,17 @@ dotnet run --project SequencePlatform.AppHost   # API, worker and dashboard unde
   (`QueryFromGene`) or a protein (`QueryFromProtein`, expected axes over synonymous codons). Moments work only because windows are
   anchored at the start codon; on the unanchored genome ladder they hurt (`results/GenomeMoments_*.csv`), so `ZCurveWindowedProfile`
   keeps means.
+- `ZCurveCodonProfile.cs` — the gene profile's successor and, by the author's decision (2026-11-25), soon the only one (W3b). The platform
+  stores it beside the classic layer in `gene_profile_codon` (migration 0026, filled by `backfill-genes --codon` / `backfill-genes-ncbi
+  --codon`, which must rebuild the stored gene list gene for gene). Protein search uses it when `ProteinSearch:Layer` is `codon` (set in
+  `hosting/local/` since 2026-12-03; the code default and the server are still classic; a job keeps the layer it was built for); its score
+  null is method version "3". Until W3b phase 6 the gene pages, membrane marks, gene matching and the hit view still read the classic
+  layer, and the hit view has no query windows for codon jobs. Same genes
+  and windows. Per window 27 numbers: P0–P2 of codon position 1 and of position 2 apart, plus the 9 position-1 × position-2 axis products
+  (the codon Z-curve's pair terms). Stored as int8 after whitening and centring (`Scale`, `Mean`, `Step`, fitted 2026-11-25 on a
+  catalogue sample by `scripts/platform-checks/codon_constants_fit.cs`; changing them means re-encoding the layer), as ZCGP v4/v5 (the same gene list, window-major payload), and scored by an AVX2 `ScoreRow` that is bit-identical to
+  its scalar path. Homolog top-1 38.2% → 65.7% on 64 new genomes; 8 bits lost nothing, while PCA/Hadamard truncation lost accuracy
+  (`results/README.md` §2).
 - `WindowedProfile.cs` — same windowed/sliding-alignment structure, but each window is a sparse k-mer frequency
   vector (default k=4) compared by cosine. Richer signal, heavier memory; used as a comparison point.
 - `FastaReader.cs` — gzip-transparent FASTA parser for the real genomes in `data/genomes/`. Passes IUPAC
@@ -137,8 +150,9 @@ dotnet run --project SequencePlatform.AppHost   # API, worker and dashboard unde
   end-to-end walk-through; `scripts/platform-checks/e2e_scenario.py` makes its bodies (`prepare`) and replays it with checks (`run`).
   `Landscape` (Core) serves `GET /api/landscape`: PCA of the signature, public records only, one genome per species per group, or `all`
   (exactly what `SignatureIndex` holds), one map per group because the Z-curve and Karlin views are a rotation. `ExperimentStore` (Core,
-  migration 0012) holds P9 experiment results that `scripts/platform-checks/p9_*.cs --publish` computed on frozen restored databases,
-  `sequence_platform_p9` for round 1 and `sequence_platform_p9b` for round 2, publishing to the live one (shared loader `scripts/platform-checks/shared/ExperimentCorpus.cs`, via `#:include`); `/api/experiments` reads them.
+  migration 0012) holds P9 experiment results that `scripts/platform-checks/p9_*.cs --publish` computed and published. Since 2026-11-25 the scripts read
+  the live database with no frozen copy and no id cut-off, and record the corpus fingerprint they read instead of enforcing one; the
+  published round-1 and round-2 numbers came from the archive dumps `sequence_platform_2026-11-03_P9.dump` / `…_2026-11-12_P9b.dump` (shared loader `scripts/platform-checks/shared/ExperimentCorpus.cs`, via `#:include`); `/api/experiments` reads them.
   Experiments that need only the database rerun on it (migration 0024): `SequencePlatform.Experiments/` (library: `IExperiment`, the ports
   `GcStratum`, `ProteinHomolog`, `Habitat`, `PhageHost`, `CircularPermutation` and `NeighbourRanking`, each giving its script's CSV byte for
   byte; `Corpus`, the P9 scripts' genome selection; `ExperimentQueries` for a stored query set, profiles only, and `ExperimentRunner`), queued by an admin
@@ -147,7 +161,12 @@ dotnet run --project SequencePlatform.AppHost   # API, worker and dashboard unde
   and htm vendored with no build step and no Node (React 19 has no UMD builds), hash routes, `default-src 'self'`, served `no-cache`
   (revalidated by ETag) so an update never mixes old and new modules. Every page follows `SequencePlatform.Api/UI-LAYOUT.md` (page shell,
   five templates, controls beside what they control, lists beside the views they drive); its components are in `wwwroot/app/html.js`.
-- `SequencePlatform.AppHost/` and `SequencePlatform.ServiceDefaults/` (P6): Aspire. Run mode starts `migrate`, then `api`, `worker` and
+- `hosting/local/` (since 2026-11-25): the local platform, all in Docker (the security team's requirement: no dotnet processes on this
+  machine). `Dockerfile` at the root builds two images in the SDK image (`api`, also run as the search and experiment workers; `ingest`, for
+  migrate and every Ingest command, with the repository mounted read-only). The catalogue is in the stack's own `postgres:17` on
+  `127.0.0.1:5433`, because a container reading the Windows PostgreSQL through Docker Desktop's forwarding made protein search 3.6–16× slower.
+  The settings mirror the AppHost's; see its README.
+- `SequencePlatform.AppHost/` and `SequencePlatform.ServiceDefaults/` (P6): Aspire, now for the server's publish only. Run mode (unused locally) starts `migrate`, then `api`, `worker` and
   `experiments` (the experiment worker, waiting while searches are pending) as three processes of the API project on the local database; publish mode writes Docker Compose with its own empty `postgres:17`, where the API and
   worker connect as the least-privilege role `sequence_app` (migration 0021: reads all, writes only uploads and search jobs; `migrate` sets its
   generated password; the platform tests run the API as it, via `-c role=`). No broker:
@@ -168,7 +187,7 @@ dotnet run --project SequencePlatform.AppHost   # API, worker and dashboard unde
 - `SequencePlatform.Tests/` (NUnit 4): each run creates `sequence_platform_test_<random>`, migrates it, and drops it.
 - Connection string from the `SEQUENCE_PLATFORM_DB` env var, else the git-ignored `SequencePlatform.Ingest/appsettings.json`
   (`ConnectionStrings:SequencePlatform`; the test project links the same file); never commit it. Local development DB:
-  `sequence_platform` on the local PostgreSQL 17. A repo-level `nuget.config` restricts restore to nuget.org, because the
+  `sequence_platform` in the local Docker stack's PostgreSQL 17 (`localhost:5433`, `hosting/local/`). A repo-level `nuget.config` restricts restore to nuget.org, because the
   machine-wide config has an unreachable private feed.
 - Platform work is planned in one file, `docs/platform/README.md` (git-ignored, local only): status, rules, open work, decisions in
   force; start sessions with `/platform-session`. Article plans and paper material are in `docs/article/` (also local only).

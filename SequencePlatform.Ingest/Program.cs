@@ -23,9 +23,11 @@ using SequencePlatform.Ingest;
 //   backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck] [--contact EMAIL]   the gene layer for NCBI eukaryotes (S7.T), from each annotated assembly's CDS file; no genome download; --recheck retries those NCBI hadn't annotated
 //   backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]   each stored gene's name (0025): BV-BRC from feature metadata, NCBI from the CDS file's headers
 //   backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]   500 bp and 32 kbp levels per eukaryote chromosome (0022), by re-downloading; smallest genomes first
-//   build-protein-null [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families
-//   verify-genes                              every gene row against its stored SHA-256 (protein search doesn't hash rows); exit 2 on a mismatch
-//   cluster-genes                             gene_profile rewritten in bucket order, so protein search reads less scattered rows; rerun after a large ingest
+//   backfill-genes --codon [--retry] [--limit N] [--sample SEED] [--parallel P] [--check-search N] [--contact EMAIL]   the codon gene layer (W3b, 0026) for records with the classic one, by re-downloading; same genes or nothing written
+//   backfill-genes-ncbi --codon [--retry] [--limit N] [--accession A] [--dry-run] [--check-search N] [--contact EMAIL]   the same for NCBI eukaryotes, from their CDS files again
+//   build-protein-null [--codon] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families
+//   verify-genes [--codon]                    every gene row against its stored SHA-256 (protein search doesn't hash rows); exit 2 on a mismatch
+//   cluster-genes [--codon]                   gene_profile (or gene_profile_codon) rewritten in bucket order, so protein search reads less scattered rows; rerun after a large ingest
 //   profile --fasta X --out X.zcwp            the query-side profile of each record, both strands (X.zcwp and X.rc.zcwp); no database
 //   search-similar --fasta X | --profile X.zcwp [list's filters] [--ratio R] [--top N]   records of comparable length (ratio 0.25-1, default 0.5) ranked by similarity (P3 S3.4)
 //   localize --fasta X | --profile X.zcwp [--record ID] [list's filters] [--top N]   where each fragment sits: over records at least as long (>= 4 kbp), or inside one record (P3 S3.5)
@@ -73,6 +75,9 @@ CatalogueFilter Filter() => new(
     Option("--min-length") is { } min ? long.Parse(min) : null,
     Option("--max-length") is { } max ? long.Parse(max) : null,
     Option("--provider"), Option("--name"));
+
+// --codon: the gene-layer commands act on the codon layer (W3b, 0026) instead of the classic one.
+GeneLayer LayerOption() => args.Contains("--codon") ? GeneLayer.Codon : GeneLayer.Classic;
 
 var settings = Database.ConnectionSettings(ConnectionString.Resolve());
 await Database.EnsureDatabaseAsync(settings);
@@ -160,6 +165,20 @@ switch (args[0])
         return await BackfillKmersAsync(dataSource, int.Parse(Option("--limit") ?? "100"),
             Option("--sample") is { } sampleSeed ? int.Parse(sampleSeed) : null, Option("--contact"));
 
+    case "backfill-genes" when args.Contains("--codon"):
+        return await BackfillCodonAsync(dataSource, int.Parse(Option("--limit") ?? "100"),
+            Option("--sample") is { } codonSeed ? int.Parse(codonSeed) : null, Option("--contact"), int.Parse(Option("--check-search") ?? "0"),
+            int.Parse(Option("--parallel") ?? "1"), args.Contains("--retry"));
+
+    case "backfill-genes-ncbi" when args.Contains("--codon"):
+        using (var ncbi = new NcbiGenomeClient(Option("--contact")))
+        {
+            var geneLayer = new NcbiGeneLayer(dataSource, ncbi);
+            return await NcbiCodonPassAsync(dataSource, geneLayer,
+                await geneLayer.PendingCodonAsync(int.Parse(Option("--limit") ?? "1000"), Option("--accession"), args.Contains("--retry")),
+                args.Contains("--dry-run"), int.Parse(Option("--check-search") ?? "0"));
+        }
+
     case "backfill-genes":
         return await BackfillGenesAsync(dataSource, int.Parse(Option("--limit") ?? "100"),
             Option("--sample") is { } geneSeed ? int.Parse(geneSeed) : null, Option("--contact"), int.Parse(Option("--check-search") ?? "0"),
@@ -184,7 +203,7 @@ switch (args[0])
     case "verify-genes":
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var (checkedRows, mismatches) = await GeneProfiles.VerifyAsync(dataSource, rows => Console.WriteLine($"  {rows:N0} rows checked"));
+        var (checkedRows, mismatches) = await GeneProfiles.VerifyAsync(dataSource, rows => Console.WriteLine($"  {rows:N0} rows checked"), LayerOption());
         foreach (var (sequenceId, bucket) in mismatches) Console.WriteLine($"  MISMATCH: record {sequenceId}, bucket {bucket}");
         Console.WriteLine($"{checkedRows:N0} gene rows checked, {mismatches.Count} mismatches, {watch.Elapsed.TotalSeconds:F0} s.");
         return mismatches.Count == 0 ? 0 : 2;
@@ -192,13 +211,15 @@ switch (args[0])
     case "cluster-genes":
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        Console.WriteLine("Rewriting gene_profile in bucket order (exclusive lock: no protein search or gene write until it's done)...");
-        await GeneProfiles.ClusterAsync(dataSource);
-        Console.WriteLine($"gene_profile clustered by bucket, {watch.Elapsed.TotalSeconds:F0} s.");
+        var table = GeneProfiles.TableOf(LayerOption());
+        Console.WriteLine($"Rewriting {table} in bucket order (exclusive lock: no protein search or gene write until it's done)...");
+        await GeneProfiles.ClusterAsync(dataSource, LayerOption());
+        Console.WriteLine($"{table} clustered by bucket, {watch.Elapsed.TotalSeconds:F0} s.");
         return 0;
     }
     case "build-protein-null":
-        return await BuildProteinNullAsync(dataSource, int.Parse(Option("--per-bucket") ?? "30"), int.Parse(Option("--seed") ?? "20261106"), Option("--contact"));
+        return await BuildProteinNullAsync(dataSource, int.Parse(Option("--per-bucket") ?? "30"), int.Parse(Option("--seed") ?? "20261106"), Option("--contact"),
+            LayerOption());
 
     case "search-similar":
         return await SearchSimilarAsync(dataSource, Option("--fasta"), Option("--profile"), Filter(),
@@ -770,12 +791,13 @@ static async Task<int> BackfillKmersAsync(NpgsqlDataSource dataSource, int limit
 // weights, first 1,500 bp) among every gene of the pass with three windows: the trial's self-search check. Nothing is written for it.
 // p and E for protein hits (migration 0019): a seeded sample of real BV-BRC proteins with a family, per length bucket, scored as protein
 // search scores them against the genes of other families. The proteins aren't stored; only the score counts are.
-static async Task<int> BuildProteinNullAsync(NpgsqlDataSource dataSource, int perBucket, int seed, string? contact)
+static async Task<int> BuildProteinNullAsync(NpgsqlDataSource dataSource, int perBucket, int seed, string? contact, GeneLayer layer)
 {
     var watch = System.Diagnostics.Stopwatch.StartNew();
     using var client = new BvBrcClient(contact);
-    var queries = await ProteinNullSample.CollectAsync(dataSource, client, perBucket, seed);
-    Console.WriteLine($"{queries.Count:N0} proteins in {watch.Elapsed.TotalMinutes:F1} min; scoring them against the gene layer.");
+    var queries = await ProteinNullSample.CollectAsync(dataSource, client, perBucket, seed, layer);
+    Console.WriteLine($"{queries.Count:N0} proteins in {watch.Elapsed.TotalMinutes:F1} min; scoring them against the {layer.ToString().ToLowerInvariant()} gene layer " +
+        $"(method version {ProteinScoreNull.MethodVersionOf(layer)}).");
     var cells = await ProteinScoreNull.BuildAsync(dataSource, queries, Console.WriteLine);
     Console.WriteLine($"{"bucket",6} {"proteins",8} {"pairs",14} {"score with 1 pair in 1,000",26}");
     foreach (var cell in cells)
@@ -940,6 +962,139 @@ static async Task<int> BackfillGenesAsync(NpgsqlDataSource dataSource, int limit
     return failed == 0 ? 0 : 1;
 }
 
+// The codon gene layer (W3b phase 3) for BV-BRC records with the classic one; see CodonBackfill. --check-search N: N proteins per record
+// and length band searched afterwards through ProteinSearch on the codon layer, which holds only what has been backfilled so far.
+static async Task<int> BackfillCodonAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, int checkSearch, int parallel, bool retry)
+{
+    const int chunk = 10;
+    using var client = new BvBrcClient(contact);
+    var backfill = new CodonBackfill(dataSource, client, retry);
+    var genomes = await backfill.PendingGenomesAsync(limit, seed);
+    Console.WriteLine($"{genomes.Count} genomes for the codon pass{(seed is null ? "" : $" (random sample, seed {seed})")}, {parallel} at a time" +
+        (retry ? ", retrying records not done" : "") + ".");
+    var statuses = new Dictionary<string, int>();
+    int failed = 0, done = 0;
+    long genes = 0;
+    var checks = new List<CodonCheck>();
+    var picker = new Random(seed ?? 0);
+    var progress = new object();
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    for (int i = 0; i < genomes.Count; i += chunk)
+    {
+        var batch = genomes.Skip(i).Take(chunk).ToList();
+        Dictionary<string, List<BvBrcCds>> codingSequences;
+        try { codingSequences = await backfill.CodingSequencesAsync(batch); }
+        catch (Exception e)
+        {
+            failed += batch.Count;
+            Console.WriteLine($"  CDS listing for {batch[0]}..: {e.GetType().Name}: {e.Message}");
+            continue;
+        }
+        await Parallel.ForEachAsync(batch, new ParallelOptions { MaxDegreeOfParallelism = parallel }, async (genome, _) =>
+        {
+            List<RecordCodonResult>? results = null;
+            string? error = null;
+            try { results = await backfill.BackfillAsync(genome, codingSequences.GetValueOrDefault(genome) ?? new List<BvBrcCds>()); }
+            catch (Exception e) { error = $"  {genome}: {e.GetType().Name}: {e.Message}"; }
+            lock (progress)
+            {
+                if (error is not null)
+                {
+                    // Nothing was written for this genome, so the next run tries it again.
+                    failed++;
+                    Console.WriteLine(error);
+                }
+                foreach (var result in results ?? new List<RecordCodonResult>())
+                {
+                    statuses[result.Status] = statuses.GetValueOrDefault(result.Status) + 1;
+                    if (result.Detail is not null) Console.WriteLine($"  {genome} record {result.SequenceId}: {result.Status}: {result.Detail}");
+                    if (result.Genes is not { } built) continue;
+                    genes += built.Genes.Count;
+                    if (checkSearch > 0)
+                        checks.AddRange(CodonCheckPicks(built, result.Proteins, checkSearch, picker).Select(g => new CodonCheck(genome, result.SequenceId, built, g, result.Proteins[g])));
+                }
+                done++;
+                if (done % 25 == 0 || done == genomes.Count)
+                    Console.WriteLine($"  {done}/{genomes.Count} genomes, {watch.Elapsed.TotalMinutes:F1} min, {watch.Elapsed.TotalSeconds / done:F2} s each; " +
+                        string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")) + (failed > 0 ? $", failed {failed}" : "") +
+                        $"; {genes:N0} genes");
+            }
+        });
+    }
+    if (checks.Count > 0) await CodonSelfSearchAsync(dataSource, checks);
+    await PrintCodonLayerAsync(dataSource);
+    return failed == 0 ? 0 : 1;
+}
+
+// The codon layer for NCBI eukaryotes with the classic one, from their CDS files again (NcbiGeneLayer.RunCodonAsync).
+static async Task<int> NcbiCodonPassAsync(NpgsqlDataSource dataSource, NcbiGeneLayer layer, List<PendingCodonEukaryote> pending, bool dryRun, int checkSearch)
+{
+    Console.WriteLine($"{pending.Count} NCBI eukaryote records for the codon pass{(dryRun ? " (dry run: nothing is written)" : "")}.");
+    var statuses = new Dictionary<string, int>();
+    var checks = new List<CodonCheck>();
+    var picker = new Random(20261125);
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    foreach (var record in pending)
+    {
+        var started = watch.Elapsed;
+        var (status, note, genes, proteins) = await layer.RunCodonAsync(record, !dryRun);
+        statuses[status] = statuses.GetValueOrDefault(status) + 1;
+        Console.WriteLine($"  {record.Accession,-18} {status}: {note}  {(watch.Elapsed - started).TotalSeconds:F0} s");
+        if (genes is not null && checkSearch > 0)
+            checks.AddRange(CodonCheckPicks(genes, proteins!, checkSearch, picker).Select(g => new CodonCheck(record.Accession, record.SequenceId, genes, g, proteins![g])));
+    }
+    Console.WriteLine($"Codon pass: {pending.Count} records in {watch.Elapsed.TotalMinutes:F1} min; " +
+        string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")));
+    if (checks.Count > 0 && !dryRun) await CodonSelfSearchAsync(dataSource, checks);
+    if (!dryRun) await PrintCodonLayerAsync(dataSource);
+    return statuses.ContainsKey(CrawlState.Failed) ? 2 : 0;
+}
+
+// Up to perBand genes of each length band whose protein translated cleanly, in a seeded random order.
+static IEnumerable<int> CodonCheckPicks(ZCurveCodonProfile genes, List<string> proteins, int perBand, Random picker) =>
+    Enumerable.Range(0, genes.Genes.Count).Where(g => proteins[g].IndexOfAny(['*', 'X']) < 0)
+        .GroupBy(g => CodonCheckBand(genes.Genes[g].Residues)).SelectMany(b => b.OrderBy(_ => picker.Next()).Take(perBand));
+
+static int CodonCheckBand(int residues) => residues < 100 ? 0 : residues < 167 ? 1 : residues < 333 ? 2 : residues < 500 ? 3 : 4;
+
+// Each picked protein through the real search on the codon layer: its own gene at rank 1, or tied with it (identical paralogs score alike).
+static async Task CodonSelfSearchAsync(NpgsqlDataSource dataSource, List<CodonCheck> checks)
+{
+    string[] bands = ["50-99 aa", "100-166 aa", "167-332 aa", "333-499 aa", "500+ aa"];
+    var outcomes = new List<(int Band, bool Exact, bool Tied, double Seconds)>();
+    foreach (var check in checks)
+    {
+        ProteinQuery query;
+        try { query = ProteinQuery.FromProtein(check.Protein, layer: GeneLayer.Codon); }
+        catch (ArgumentException) { continue; }   // too long, or letters that read as DNA
+        var gene = check.Genes.Genes[check.Gene];
+        var searchWatch = System.Diagnostics.Stopwatch.StartNew();
+        var top = (await ProteinSearch.SearchAsync(dataSource, query, top: 1)).Hits[0];
+        bool exact = top.SequenceId == check.SequenceId && top.GeneSequence == gene.Chromosome && top.GeneStart == gene.Start && top.GeneEnd == gene.End;
+        bool tied = exact || check.Genes.Score(ZCurveCodonProfile.QueryFromFeatures(query.Axes), check.Gene) >= top.Score;
+        outcomes.Add((CodonCheckBand(gene.Residues), exact, tied, searchWatch.Elapsed.TotalSeconds));
+    }
+    if (outcomes.Count == 0) return;
+    Console.WriteLine($"Self-search through ProteinSearch on the codon layer ({outcomes.Count} proteins, median {outcomes.Select(o => o.Seconds).Order().ElementAt(outcomes.Count / 2):F2} s each):");
+    foreach (var band in outcomes.GroupBy(o => o.Band).OrderBy(b => b.Key).Append(outcomes.GroupBy(_ => -1).Single()))
+        Console.WriteLine($"  {(band.Key < 0 ? "all" : bands[band.Key]),-12} {band.Count(),5} proteins: right gene first {100.0 * band.Count(o => o.Exact) / band.Count():F1}%, " +
+            $"first or tied {100.0 * band.Count(o => o.Tied) / band.Count():F1}%");
+}
+
+// The codon layer's size beside the classic one's for the same records, which is what the backfill's storage estimate rests on.
+static async Task PrintCodonLayerAsync(NpgsqlDataSource dataSource)
+{
+    await using var command = dataSource.CreateCommand(
+        "select count(distinct c.sequence_id), coalesce(sum(c.byte_size), 0), coalesce(sum(c.gene_count), 0), " +
+        "  (select coalesce(sum(g.byte_size), 0) from gene_profile g where g.sequence_id in (select sequence_id from gene_profile_codon)) " +
+        "from gene_profile_codon c");
+    await using var reader = await command.ExecuteReaderAsync();
+    await reader.ReadAsync();
+    long records = reader.GetInt64(0), codonBytes = reader.GetInt64(1), classicBytes = reader.GetInt64(3);
+    Console.WriteLine($"Codon layer: {records:N0} records, {reader.GetInt64(2):N0} genes, {codonBytes:N0} bytes; the same records' classic rows " +
+        $"{classicBytes:N0} bytes ({(classicBytes == 0 ? 0 : codonBytes / (double)classicBytes):F2}x).");
+}
+
 static async Task PrintStatsAsync(NpgsqlDataSource dataSource)
 {
     await using (var command = dataSource.CreateCommand(
@@ -961,6 +1116,20 @@ static async Task PrintStatsAsync(NpgsqlDataSource dataSource)
             Console.WriteLine($"{reader.GetInt32(1) + " bp",-10} {reader.GetInt64(2),8:N0} " +
                 $"{reader.GetDecimal(3),14:N0} {reader.GetInt64(4),12:N0}");
     }
+
+    Console.WriteLine();
+    Console.WriteLine($"{"gene layer",-18} {"records",8} {"rows",10} {"bytes",16} {"genes",14} {"windows",14}");
+    foreach (var layer in new[] { GeneLayer.Classic, GeneLayer.Codon })
+    {
+        await using var command = dataSource.CreateCommand(
+            $"select count(distinct sequence_id), count(*), coalesce(sum(byte_size), 0), coalesce(sum(gene_count), 0), coalesce(sum(window_count), 0) from {GeneProfiles.TableOf(layer)}");
+        await using var reader = await command.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        Console.WriteLine($"{GeneProfiles.TableOf(layer),-18} {reader.GetInt64(0),8:N0} {reader.GetInt64(1),10:N0} {reader.GetInt64(2),16:N0} " +
+            $"{reader.GetInt64(3),14:N0} {reader.GetInt64(4),14:N0}");
+    }
+    var codonPass = await GeneCodonPass.CountsAsync(dataSource);
+    if (codonPass.Count > 0) Console.WriteLine("codon pass: " + string.Join(", ", codonPass.Select(c => $"{c.Key} {c.Value:N0}")));
 
     await using (var command = dataSource.CreateCommand(
         "select provider, coalesce(item_group, '-'), status, count(*), max(attempts) from crawl_item group by 1, 2, 3 order by 1, 2, 3"))

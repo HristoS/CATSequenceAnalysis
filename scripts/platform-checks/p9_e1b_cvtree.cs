@@ -10,7 +10,7 @@ using SequencePlatform.Core;
 
 // P9 S9.10 (E1b): misplaced genomes on amino-acid CVTree neighbours. E1 (round 1) failed on log rho*; its GTDB key turned out to be
 // 87 % wholesale renames (p9_e1b_check.cs). Fixed before the run (2026-11-12):
-// - Corpus: round 2 (records <= RoundTwoMaxId, fingerprint verified), bacteria and archaea with amino-acid 4-mers, partial left out.
+// - Corpus: the live database (ExperimentCorpus; fingerprint recorded), bacteria and archaea with amino-acid 4-mers, partial left out.
 //   Viruses left out: their key keeps 202 minority positives in only 11 families.
 // - Arms on the same genomes: hashed CVTree (4-mers, 3- and 2-mers derived, 8,192 dimensions, cosine), log rho* (Euclidean; the
 //   round-1 arm, recomputed), GC + log10 length (standardized, Euclidean).
@@ -29,13 +29,12 @@ bool publish = args.Contains("--publish");
 var suffix = new Regex(@"_[A-Z]+$", RegexOptions.Compiled);
 string? Strip(string? name) => name is null ? null : suffix.Replace(name, "");
 
-await using var dataSource = ExperimentCorpus.OpenRoundTwo();
-var verified = ExperimentCorpus.VerifyRoundTwoAsync(dataSource);
-var corpus = await ExperimentCorpus.LoadAsync(dataSource, ExperimentCorpus.RoundTwoMaxId);
+await using var dataSource = ExperimentCorpus.OpenLive();
+var fingerprinting = ExperimentCorpus.CorpusFingerprintAsync(dataSource);
+var corpus = await ExperimentCorpus.LoadAsync(dataSource);
 var withKmers = new HashSet<long>();
-await using (var command = dataSource.CreateCommand("select sequence_id from protein_kmer where k = 4 and status = 'done' and sequence_id <= $1"))
+await using (var command = dataSource.CreateCommand("select sequence_id from protein_kmer where k = 4 and status = 'done'"))
 {
-    command.Parameters.AddWithValue(ExperimentCorpus.RoundTwoMaxId);
     await using var reader = await command.ExecuteReaderAsync();
     while (await reader.ReadAsync()) withKmers.Add(reader.GetInt64(0));
 }
@@ -43,8 +42,8 @@ var members = corpus.Where(g => !g.Excluded && g.Group == SignatureIndex.Cellula
 Console.WriteLine($"{members.Count} bacteria and archaea with amino-acid 4-mers (of {corpus.Count(g => !g.Excluded && g.Group == SignatureIndex.Cellular)}).");
 
 var cvtree = await CvTreeVectorsAsync(dataSource, members.Select(g => g.Id).ToArray());
-var fingerprint = await verified;
-Console.WriteLine($"CVTree vectors built; corpus fingerprint {fingerprint} verified.");
+var fingerprint = await fingerprinting;
+Console.WriteLine($"CVTree vectors built; corpus fingerprint {fingerprint}.");
 
 var family = members.Select(g => g.Provider.Family).ToArray();
 var genus = members.Select(g => g.Provider.Genus).ToArray();
@@ -164,7 +163,7 @@ if (publish)
     await using var live = ExperimentCorpus.OpenLive();
     var (stored, skipped) = await ExperimentStore.PublishAsync(live, "e1b-outliers-cvtree", "Misplaced genomes (amino-acid CVTree)",
         "Do genomes whose amino-acid CVTree neighbours belong to another family point to mislabels or contamination more than GC and length do?",
-        pass ? ExperimentStore.Pass : ExperimentStore.Fail, $"{ExperimentCorpus.RoundTwoDatabase}, records <= {ExperimentCorpus.RoundTwoMaxId}, fingerprint {fingerprint}",
+        pass ? ExperimentStore.Pass : ExperimentStore.Fail, ExperimentCorpus.Describe(fingerprint),
         "scripts/platform-checks/p9_e1b_cvtree.cs", summary, findings);
     Console.WriteLine($"Published e1b-outliers-cvtree: {stored} findings stored, {skipped} skipped.");
 }

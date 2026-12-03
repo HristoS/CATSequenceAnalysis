@@ -34,10 +34,11 @@ namespace SequenceAnalyses
         // Table 12, the CUG-Ser yeasts' nuclear code: CTG reads as Ser. Table 1, every other nuclear eukaryote here, is standardCode.
         public const string alternativeYeastCode = "FFLLSSSSYY**CC*WLLLSPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG";
         private const string codonBases = "TCAG";
-        private const uint binaryMagic = 0x5047435A; // "ZCGP" read as a little-endian uint32
+        // Shared with ZCurveCodonProfile, whose versions 4 and 5 keep this header and gene list.
+        internal const uint binaryMagic = 0x5047435A; // "ZCGP" read as a little-endian uint32
+        internal const int binaryHeaderSize = 16;
         private const ushort singleSequenceVersion = 2;
         private const ushort splicedVersion = 3;
-        private const int binaryHeaderSize = 16;
         // Every float16 bit pattern as the double it equals (Half to double is exact), so reading a stored feature is one load (ScoreRow).
         private static readonly double[] halfValues = Enumerable.Range(0, 1 << 16).Select(bits => (double)BitConverter.UInt16BitsToHalf((ushort)bits)).ToArray();
 
@@ -265,22 +266,7 @@ namespace SequenceAnalyses
         {
             int n = WindowCount;
             int version = BinaryFormatVersion;
-            var header = new List<byte>(8 * genes.Length);
-            int previous = 0, previousChromosome = 0;
-            foreach (var gene in genes)
-            {
-                if (gene.Chromosome < previousChromosome || (gene.Chromosome == previousChromosome && gene.Start < previous))
-                    throw new InvalidOperationException("Genes must be in order of chromosome, then start.");
-                if (gene.Chromosome != previousChromosome) previous = 0;
-                int length = gene.End - gene.Start;
-                bool stop = (length - gene.Introns) / 3 != gene.Residues;
-                if (version == splicedVersion) WriteVarint(header, (ulong)(gene.Chromosome - previousChromosome));
-                WriteVarint(header, (ulong)(gene.Start - previous));
-                WriteVarint(header, (ulong)length);
-                WriteVarint(header, ((ulong)(gene.Family + 1) << 2) | (stop ? 2UL : 0) | (gene.Reverse ? 1UL : 0));
-                if (version == splicedVersion) WriteVarint(header, (ulong)gene.Introns);
-                (previous, previousChromosome) = (gene.Start, gene.Chromosome);
-            }
+            var header = GeneList(genes, version == splicedVersion);
             var bytes = new byte[binaryHeaderSize + header.Count + 2 * FeatureCount * n];
             var span = bytes.AsSpan();
             BinaryPrimitives.WriteUInt32LittleEndian(span, binaryMagic);
@@ -367,7 +353,37 @@ namespace SequenceAnalyses
             var version = BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]);
             if (version != singleSequenceVersion && version != splicedVersion)
                 throw new FormatException($"Unsupported ZCGP format version {version}.");
-            bool spliced = version == splicedVersion;
+            var (offset, n) = ReadGeneList(bytes, genes, version == splicedVersion);
+            if (bytes.Length != offset + 2L * FeatureCount * n) throw new FormatException("ZCGP header does not match the payload length.");
+            return (offset, n);
+        }
+
+        // The gene list ToBinary writes after the header (ZCurveCodonProfile writes the same one): per gene, in order of chromosome then
+        // start, the varints described there; spliced adds the chromosome step and the introns.
+        internal static List<byte> GeneList(IReadOnlyList<Gene> genes, bool spliced)
+        {
+            var header = new List<byte>(8 * genes.Count);
+            int previous = 0, previousChromosome = 0;
+            foreach (var gene in genes)
+            {
+                if (gene.Chromosome < previousChromosome || (gene.Chromosome == previousChromosome && gene.Start < previous))
+                    throw new InvalidOperationException("Genes must be in order of chromosome, then start.");
+                if (gene.Chromosome != previousChromosome) previous = 0;
+                int length = gene.End - gene.Start;
+                bool stop = (length - gene.Introns) / 3 != gene.Residues;
+                if (spliced) WriteVarint(header, (ulong)(gene.Chromosome - previousChromosome));
+                WriteVarint(header, (ulong)(gene.Start - previous));
+                WriteVarint(header, (ulong)length);
+                WriteVarint(header, ((ulong)(gene.Family + 1) << 2) | (stop ? 2UL : 0) | (gene.Reverse ? 1UL : 0));
+                if (spliced) WriteVarint(header, (ulong)gene.Introns);
+                (previous, previousChromosome) = (gene.Start, gene.Chromosome);
+            }
+            return header;
+        }
+
+        // Reads GeneList back into genes and checks their windows against the header's window count; the caller checks the payload.
+        internal static (int Offset, int WindowCount) ReadGeneList(ReadOnlySpan<byte> bytes, Span<Gene> genes, bool spliced)
+        {
             int n = BinaryPrimitives.ReadInt32LittleEndian(bytes[12..]);
             if (n < 0) throw new FormatException("ZCGP header does not match the payload length.");
 
@@ -389,7 +405,6 @@ namespace SequenceAnalyses
                 firstWindow += windows;
             }
             if (firstWindow != n) throw new FormatException("ZCGP gene windows do not add up to the window count.");
-            if (bytes.Length != offset + 2L * FeatureCount * n) throw new FormatException("ZCGP header does not match the payload length.");
             return (offset, n);
         }
 
@@ -416,7 +431,7 @@ namespace SequenceAnalyses
         }
 
         // Codons without a final stop: the protein's length.
-        private static int Residues(string gene, string geneticCode)
+        internal static int Residues(string gene, string geneticCode)
         {
             int codons = gene.Length / 3;
             return codons > 0 && CodonIndex(gene, 3 * (codons - 1)) is int last && last >= 0 && geneticCode[last] == '*' ? codons - 1 : codons;
@@ -456,7 +471,7 @@ namespace SequenceAnalyses
             return result;
         }
 
-        private static (double X, double Y, double Z) Axes(char @base)
+        internal static (double X, double Y, double Z) Axes(char @base)
         {
             var (x, y, z) = ZCurveProfile.Axes(@base);
             return (x, y, z);

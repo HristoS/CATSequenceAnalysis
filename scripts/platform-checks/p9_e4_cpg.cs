@@ -17,7 +17,7 @@ const int minPerClass = 3;
 var prefix = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) ?? "P9_E4_CpG";
 bool publish = args.Contains("--publish");
 var summaries = new List<object>();
-await using var dataSource = ExperimentCorpus.OpenSnapshot();
+await using var dataSource = ExperimentCorpus.OpenLive();
 var genomes = (await ExperimentCorpus.LoadAsync(dataSource)).Where(g => !g.Excluded).ToList();
 
 var rows = genomes.Select(g =>
@@ -93,7 +93,7 @@ if (publish)
     await using var live = NpgsqlDataSource.Create(ConnectionString.Resolve());
     var (stored, skipped) = await ExperimentStore.PublishAsync(live, "e4-cpg", "CpG depletion across eukaryotes",
         "Does the stored signature show the known CpG depletion of vertebrates, and does the eukaryote counting pipeline hold up?",
-        pass ? ExperimentStore.Pass : ExperimentStore.Fail, ExperimentCorpus.SnapshotDatabase, "scripts/platform-checks/p9_e4_cpg.cs", summary, findings);
+        pass ? ExperimentStore.Pass : ExperimentStore.Fail, ExperimentCorpus.Describe(await ExperimentCorpus.CorpusFingerprintAsync(dataSource)), "scripts/platform-checks/p9_e4_cpg.cs", summary, findings);
     Console.WriteLine($"Published e4-cpg: {stored} findings stored, {skipped} skipped (records gone or not public).");
 }
 

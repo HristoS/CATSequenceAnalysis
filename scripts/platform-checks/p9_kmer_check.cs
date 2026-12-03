@@ -20,7 +20,7 @@ using SequencePlatform.Core;
 const int perGenus = 3, minPhages = 5, bootstraps = 1000, seed = 20261104, maxK = 6;
 var prefix = args.FirstOrDefault() ?? "P9_KmerCheck";
 
-await using var dataSource = ExperimentCorpus.OpenSnapshot();
+await using var dataSource = ExperimentCorpus.OpenLive();
 var corpus = (await ExperimentCorpus.LoadAsync(dataSource)).Where(g => !g.Excluded).ToList();
 var cellular = corpus.Where(g => g.Group == SignatureIndex.Cellular && g.Provider.Genus is not null).ToList();
 var genera = cellular.Select(g => g.Provider.Genus!).ToHashSet(StringComparer.Ordinal);

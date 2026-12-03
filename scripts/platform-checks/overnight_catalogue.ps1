@@ -2,8 +2,8 @@
 # Run from the repository root:  powershell -ExecutionPolicy Bypass -File scripts\platform-checks\overnight_catalogue.ps1
 # Every step resumes where it stopped (each genome commits alone), so a step cut short is picked up by running the script again.
 # Steps run in order and the run goes on after a failed step; the log and a summary go to .logs\overnight-<time>\ (git-ignored).
-# The connection string comes from SequencePlatform.Ingest\appsettings.json, as for any Ingest run. No --contact is passed, so no
-# email address is sent to BV-BRC or NCBI.
+# Every step runs in the local Docker stack's ingest container (hosting/local/README.md) against the stack's PostgreSQL, so no dotnet
+# runs on the host; the image is rebuilt first. No --contact is passed, so no email address is sent to BV-BRC or NCBI.
 #
 # Order, with times measured or extrapolated on 2026-11-22 (see docs/platform/README.md):
 #  1. gene names (migration 0025): NCBI ~11 min (header-only CDS streams), then BV-BRC by kind from feature metadata, no genome download
@@ -27,19 +27,20 @@ $stamp = Get-Date -Format "yyyy-MM-dd_HHmm"
 $logs = Join-Path $root ".logs\overnight-$stamp"
 New-Item -ItemType Directory -Force $logs | Out-Null
 $summary = Join-Path $logs "summary.txt"
+$compose = Join-Path $root "hosting\local\docker-compose.yaml"
 
 function Step([string]$name, [string[]]$arguments) {
     $log = Join-Path $logs ("{0:D2}_{1}.log" -f ($script:stepNumber++), $name)
     $started = Get-Date
     "{0:HH:mm:ss}  start  {1}  ({2})" -f $started, $name, ($arguments -join " ") | Tee-Object -FilePath $summary -Append
-    & dotnet run --project SequencePlatform.Ingest -c Release --no-build -- @arguments *>&1 | Tee-Object -FilePath $log
+    & docker compose -f $compose run --rm -T ingest @arguments *>&1 | Tee-Object -FilePath $log
     $code = $LASTEXITCODE
     "{0:HH:mm:ss}  end    {1}  exit {2}, {3:N0} min" -f (Get-Date), $name, $code, ((Get-Date) - $started).TotalMinutes | Tee-Object -FilePath $summary -Append
 }
 $script:stepNumber = 1
 
 "Overnight catalogue run, started {0:yyyy-MM-dd HH:mm}" -f (Get-Date) | Tee-Object -FilePath $summary
-& dotnet build SequencePlatform.Ingest -c Release *>&1 | Out-File (Join-Path $logs "00_build.log")
+& docker compose -f $compose --profile tools build ingest *>&1 | Out-File (Join-Path $logs "00_build.log")
 if ($LASTEXITCODE -ne 0) { "Build failed; see 00_build.log." | Tee-Object -FilePath $summary -Append; exit 1 }
 
 Step "migrate" @("migrate")

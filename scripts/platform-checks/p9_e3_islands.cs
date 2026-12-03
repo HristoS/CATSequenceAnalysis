@@ -41,7 +41,7 @@ var islandPick = Regions(Path.Combine(referenceDir, "all_gis_islandpick_iv4.txt"
 var curatedPositive = Regions(Path.Combine(referenceDir, "SupTable1.txt"), startColumn: 3);
 var curatedNegative = Regions(Path.Combine(referenceDir, "SupTable2.txt"), startColumn: 3);
 
-await using var dataSource = ExperimentCorpus.OpenSnapshot();
+await using var dataSource = ExperimentCorpus.OpenLive();
 var corpusIds = (await ExperimentCorpus.LoadAsync(dataSource)).Where(g => !g.Excluded && g.Group == SignatureIndex.Cellular).Select(g => g.Id).ToArray();
 var ours = new Dictionary<string, Chromosome>(StringComparer.Ordinal);
 await using (var command = dataSource.CreateCommand(

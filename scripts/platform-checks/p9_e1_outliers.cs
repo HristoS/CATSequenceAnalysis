@@ -24,7 +24,7 @@ bool publish = args.Contains("--publish");
 var suffix = new Regex(@"_[A-Z]+$", RegexOptions.Compiled);
 string? Strip(string? name) => name is null ? null : suffix.Replace(name, "");
 
-await using var dataSource = ExperimentCorpus.OpenSnapshot();
+await using var dataSource = ExperimentCorpus.OpenLive();
 var corpus = (await ExperimentCorpus.LoadAsync(dataSource)).Where(g => !g.Excluded && g.Group != SignatureIndex.Eukaryotic).ToList();
 Console.WriteLine($"{corpus.Count} genomes (eukaryotes and partial records left out).");
 
@@ -152,7 +152,7 @@ if (publish)
     await using var live = NpgsqlDataSource.Create(ConnectionString.Resolve());
     var (stored, skipped) = await ExperimentStore.PublishAsync(live, "e1-outliers", "Misplaced genomes",
         "Which genomes sit among neighbours of another family, and does that point to mislabels or contamination more than GC and length do?",
-        anyPass ? ExperimentStore.Pass : ExperimentStore.Fail, ExperimentCorpus.SnapshotDatabase, "scripts/platform-checks/p9_e1_outliers.cs", summary, findings);
+        anyPass ? ExperimentStore.Pass : ExperimentStore.Fail, ExperimentCorpus.Describe(await ExperimentCorpus.CorpusFingerprintAsync(dataSource)), "scripts/platform-checks/p9_e1_outliers.cs", summary, findings);
     Console.WriteLine($"Published e1-outliers: {stored} findings stored, {skipped} skipped.");
 }
 
