@@ -130,9 +130,10 @@ do_job() {
       local extra=()
       if [[ $job == cluster-genes ]]; then
         local need free
-        need=$(psql_q "select pg_total_relation_size('gene_profile')")
+        # The gene table (W3b): gene_profile_codon since migration 0027 dropped gene_profile.
+        need=$(psql_q "select pg_total_relation_size(coalesce(to_regclass('gene_profile'), 'gene_profile_codon'))")
         free=$(( $(df --output=avail -B1 / | tail -1) ))
-        echo "gene_profile: $(( need / 1024 / 1024 )) MB, free disk: $(( free / 1024 / 1024 )) MB"
+        echo "gene table: $(( need / 1024 / 1024 )) MB, free disk: $(( free / 1024 / 1024 )) MB"
         (( free > need * 12 / 10 )) || refuse "cluster-genes needs free disk of about the table's size plus 20%"
       fi
       if [[ $job =~ ^(build-protein-null|load-taxonomy)$ && -n $CONTACT ]]; then extra=(--contact "$CONTACT"); fi

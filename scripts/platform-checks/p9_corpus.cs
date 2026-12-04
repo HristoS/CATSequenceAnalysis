@@ -54,5 +54,5 @@ static async Task<(HashSet<long> Kmers6, HashSet<long> AminoKmers, HashSet<long>
     }
     return (await IdsAsync("select sequence_id from record_kmer where status = 'done'"),
         await IdsAsync("select sequence_id from protein_kmer where status = 'done'"),
-        await IdsAsync("select distinct sequence_id from gene_profile"));
+        await IdsAsync("select distinct sequence_id from gene_profile_codon"));
 }

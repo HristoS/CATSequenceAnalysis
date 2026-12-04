@@ -21,9 +21,7 @@ namespace SequencePlatform.Tests
         }
 
         [TestCase("select count(*) from sequence_record")]
-        [TestCase("select count(*) from gene_profile")]
         [TestCase("select count(*) from gene_profile_codon")]
-        [TestCase("select count(*) from gene_codon_pass")]
         [TestCase("select count(*) from app_user")]
         public async Task ItReadsTheCatalogue(string sql)
         {
@@ -32,9 +30,7 @@ namespace SequencePlatform.Tests
         }
 
         // A sample of what the API never does: write the computed layers or users, change the schema, run a program on the server.
-        [TestCase("delete from gene_profile")]
         [TestCase("delete from gene_profile_codon")]
-        [TestCase("insert into gene_codon_pass (sequence_id, status) values (1, 'done')")]
         [TestCase("update sequence_record set name = name")]
         [TestCase("delete from sequence_record")]
         [TestCase("insert into app_user (name, api_key_sha256) values ('intruder', sha256('x'))")]

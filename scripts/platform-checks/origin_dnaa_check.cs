@@ -12,7 +12,7 @@ using SequencePlatform.Core;
 // oriC. The unit is the 32 kbp window: rotated chromosomes of 512 kbp and up are scored at that level (SimilaritySearch.BandLevel at
 // r = 0.5). Baselines: where the deposit starts (position 0, often dnaA by convention) and chance (2k windows of a ring of L).
 // Stop rule (plan, 2026-11-12): under 80% within +-5 windows restricts rotation to the confident subset. dnaA gave 74.3%, but in
-// Bacteroidota and Cyanobacteriota dnaA lies far from oriC; origin_doric_check.py takes this script's CSV against DoriC 12 instead.
+// Bacteroidota and Cyanobacteriota dnaA lies far from oriC; origin_doric_check.ps1 takes this script's CSV against DoriC 12 instead.
 // Args: output path (default S32_OriginDnaA.csv). Summary on the console.
 const string dnaAProduct = "Chromosomal replication initiator protein DnaA";
 const int coarseWindow = 32_000;

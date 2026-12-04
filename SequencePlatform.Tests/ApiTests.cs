@@ -127,16 +127,18 @@ namespace SequencePlatform.Tests
             // The second gene sits on the reverse strand, so the record holds its reverse complement.
             var dna = genes[0] + ZCurveGeneProfile.CodingSequence(genes[1], 0, genes[1].Length, reverse: true) + genes[2];
             int a = genes[0].Length, b = a + genes[1].Length;
-            var profile = ZCurveGeneProfile.FromRecord(dna, new[] { (0, a, false, 990_000_101), (a, b, true, 990_000_102), (b, dna.Length, false, -1) });
+            var codon = ZCurveCodonProfile.FromRecord(dna, new[] { (0, a, false, 990_000_101), (a, b, true, 990_000_102), (b, dna.Length, false, -1) });
+            // What the endpoints serve: the classic 9 numbers per window rebuilt from the stored 27.
+            var profile = codon.ToGeneProfile();
             var id = await ThrowawayDatabase.InsertRecordAsync("api-genes", "genes-1", dna.Length, kind: "bacterium");
             var upload = await ThrowawayDatabase.InsertUploadAsync(bob.Id, "genes-bob", dna.Length);
             await using (var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
                 await ProteinFamilies.AddAsync(connection, transaction, [(990_000_101, "test gyrase")]);
-                Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, profile), Is.True);
+                Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, codon), Is.True);
                 await GeneNames.WriteAsync(connection, transaction, id, GeneNames.BvBrc, ["DNA gyrase subunit A", null, "Phage holin"]);
-                Assert.That(await GeneProfiles.WriteAsync(connection, transaction, upload, profile), Is.True);
+                Assert.That(await GeneProfiles.WriteAsync(connection, transaction, upload, codon), Is.True);
                 await transaction.CommitAsync();
             }
 
@@ -203,12 +205,13 @@ namespace SequencePlatform.Tests
                 .Replace("TGA", "TGC") + "TAA";
             // Sequence 1's gene starts before sequence 0's second one: joined, the path still goes sequence by sequence.
             var genes = new[] { (0, 1_000, Gene(80, 61)), (0, 9_000, Gene(120, 62)), (1, 500, Gene(200, 63)) };
-            var profile = ZCurveGeneProfile.FromCodingSequences(genes.Select(g => (g.Item1, g.Item2, g.Item2 + g.Item3.Length, false, ZCurveGeneProfile.NoFamily, g.Item3)));
+            var codon = ZCurveCodonProfile.FromCodingSequences(genes.Select(g => (g.Item1, g.Item2, g.Item2 + g.Item3.Length, false, ZCurveGeneProfile.NoFamily, g.Item3)));
+            var profile = codon.ToGeneProfile();
             var id = await ThrowawayDatabase.InsertRecordAsync("api-genes", "eukaryote-1", 50_000, kind: "eukaryote");
             await using (var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync())
             await using (var transaction = await connection.BeginTransactionAsync())
             {
-                Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, profile), Is.True);
+                Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, codon), Is.True);
                 await GeneProfiles.AnnotateLayerAsync(connection, transaction, id, "{\"sequences\": [\"NC_1.1\", \"NC_2.1\"]}");
                 await transaction.CommitAsync();
             }
@@ -219,7 +222,7 @@ namespace SequencePlatform.Tests
             Assert.That(list.GetProperty("genes").EnumerateArray().All(g => g.TryGetProperty("hydropathy", out _)), Is.True);
             Assert.That((list.GetProperty("membraneRule").GetString(), list.GetProperty("membraneLikeCut").GetDouble()), Is.EqualTo(("model", 0.0)),
                 "eukaryotes: the model on the whole profile, membrane-like from 0");
-            var stored = (await GeneProfiles.ReadAsync(ThrowawayDatabase.DataSource, id))!;
+            var stored = (await GeneProfiles.ReadRebuiltAsync(ThrowawayDatabase.DataSource, id))!.Value.Profile;
             Assert.That(list.GetProperty("genes").EnumerateArray().Select(g => g.GetProperty("membraneScore").GetDouble()),
                 Is.EqualTo(Enumerable.Range(0, 3).Select(i => GeneProfiles.MembraneScore(stored, i, "model"))).Within(0.0005));
 
@@ -248,7 +251,7 @@ namespace SequencePlatform.Tests
             string Mutate(string gene) => string.Concat(gene.Select((b, i) => i % 50 == 25 ? (b == 'A' ? 'C' : 'A') : b));
             var genes = new[] { Gene(80, 71), Gene(120, 72), Gene(600, 73) };
             var copies = new[] { Gene(82, 74), Mutate(genes[0]), Mutate(genes[1]), Mutate(genes[2]) };
-            ZCurveGeneProfile Profile(string[] dna) => ZCurveGeneProfile.FromCodingSequences(
+            ZCurveCodonProfile Profile(string[] dna) => ZCurveCodonProfile.FromCodingSequences(
                 dna.Select((g, i) => (0, 10_000 * i, 10_000 * i + g.Length, false, ZCurveGeneProfile.NoFamily, g)));
             var a = await ThrowawayDatabase.InsertRecordAsync("api-genes", "match-a", 50_000, kind: "eukaryote");
             var b = await ThrowawayDatabase.InsertRecordAsync("api-genes", "match-b", 50_000, kind: "eukaryote");

@@ -133,6 +133,8 @@ tr.row.picked td { background: var(--hover); font-weight: 600; }
 .heat { display: grid; gap: 2px; margin-top: 12px; font-size: 12px; align-items: center; overflow-x: auto; }
 .heat i { height: 16px; border-radius: 2px; outline: 1px solid var(--rule); outline-offset: -1px; }
 .heat .heathead { text-align: center; color: var(--muted); }
+/* The codon strip's block headings (position 1, position 2, pairs): a row spanning the grid. */
+.heat .heatblock { grid-column: 1 / -1; margin-top: 6px; padding-bottom: 1px; border-bottom: 1px solid var(--rule); color: var(--ink-2); font-weight: 600; }
 
 .compare-legend { margin-bottom: 14px; align-items: center; }
 .compare-legend .chip { display: inline-flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 10px; }
@@ -177,6 +179,9 @@ figure { margin: 0; }
 .treewrap svg { display: block; width: 100%; height: auto; }
 .treewrap svg text { fill: var(--ink); font-family: var(--body); font-size: 12px; }
 .treewrap svg .edge { fill: none; stroke: var(--branch); stroke-width: 1.5; stroke-linecap: round; }
+/* Tanglegram: a branch whose group of genomes the other tree has no branch for (leaf dots use p0–p3, hover --hi). */
+.treewrap svg .edge.differs { stroke: var(--p4); stroke-width: 2.5; }
+.swatch.differs { background: var(--p4); border-radius: 2px; vertical-align: middle; }
 .treewrap svg .link { fill: none; stroke: var(--link); stroke-width: 1.2; }
 .treewrap svg .link.on { stroke: var(--hi); stroke-width: 2; }
 .treewrap svg .guide { stroke: var(--rule); stroke-dasharray: 1 3; }
@@ -316,6 +321,9 @@ th .help { margin-left: 4px; }
 .plotrow.single { grid-template-columns: minmax(0, 1fr); }
 .plotslot { display: grid; gap: 8px; align-content: start; min-width: 0; }
 .plotslot .hint, .plotslot .message { margin: 0; }
+/* The gene view's codon-position switch, with its legend beside it when the two curves are drawn. */
+.genepositions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.genepositions .legend { margin: 0; }
 .plotcap { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: var(--control-h); min-width: 0; }
 .plotcap h3 { margin: 0; font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plotcap .quiet { min-height: 28px; padding: 0 8px; font-size: 13px; }
@@ -326,6 +334,7 @@ th .help { margin-left: 4px; }
 .striprow .heat i { height: 10px; }
 .striprow .heat { grid-auto-rows: auto; font-size: 11px; }
 .striprow .heatlabel { margin: 0; }
+.striprow .heat .heatblock { margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* A button opening a small panel of less-used options. */
 .popover { position: relative; flex: none; }

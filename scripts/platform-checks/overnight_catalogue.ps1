@@ -67,11 +67,9 @@ Step "names-left" @("backfill-gene-names")
 Step "build-origins" @("build-origins")
 Step "build-null" @("build-null")
 Step "build-neighbours" @("build-neighbours")
+# The gene layer is the codon one since migration 0027 (W3b, 2026-12-03); these rebuild its clustering and its score null.
 Step "cluster-genes" @("cluster-genes")
 Step "build-protein-null" @("build-protein-null")
-# The gene passes write the codon layer too (W3b 6e, 2026-12-03); protein search reads it, so it gets the same rebuilds.
-Step "cluster-genes-codon" @("cluster-genes", "--codon")
-Step "build-protein-null-codon" @("build-protein-null", "--codon")
 
 # 5. Per-chromosome levels, last.
 if (-not $SkipChromosomes) { Step "chromosomes" @("backfill-chromosomes", "--limit", "1000", "--parallel", "$ChromosomeConnections") }

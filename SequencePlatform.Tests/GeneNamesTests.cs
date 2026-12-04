@@ -24,7 +24,7 @@ namespace SequencePlatform.Tests
             var genes = new[] { Gene(60, 81), Gene(120, 82), Gene(80, 83) };
             var dna = string.Concat(genes);
             int a = genes[0].Length, b = a + genes[1].Length;
-            var profile = ZCurveGeneProfile.FromRecord(dna, new[] { (0, a, false, -1), (a, b, false, -1), (b, dna.Length, true, -1) });
+            var profile = ZCurveCodonProfile.FromRecord(dna, new[] { (0, a, false, -1), (a, b, false, -1), (b, dna.Length, true, -1) });
             long first = await ThrowawayDatabase.InsertRecordAsync("gene-names", "names-1", dna.Length);
             long second = await ThrowawayDatabase.InsertRecordAsync("gene-names", "names-2", dna.Length);
             await using (var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync())
@@ -92,7 +92,7 @@ namespace SequencePlatform.Tests
             var genes = new[] { Gene(60, 84), Gene(70, 85) };
             var dna = string.Concat(genes);
             var profile = ZCurveGeneProfile.FromRecord(dna, new[] { (0, genes[0].Length, false, -1), (genes[0].Length, dna.Length, false, -1) });
-            var (names, unmatched) = GeneNames.Match(profile, new Dictionary<(int, int, int, bool), string?> { [(0, 0, genes[0].Length, false)] = "kinase" });
+            var (names, unmatched) = GeneNames.Match(profile.Genes, new Dictionary<(int, int, int, bool), string?> { [(0, 0, genes[0].Length, false)] = "kinase" });
             Assert.That(names, Is.EqualTo(new[] { "kinase", null }));
             Assert.That(unmatched, Is.EqualTo(1));
         }

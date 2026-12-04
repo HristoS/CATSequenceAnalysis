@@ -99,8 +99,8 @@ reason compression over TLS needs thought, takes a secret and attacker-controlle
 8. **HTTPS.** Install Caddy from Caddy's apt repository (<https://caddyserver.com/docs/install#debian-ubuntu-raspbian>), then
    install the [`Caddyfile`](Caddyfile) with the IP filled in and run `sudo systemctl reload caddy`.
 9. **Check.**
-   - `curl https://SERVER_IP/health` should return `Healthy`.
-   - Run `python3 -I scripts/platform-checks/e2e_scenario.py prepare`, then `run https://SERVER_IP KEY_FILE`, against an
+   - `Invoke-RestMethod https://SERVER_IP/health` should return `Healthy`.
+   - Run `powershell -ExecutionPolicy Bypass -File scripts\platform-checks\e2e_scenario.ps1 prepare`, then `run https://SERVER_IP KEY_FILE`, against an
      **empty** database with a throwaway user.
    - Disable that user afterwards.
 
@@ -143,7 +143,7 @@ existing records can be rebuilt on the server by the same command from the same 
    ```sql
    select s.accession, r.annotations #>> '{ncbi,gene_layer,cds_sha256}' as cds_sha256, count(g.*) as rows, sum(g.byte_size) as bytes,
           md5(string_agg(encode(g.sha256, 'hex'), '' order by g.bucket)) as rows_md5
-   from sequence_record r join sequence_source s on s.id = r.source_id left join gene_profile g on g.sequence_id = r.id
+   from sequence_record r join sequence_source s on s.id = r.source_id left join gene_profile_codon g on g.sequence_id = r.id
    where r.kind = 'eukaryote' group by 1, 2 order by 1;
    ```
 4. Rewrite the gene table in bucket order, which protein search reads faster (`results/GeneProfileOrder_Check.csv`):

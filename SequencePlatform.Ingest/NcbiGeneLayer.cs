@@ -8,11 +8,11 @@ using SequencePlatform.Core;
 
 namespace SequencePlatform.Ingest
 {
-    /// <summary>A stored NCBI eukaryote record the gene pass hasn't done yet: no amino-acid k-mer row.</summary>
+    /// <summary>
+    /// A stored NCBI eukaryote record the gene pass hasn't done yet: no amino-acid k-mer row, or k-mers done and no gene profile (one whose
+    /// classic layer couldn't be rebuilt on codon before migration 0027).
+    /// </summary>
     internal sealed record PendingEukaryote(long SequenceId, string Accession, string FastaUrl, int? Taxid);
-
-    /// <summary>A stored eukaryote for the codon pass: the SHA-256 (hex) and genetic code the classic gene pass recorded in its annotations.</summary>
-    internal sealed record PendingCodonEukaryote(long SequenceId, string Accession, string FastaUrl, string? CdsSha256, int? GeneticCode);
 
     /// <summary>One coding sequence of an assembly, spliced and in coding orientation, where it lies on its sequence, and its [protein=] name.</summary>
     internal sealed record NcbiCds(string SequenceName, string GeneKey, int Start, int End, bool Reverse, string Gene, string? Product = null);
@@ -34,9 +34,8 @@ namespace SequencePlatform.Ingest
     /// <param name="Proteins">One per gene of <paramref name="Genes"/>, in its order; kept in memory only.</param>
     /// <param name="AllProteins">Every kept coding sequence's protein, under 50 aa too, as the 4-mers count them.</param>
     /// <param name="Names">NCBI's protein name of each gene of <paramref name="Genes"/>, in its order (<see cref="GeneNames"/>).</param>
-    /// <param name="Codon">The same genes on the codon layer (W3b phase 6e), stored beside the classic rows and marked done for the codon pass.</param>
-    internal sealed record EukaryoteGenes(ZCurveGeneProfile Genes, List<string> Proteins, List<string> AllProteins, List<string> SequenceNames,
-        CdsTally Tally, byte[] CdsSha256, string?[] Names, ZCurveCodonProfile Codon);
+    internal sealed record EukaryoteGenes(ZCurveCodonProfile Genes, List<string> Proteins, List<string> AllProteins, List<string> SequenceNames,
+        CdsTally Tally, byte[] CdsSha256, string?[] Names);
 
     /// <summary>What the pass did with one record.</summary>
     internal sealed record EukaryoteGeneResult(PendingEukaryote Record, string Status, string Note, EukaryoteGenes? Layer = null, int MaxBucketBytes = 0);
@@ -76,7 +75,9 @@ namespace SequencePlatform.Ingest
                 "select r.id, s.accession, s.url, r.ncbi_taxid from sequence_record r join sequence_source s on s.id = r.source_id " +
                 "where s.provider = $1 and s.owner_id is null and r.kind = $2 and ($3::text is null or s.accession = $3) and " +
                 "(not exists (select 1 from protein_kmer k where k.sequence_id = r.id and k.k = $4) or ($6 and exists (" +
-                "  select 1 from protein_kmer k where k.sequence_id = r.id and k.k = $4 and k.status = $7))) order by s.id limit $5");
+                "  select 1 from protein_kmer k where k.sequence_id = r.id and k.k = $4 and k.status = $7)) or (exists (" +
+                "  select 1 from protein_kmer k where k.sequence_id = r.id and k.k = $4 and k.status = $8) and not exists (" +
+                "  select 1 from gene_profile_codon g where g.sequence_id = r.id))) order by s.id limit $5");
             command.Parameters.AddWithValue(NcbiIngestor.Provider);
             command.Parameters.AddWithValue(NcbiIngestor.Kind);
             command.Parameters.Add(new NpgsqlParameter { Value = (object?)accession ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
@@ -84,6 +85,7 @@ namespace SequencePlatform.Ingest
             command.Parameters.AddWithValue(limit);
             command.Parameters.AddWithValue(recheck);
             command.Parameters.AddWithValue(ProteinKmers.NoCds);
+            command.Parameters.AddWithValue(ProteinKmers.Done);
             var pending = new List<PendingEukaryote>();
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -132,79 +134,6 @@ namespace SequencePlatform.Ingest
             catch (Exception e) when (e is HttpRequestException or InvalidOperationException or InvalidDataException or IOException or ArgumentException)
             {
                 return new EukaryoteGeneResult(record, CrawlState.Failed, $"{e.GetType().Name}: {e.Message}");
-            }
-        }
-
-        /// <summary>
-        /// Stored eukaryotes with a classic gene layer that the codon pass (W3b) hasn't judged, with what the classic pass recorded of their
-        /// CDS file. <paramref name="retry"/>: also those judged other than done.
-        /// </summary>
-        public async Task<List<PendingCodonEukaryote>> PendingCodonAsync(int limit, string? accession, bool retry)
-        {
-            await using var command = dataSource.CreateCommand(
-                "select r.id, s.accession, s.url, r.annotations #>> '{ncbi,gene_layer,cds_sha256}', (r.annotations #>> '{ncbi,gene_layer,genetic_code}')::int " +
-                "from sequence_record r join sequence_source s on s.id = r.source_id " +
-                "where s.provider = $1 and s.owner_id is null and r.kind = $2 and ($3::text is null or s.accession = $3) and " +
-                GeneCodonPass.PendingSql("$5") + " order by s.id limit $4");
-            command.Parameters.AddWithValue(NcbiIngestor.Provider);
-            command.Parameters.AddWithValue(NcbiIngestor.Kind);
-            command.Parameters.Add(new NpgsqlParameter { Value = (object?)accession ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
-            command.Parameters.AddWithValue(limit);
-            command.Parameters.AddWithValue(retry);
-            var pending = new List<PendingCodonEukaryote>();
-            await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-                pending.Add(new PendingCodonEukaryote(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
-                    reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetInt32(4)));
-            return pending;
-        }
-
-        /// <summary>
-        /// One record's codon layer from its CDS file streamed again (never the genome): the file must be the one the classic pass read
-        /// (same SHA-256), and the rebuilt gene list must equal the stored classic one (<see cref="CodonBackfill.Difference"/>). Unless
-        /// <paramref name="write"/> is false, the codon rows and the outcome are stored in one transaction. A download or parse error
-        /// writes nothing, so a rerun tries the record again.
-        /// </summary>
-        public async Task<(string Status, string Note, ZCurveCodonProfile? Genes, List<string>? Proteins)> RunCodonAsync(PendingCodonEukaryote record, bool write)
-        {
-            try
-            {
-                if (CodeTable(record.GeneticCode) is not { } table)
-                    return (CrawlState.Failed, $"genetic code {record.GeneticCode?.ToString() ?? "unrecorded"} isn't supported", null, null);
-                var classic = await GeneProfiles.ReadAsync(dataSource, record.SequenceId)
-                    ?? throw new InvalidOperationException("the classic gene layer is gone");
-
-                var nuclear = NuclearSequences(new StringReader(await client.ReadTextAsync(NcbiGenomeClient.SiblingUrl(record.FastaUrl, reportSuffix))));
-                using var response = await client.OpenFastaAsync(NcbiGenomeClient.SiblingUrl(record.FastaUrl, cdsSuffix));
-                await using var body = await response.Content.ReadAsStreamAsync();
-                var (kept, _, sha256) = await Task.Run(() => Read(body, nuclear));
-
-                string status, note;
-                ZCurveCodonProfile? genes = null;
-                List<string>? proteins = null;
-                if (!string.Equals(Convert.ToHexStringLower(sha256), record.CdsSha256, StringComparison.Ordinal))
-                    (status, note) = (GeneCodonPass.CdsChanged, $"CDS file SHA-256 {Convert.ToHexStringLower(sha256)[..12]}…, recorded {record.CdsSha256?[..Math.Min(12, record.CdsSha256.Length)] ?? "none"}…");
-                else
-                {
-                    (genes, proteins) = ComputeCodon(kept, nuclear, table);
-                    var difference = CodonBackfill.Difference(classic.Genes, genes.Genes);
-                    (status, note) = difference is null ? (GeneCodonPass.Done, $"{genes.Genes.Count:N0} genes") : (GeneCodonPass.GenesDiffer, difference);
-                }
-
-                if (write)
-                {
-                    await using var connection = await dataSource.OpenConnectionAsync();
-                    await using var transaction = await connection.BeginTransactionAsync();
-                    if (status == GeneCodonPass.Done && !await GeneProfiles.WriteAsync(connection, transaction, record.SequenceId, genes!))
-                        throw new InvalidOperationException($"A codon gene profile bucket of record {record.SequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
-                    await GeneCodonPass.WriteAsync(connection, transaction, record.SequenceId, status, status == GeneCodonPass.Done ? null : note);
-                    await transaction.CommitAsync();
-                }
-                return status == GeneCodonPass.Done ? (status, note, genes, proteins) : (status, note, null, null);
-            }
-            catch (Exception e) when (e is HttpRequestException or InvalidOperationException or InvalidDataException or IOException or ArgumentException)
-            {
-                return (CrawlState.Failed, $"{e.GetType().Name}: {e.Message}", null, null);
             }
         }
 
@@ -352,8 +281,8 @@ namespace SequencePlatform.Ingest
         internal static EukaryoteGenes Compute(List<NcbiCds> kept, IReadOnlyDictionary<string, int> nuclear, string table, CdsTally tally, byte[] sha256)
         {
             var (names, number) = SequenceNumbers(kept, nuclear);
-            var genes = ZCurveGeneProfile.FromCodingSequences(
-                kept.Select(c => (number[c.SequenceName], c.Start, c.End, c.Reverse, ZCurveGeneProfile.NoFamily, c.Gene)), table);
+            var genes = GeneProfiles.InStoredOrder(ZCurveCodonProfile.FromCodingSequences(
+                kept.Select(c => (number[c.SequenceName], c.Start, c.End, c.Reverse, ZCurveGeneProfile.NoFamily, c.Gene)), table));
             var proteinAt = new Dictionary<(int, int, int, bool), string>();
             var all = new List<string>(kept.Count);
             foreach (var c in kept)
@@ -363,8 +292,7 @@ namespace SequencePlatform.Ingest
                 proteinAt.TryAdd((number[c.SequenceName], c.Start, c.End, c.Reverse), protein);
             }
             var proteins = genes.Genes.Select(g => proteinAt[(g.Chromosome, g.Start, g.End, g.Reverse)]).ToList();
-            return new EukaryoteGenes(genes, proteins, all, names, tally, sha256, GeneNames.Match(genes, ProductsByPlace(kept, nuclear)).Names,
-                ComputeCodon(kept, nuclear, table).Genes);
+            return new EukaryoteGenes(genes, proteins, all, names, tally, sha256, GeneNames.Match(genes.Genes, ProductsByPlace(kept, nuclear)).Names);
         }
 
         /// <summary>The sequences that carry a kept gene, in assembly order, and each one's number in that order (the genes' Chromosome).</summary>
@@ -372,20 +300,6 @@ namespace SequencePlatform.Ingest
         {
             var names = kept.Select(c => c.SequenceName).Distinct(StringComparer.Ordinal).OrderBy(n => nuclear[n]).ThenBy(n => n, StringComparer.Ordinal).ToList();
             return (names, names.Select((n, i) => (n, i)).ToDictionary(x => x.n, x => x.i, StringComparer.Ordinal));
-        }
-
-        /// <summary>
-        /// The codon profile over the kept coding sequences, numbered as <see cref="Compute"/> numbers them, with each gene's protein in the
-        /// profile's order (memory only, for the self-search check).
-        /// </summary>
-        internal static (ZCurveCodonProfile Genes, List<string> Proteins) ComputeCodon(List<NcbiCds> kept, IReadOnlyDictionary<string, int> nuclear, string table)
-        {
-            var number = SequenceNumbers(kept, nuclear).Number;
-            var genes = ZCurveCodonProfile.FromCodingSequences(
-                kept.Select(c => (number[c.SequenceName], c.Start, c.End, c.Reverse, ZCurveGeneProfile.NoFamily, c.Gene)), table);
-            var proteinAt = new Dictionary<(int, int, int, bool), string>();
-            foreach (var c in kept) proteinAt.TryAdd((number[c.SequenceName], c.Start, c.End, c.Reverse), ZCurveGeneProfile.Translate(c.Gene, table));
-            return (genes, genes.Genes.Select(g => proteinAt[(g.Chromosome, g.Start, g.End, g.Reverse)]).ToList());
         }
 
         /// <summary>
@@ -405,7 +319,7 @@ namespace SequencePlatform.Ingest
         /// The names of a stored assembly's genes, from its CDS file streamed again (the bases are read past and dropped): the stored
         /// profile's genes matched by where they lie. The file's SHA-256 is returned to compare with the one the gene layer recorded.
         /// </summary>
-        public async Task<(string?[] Names, int Unmatched, byte[] CdsSha256)> NamesAsync(string fastaUrl, ZCurveGeneProfile stored)
+        public async Task<(string?[] Names, int Unmatched, byte[] CdsSha256)> NamesAsync(string fastaUrl, IReadOnlyList<ZCurveGeneProfile.Gene> stored)
         {
             var nuclear = NuclearSequences(new StringReader(await client.ReadTextAsync(NcbiGenomeClient.SiblingUrl(fastaUrl, reportSuffix))));
             using var response = await client.OpenFastaAsync(NcbiGenomeClient.SiblingUrl(fastaUrl, cdsSuffix));
@@ -416,7 +330,7 @@ namespace SequencePlatform.Ingest
         }
 
         // As GeneProfiles.WriteAsync splits a profile, to see the largest row before writing.
-        private static IEnumerable<byte[]> BucketPayloads(ZCurveGeneProfile genes) =>
+        private static IEnumerable<byte[]> BucketPayloads(ZCurveCodonProfile genes) =>
             Enumerable.Range(0, genes.Genes.Count).GroupBy(g => GeneProfiles.BucketOf(genes.Genes[g].Residues))
                 .Select(b => genes.Select(b).ToBinary()).DefaultIfEmpty(genes.Select(Array.Empty<int>()).ToBinary());
 
@@ -447,9 +361,6 @@ namespace SequencePlatform.Ingest
             await using var transaction = await connection.BeginTransactionAsync();
             if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Genes))
                 throw new InvalidOperationException($"A gene profile bucket of record {sequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
-            if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Codon))
-                throw new InvalidOperationException($"A codon gene profile bucket of record {sequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
-            await GeneCodonPass.WriteAsync(connection, transaction, sequenceId, GeneCodonPass.Done, null);
             foreach (var k in ProteinKmers.Ks)
                 await ProteinKmers.WriteAsync(connection, transaction, sequenceId, k, ProteinKmers.Done, layer.Genes.Genes.Count,
                     AminoAcidKmers.Count(layer.AllProteins, k));

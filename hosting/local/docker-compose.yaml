@@ -65,9 +65,6 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       SearchWorker__Enabled: "false"
       ExperimentWorker__Enabled: "false"
-      # New protein searches score the codon gene layer (W3b, switched 2026-12-03); each job keeps the layer it was built with, so the
-      # worker needs no setting. "classic" switches back.
-      ProteinSearch__Layer: codon
     ports:
       - "127.0.0.1:5080:8080"
     depends_on:

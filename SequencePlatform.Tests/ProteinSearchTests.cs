@@ -51,7 +51,7 @@ namespace SequencePlatform.Tests
             var id = await ThrowawayDatabase.InsertRecordAsync(provider, accession, dna.Length, "bacterium");
             await using var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
-            Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, ZCurveGeneProfile.FromRecord(dna, cds)), Is.True);
+            Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, ZCurveCodonProfile.FromRecord(dna, cds)), Is.True);
             await transaction.CommitAsync();
             return (id, cds.Select(c => (c.Start, c.End)).ToList());
         }
@@ -202,7 +202,8 @@ namespace SequencePlatform.Tests
 
             // The query's windows, to draw over a hit: the owner's only, and gone once the search expires.
             var query = (await client.GetFromJsonAsync<JsonElement>($"/api/searches/{search}/query"))!;
-            var expected = ProteinQuery.FromProtein(protein).Axes;
+            // The classic 9 numbers per window, rebuilt from the job's 27.
+            var expected = ZCurveGeneProfile.QueryFromProtein(protein);
             Assert.That((query.GetProperty("lengthAa").GetInt32(), query.GetProperty("windowPositions").GetInt32()), Is.EqualTo((620, 333)));
             Assert.That(query.GetProperty("windows").EnumerateArray().SelectMany(w => w.EnumerateArray().Select(v => v.GetDouble())),
                 Is.EqualTo(expected).Within(1e-9));

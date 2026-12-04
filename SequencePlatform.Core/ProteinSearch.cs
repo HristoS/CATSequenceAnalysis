@@ -10,14 +10,13 @@ namespace SequencePlatform.Core
 {
     /// <summary>
     /// A protein query as a search job keeps it (migration 0015): the expected Z-curve windows of
-    /// <see cref="ZCurveGeneProfile.QueryFromProtein"/>, the length and the SHA-256 of the letters, never the letters themselves.
+    /// <see cref="ZCurveCodonProfile.FeaturesFromProtein"/>, the length and the SHA-256 of the letters, never the letters themselves.
     /// </summary>
-    /// <param name="Axes">The expected windows: for <see cref="GeneLayer.Classic"/> <see cref="ZCurveGeneProfile.FeatureCount"/> per window,
-    /// for <see cref="GeneLayer.Codon"/> <see cref="ZCurveCodonProfile.FeatureCount"/> (<see cref="ZCurveCodonProfile.FeaturesFromProtein"/>,
-    /// before whitening and rounding).</param>
+    /// <param name="Axes">The expected windows: <see cref="ZCurveCodonProfile.FeatureCount"/> per window, before whitening and rounding; a job
+    /// queued before migration 0027 (<see cref="GeneLayer.Classic"/>) keeps <see cref="ZCurveGeneProfile.FeatureCount"/>.</param>
     /// <param name="GeneticCode">The NCBI translation table the synonymous codons come from: 11, or 4 (TGA is Trp).</param>
     /// <param name="Layer">The gene layer the windows were built for, and so the one the query is scored against (migration 0026).</param>
-    public sealed record ProteinQuery(double[] Axes, int LengthAa, byte[]? Sha256, int GeneticCode, GeneLayer Layer = GeneLayer.Classic)
+    public sealed record ProteinQuery(double[] Axes, int LengthAa, byte[]? Sha256, int GeneticCode, GeneLayer Layer = GeneLayer.Codon)
     {
         public const int StandardCode = 11;
         public const int MycoplasmaCode = 4;
@@ -31,7 +30,7 @@ namespace SequencePlatform.Core
         /// Upper-cases the letters, drops white space and one final stop (*), and checks them: letters only, no internal stop, not DNA,
         /// and <see cref="ProteinSearch.MinLengthAa"/> to <see cref="ProteinSearch.MaxLengthAa"/> long. Codon weights are uniform.
         /// </summary>
-        public static ProteinQuery FromProtein(string protein, int geneticCode = StandardCode, GeneLayer layer = GeneLayer.Classic)
+        public static ProteinQuery FromProtein(string protein, int geneticCode = StandardCode)
         {
             var code = geneticCode switch
             {
@@ -58,8 +57,8 @@ namespace SequencePlatform.Core
             if (text.Length > ProteinSearch.MaxLengthAa)
                 throw new ArgumentException($"A protein over {ProteinSearch.MaxLengthAa:N0} aa ({text.Length:N0} here) is longer than any known one.");
 
-            var axes = layer == GeneLayer.Codon ? ZCurveCodonProfile.FeaturesFromProtein(text, null, code) : ZCurveGeneProfile.QueryFromProtein(text, null, code);
-            return new ProteinQuery(axes, text.Length, SHA256.HashData(Encoding.ASCII.GetBytes(text)), geneticCode, layer);
+            return new ProteinQuery(ZCurveCodonProfile.FeaturesFromProtein(text, null, code), text.Length, SHA256.HashData(Encoding.ASCII.GetBytes(text)),
+                geneticCode);
         }
 
         /// <summary>The windows as search_run.query_profile stores them: little-endian float64.</summary>
@@ -70,7 +69,7 @@ namespace SequencePlatform.Core
             return bytes;
         }
 
-        public static double[] AxesFromBinary(ReadOnlySpan<byte> bytes, GeneLayer layer = GeneLayer.Classic)
+        public static double[] AxesFromBinary(ReadOnlySpan<byte> bytes, GeneLayer layer = GeneLayer.Codon)
         {
             if (bytes.Length % (8 * FeaturesPerWindow(layer)) != 0) throw new FormatException("Not a protein query's windows.");
             var axes = new double[bytes.Length / 8];
@@ -97,12 +96,12 @@ namespace SequencePlatform.Core
 
     /// <summary>
     /// Which stored genes encode a protein (P7): the query's expected windows (<see cref="ProteinQuery"/>) against the genes of the
-    /// records the filter matches (<see cref="GeneProfiles"/>), by <see cref="ZCurveGeneProfile.Score"/> over the common windows. A
+    /// records the filter matches (<see cref="GeneProfiles"/>), by <see cref="ZCurveCodonProfile.ScoreRow"/> over the common windows. A
     /// protein of 500 aa or more is compared with the genes that long (333-position windows from the start codon); a shorter one, split
     /// into 5 equal windows as the stored short genes are, only with genes within <see cref="LengthBand"/> of its length, read from the
     /// 2-3 length buckets that band touches (S7.S, results/ShortProtein_*.csv). The buckets are streamed from the database for every
-    /// query: one reader, decoding and scoring spread over the cores. A query built for the codon layer (W3b, <see cref="GeneLayer.Codon"/>)
-    /// reads gene_profile_codon instead and is scored by <see cref="ZCurveCodonProfile.ScoreRow"/>; everything else is the same.
+    /// query: one reader, decoding and scoring spread over the cores. Since W3b (migration 0027) only the codon layer is stored; a job queued
+    /// for the classic one before that can't run.
     ///
     /// Before S7.S (fixed windows only), right family at rank 1 over the catalogue from the protein alone was 4.3% with one window
     /// (167-332 aa), 84.4% with two and 98.8% with three or more (results/ProteinSearch_Catalogue*.csv).
@@ -132,6 +131,8 @@ namespace SequencePlatform.Core
             int top = 50, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(top, 1);
+            if (query.Layer != GeneLayer.Codon)
+                throw new InvalidOperationException("This query was built for the classic gene layer, which migration 0027 dropped; search the protein again.");
             var visible = await Catalogue.IdsAsync(dataSource, filter ?? new CatalogueFilter(), cancellationToken);
             var candidate = CandidateRule(query);
             var scoreRow = RowScorerOf(query);
@@ -151,7 +152,7 @@ namespace SequencePlatform.Core
                 // No per-row SHA-256 here: rows are hashed when written and checked by GeneProfiles.ReadAsync and the Ingest's
                 // verify-genes; hashing every row of every search cost as much as decoding it (results/SearchBreakdown_Before.csv).
                 await using var command = dataSource.CreateCommand(
-                    $"select sequence_id, payload from {GeneProfiles.TableOf(query.Layer)} where bucket = any($1) and window_count > 0");
+                    $"select sequence_id, payload from {GeneProfiles.Table} where bucket = any($1) and window_count > 0");
                 command.Parameters.AddWithValue(GeneProfiles.BucketsFor(query.LengthAa, LengthBand).Select(b => (short)b).ToArray());
                 await using var reader = await command.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess, stop.Token);
                 while (await reader.ReadAsync(stop.Token))
@@ -175,7 +176,7 @@ namespace SequencePlatform.Core
 
             var results = await Task.WhenAll(workers);
             long scored = results.Sum(r => r.Scored);
-            var nullModel = await ProteinScoreNull.LoadAsync(dataSource, query.Layer, cancellationToken);
+            var nullModel = await ProteinScoreNull.LoadAsync(dataSource, cancellationToken);
             var hits = results.SelectMany(r => r.Best.UnorderedItems.Select(item => item.Element))
                 .OrderByDescending(h => h, worseFirst).Take(top)
                 .Select(h => nullModel?.Assess(query.LengthAa, h.Score, scored) is { } e ? h with { P = e.P, Log10E = e.Log10E } : h).ToList();
@@ -190,14 +191,9 @@ namespace SequencePlatform.Core
         private delegate void RowScorer(ReadOnlySpan<byte> row, ZCurveGeneProfile.Gene[] genes, Func<ZCurveGeneProfile.Gene, bool> candidate,
             Action<ZCurveGeneProfile.Gene, double> hit);
 
-        // The stored-row scorer of the query's layer, with the codon query whitened and rounded once per search.
+        // The stored-row scorer, with the query whitened and rounded once per search.
         private static RowScorer RowScorerOf(ProteinQuery query)
         {
-            if (query.Layer == GeneLayer.Classic)
-            {
-                var axes = query.Axes;
-                return (row, genes, candidate, hit) => ZCurveGeneProfile.ScoreRow(row, axes, genes, candidate, hit);
-            }
             var codon = ZCurveCodonProfile.QueryFromFeatures(query.Axes);
             return (row, genes, candidate, hit) => ZCurveCodonProfile.ScoreRow(row, codon, genes, candidate, hit);
         }

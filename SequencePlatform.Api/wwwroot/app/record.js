@@ -56,7 +56,7 @@ function Signature({ id }) {
 
   const peak = result ? Math.max(...result.values.map(v => Math.abs(v.value)), 1e-9) : 1;
   const views = html`<${Segmented} label="View" value=${view} onChange=${setView} help=${helpText.signature}
-      options=${[["karlin", "Karlin ρ*"], ["zcurve", "Z-curve coefficients"], ["genes", "Gene layer"]]} />`;
+      options=${[["karlin", "Karlin ρ*"], ["zcurve", "Z-curve coefficients"], ["genes", "Genes (summary)"]]} />`;
   if (view === "genes") return html`${views}<${GeneLayerSignature} id=${id} />`;
   return html`${views}
     ${error && html`<${Message}>${error}<//>`}
@@ -134,7 +134,7 @@ export function RecordPage({ id }) {
       <${GeneView} key=${gene.index} id=${s.id} index=${gene.index} viewSet=${plots.viewSet} drift=${plots.drift} />`
     : html`<${PlotCaption} title="Gene" /><div class="zpath empty">Click a gene in the list to draw its Z-curve here and mark it on the path.</div>`;
   const genesList = html`<section class="panel"><${PanelBar} title="Genes"
-      help="The genes stored for this record (50 aa and up), each as Z-curve windows over codon positions 1 and 2." />
+      help="The genes stored for this record (50 aa and up), each as Z-curve windows over codon positions 1 and 2: 27 numbers per window." />
     <${GenesPanel} id=${s.id} selected=${gene?.index ?? null} onSelect=${setGene} /></section>`;
 
   return html`<${PageHeader} title=${s.name || s.recordId} lede=${lede} actions=${actions} />

@@ -15,14 +15,13 @@ namespace SequencePlatform.Ingest
         private const int maxGenomes = 600;
         private static readonly string[] mycoplasmaOrders = { "Mycoplasmatales", "Entomoplasmatales", "Mycoplasmoidales" };
 
-        /// <param name="layer">The gene layer the null is for: genomes are taken among those with rows in it, and queries built for it.</param>
-        public static async Task<List<ProteinNullQuery>> CollectAsync(NpgsqlDataSource dataSource, BvBrcClient client, int perBucket, int seed,
-            GeneLayer layer = GeneLayer.Classic)
+        /// <summary>Genomes are taken among those with a gene profile.</summary>
+        public static async Task<List<ProteinNullQuery>> CollectAsync(NpgsqlDataSource dataSource, BvBrcClient client, int perBucket, int seed)
         {
             var genomes = new List<(string Genome, Dictionary<string, (long Id, string? Order)> Records)>();
             await using (var command = dataSource.CreateCommand(
                 "select s.accession, r.record_id, r.id, r.tax_order from sequence_source s join sequence_record r on r.source_id = s.id " +
-                $"where s.provider = 'BV-BRC' and s.owner_id is null and exists (select 1 from {GeneProfiles.TableOf(layer)} g where g.sequence_id = r.id) " +
+                $"where s.provider = 'BV-BRC' and s.owner_id is null and exists (select 1 from {GeneProfiles.Table} g where g.sequence_id = r.id) " +
                 "order by md5(s.accession || $1), r.id"))
             {
                 command.Parameters.AddWithValue(seed.ToString(CultureInfo.InvariantCulture));
@@ -55,7 +54,7 @@ namespace SequencePlatform.Ingest
                     var (id, order) = records[p.Accession];
                     int code = order is not null && mycoplasmaOrders.Contains(order) ? ProteinQuery.MycoplasmaCode : ProteinQuery.StandardCode;
                     ProteinQuery query;
-                    try { query = ProteinQuery.FromProtein(protein.TrimEnd('*'), code, layer); }
+                    try { query = ProteinQuery.FromProtein(protein.TrimEnd('*'), code); }
                     catch (ArgumentException) { continue; }   // an internal stop, letters that aren't amino acids, or too short once trimmed
                     if (GeneProfiles.BucketOf(query.LengthAa) != bucket) continue;
                     queries.Add(new ProteinNullQuery(query, family, id, p.Start, p.End, p.Reverse));

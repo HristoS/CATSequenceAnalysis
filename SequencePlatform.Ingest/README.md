@@ -81,11 +81,12 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   families already stored; `--registered-only` (2026-11-22) takes only the taxon's crawl items already registered and not stored
   (pending, failed) and draws nothing new, which is how failed genomes are retried.
 - `backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck]` (P7 S7.T, migration 0020) builds the gene layer for
-  NCBI eukaryotes without downloading a genome (both layers since 2026-12-03, as `backfill-genes`). For each record with no 4-mer row it looks the assembly's annotation and nuclear genetic
+  NCBI eukaryotes without downloading a genome (the codon layer, as `backfill-genes`). For each record with no 4-mer row (or with 4-mers done
+  and no gene rows, as S. pombe after NCBI replaced its CDS file) it looks the assembly's annotation and nuclear genetic
   code up in NCBI Datasets, then streams the assembly report (which sequences are nuclear) and `*_cds_from_genomic.fna.gz` (each coding
   sequence already spliced, in coding orientation, with its location). Per gene (GeneID) it keeps the longest isoform and leaves out
   partial, pseudo and `exception`-flagged coding sequences, since the windows are anchored at the start codon. It stores the
-  `gene_profile` rows (ZCGP version 3 where genes lie on several sequences or are spliced), amino-acid 4-mers, and under
+  `gene_profile_codon` rows (ZCGP version 5 where genes lie on several sequences or are spliced), amino-acid 4-mers, and under
   `annotations.ncbi.gene_layer` the CDS file's URL and SHA-256, the annotation's name and release, the counts left out and the names of
   the sequences the genes lie on, which protein hits refer to, and each gene's `[protein=]` name (`gene_name`, migration 0025). An assembly
   with no annotation gets `no_cds` and is skipped by later runs; `--recheck` tries those again, since NCBI may have annotated them since.
@@ -156,40 +157,32 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   for the next run.
 - `backfill-genes [--limit N] [--sample SEED] [--check-search N] [--parallel P]` (P7, migrations 0014–0018) builds the gene layer
   for BV-BRC records: it downloads each genome and its coding sequences (BV-BRC's own calls and PGfam numbers), checks the SHA-256 as
-  `backfill-kmers` does, and stores per record its amino-acid 4-mer counts (`protein_kmer`) and its `ZCurveGeneProfile` as
-  `gene_profile` rows by length bucket (genes of 500 aa and up in bucket 0, 50–499 aa in buckets 1–25), and since 2026-12-03 (W3b 6e) the
-  same genes as `gene_profile_codon` rows, marked done in `gene_codon_pass`, plus 6-mer counts where
-  they are missing; then it deletes the file. A
-  record is pending while it has no 4-mer row, or no `gene_profile` row. `--parallel` downloads that many genomes at once.
+  `backfill-kmers` does, and stores per record its amino-acid 4-mer counts (`protein_kmer`), its genes' names and its
+  `ZCurveCodonProfile` as `gene_profile_codon` rows by length bucket (genes of 500 aa and up in bucket 0, 50–499 aa in buckets 1–25),
+  plus 6-mer counts where they are missing; then it deletes the file. A record is pending while it has no 4-mer row, or no
+  `gene_profile_codon` row. Until W3b (2026-12-03) it stored `ZCurveGeneProfile` rows in `gene_profile`, which migration 0027 dropped. `--parallel` downloads that many genomes at once.
   `--check-search N` then searches N proteins per record and length band from the protein alone, as `ProteinSearch` compares them,
   and prints top-1 measured within the pass and extrapolated to the catalogue. On the local catalogue, the S7.S pass took 299.7 min
-  at 4 in parallel (0.41 s per genome): 58,141 records, 64.3M genes, 6.14 GB of gene profiles (`results/S7S_FullPass.csv`).
-- `backfill-genes --codon [--retry] [--limit N] [--sample SEED] [--check-search N] [--parallel P]` (W3b, migration 0026) builds the
-  codon gene layer (`ZCurveCodonProfile`, 27 numbers per window, int8) for BV-BRC records that have the classic one, into
-  `gene_profile_codon` with the same buckets. It downloads each genome again, checks the SHA-256 and dinucleotides, lists the coding
-  sequences again and keeps them by the classic pass's rule. Each gene keeps the stored classic gene's family, and the rebuilt gene list
-  must equal the stored classic one, gene for gene, or nothing is written (`genes_differ`), so gene indices, names and matching stay
-  valid in both layers. Each record's outcome goes to `gene_codon_pass` (done, mismatch, missing, genes_differ, cds_changed), and a rerun
-  skips records with one; `--retry` takes those not done again. `--check-search N` searches N proteins per record and length band through
-  `ProteinSearch` on the codon layer (which holds only what is backfilled so far, so in a trial it is a smoke check) and prints the codon
-  rows' size against the same records' classic rows. `backfill-genes-ncbi --codon [--retry] [--limit N] [--accession A] [--dry-run]
-  [--check-search N]` does the same for annotated NCBI eukaryotes from their CDS files, which must still hash to the SHA-256 the classic
-  pass recorded (`cds_changed` otherwise). `verify-genes --codon`, `cluster-genes --codon` and `build-protein-null --codon` (method
-  version 3) act on the codon layer. `stats` lists both layers and the pass's outcomes. The API uses the layer `ProteinSearch:Layer` names
-  (default classic; `codon` in `hosting/local/` since 2026-12-03).
+  at 4 in parallel (0.41 s per genome): 58,141 records, 64.3M genes, 6.14 GB of gene profiles (`results/S7S_FullPass.csv`); the codon
+  layer's pass (W3b, 2026-12-02) took 5.4 h for 43,727 genomes and holds 9.3 GB.
+- `--codon` options (W3b phases 3-6, commit `df4e35f` and before): `backfill-genes --codon` and `backfill-genes-ncbi --codon` built the
+  codon layer for records that had the classic one, gene for gene, recording outcomes in `gene_codon_pass`; `verify-genes`,
+  `cluster-genes`, `build-protein-null` and `seed-experiment-queries` took `--codon` to act on it. Migration 0027 (2026-12-03) dropped the
+  classic layer, so later builds have no such options: every gene command acts on the codon layer. A catalogue that still has only the
+  classic layer (the server until its W3b deploy) runs the codon pass on the `df4e35f` build first; 0027 refuses to apply before that.
 - `build-protein-null [--per-bucket N] [--seed S]` (P7, migration 0019) builds p and E for protein hits: per query length bucket (the
-  26 gene_profile buckets), N real BV-BRC proteins with a protein family (default 30, at most 2 per bucket from each stored genome, in a
+  26 gene buckets), N real BV-BRC proteins with a protein family (default 30, at most 2 per bucket from each stored genome, in a
   seeded order), each scored as a protein search scores it against the genes of other families; the cumulative counts go to
-  `protein_score_null`. The proteins are fetched for the build and never stored. Rebuild after a large ingest. The check behind it:
+  `protein_score_null` under method version 3 (the codon layer's score). The proteins are fetched for the build and never stored. Rebuild after a large ingest. The check behind it:
   `results/ProteinNull_Check.csv`.
-- `verify-genes` checks every `gene_profile` row against its stored SHA-256 and lists the rows that don't match (exit 2 if any). Protein
+- `verify-genes` checks every `gene_profile_codon` row against its stored SHA-256 and lists the rows that don't match (exit 2 if any). Protein
   search stopped hashing the rows it reads on 2026-11-09, since that cost as much as decoding them (`results/SearchBreakdown_Before.csv`);
   rows are still hashed when written, and `GeneProfiles.ReadAsync` (a record's gene view) still checks what it reads. Run it after a
   restore or a disk problem, or before a measurement that must trust the layer.
-- `cluster-genes` rewrites `gene_profile` (and its TOAST table) in bucket order (`CLUSTER ... USING gene_profile_bucket`, then `VACUUM (ANALYZE)`).
+- `cluster-genes` rewrites `gene_profile_codon` (and its TOAST table) in bucket order (`CLUSTER ... USING gene_profile_codon_bucket`, then `VACUUM (ANALYZE)`).
   Rows are written record by record, so a bucket's rows end up spread over the whole table, and a protein search reading 2-3 buckets
   touches most of it; locally the read took 17-18% less afterwards (2026-11-10, `results/GeneProfileOrder_Check.csv`). It holds an
-  exclusive lock for the rewrite (293 s locally for 6.6 GB, plus 12 s of vacuum: no protein search or gene write meanwhile) and needs
+  exclusive lock for the rewrite (293 s locally for the classic table's 6.6 GB, plus 12 s of vacuum: no protein search or gene write meanwhile) and needs
   free disk about the table's size. New records are appended unsorted, so run it again after a large ingest or gene backfill. Order changes no result.
 - `profile --fasta X --out X.zcwp` writes the query-side profile without touching the database: `X.zcwp` and the reverse strand
   `X.rc.zcwp`, both from the DNA. `search-similar --profile X.zcwp` picks up `X.rc.zcwp` when it's there and otherwise searches the
@@ -205,9 +198,9 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   0024). See `SequencePlatform.Api/README.md`.
 - `seed-experiment-queries NAME` stores the query set of a database experiment whose queries come from outside the database, so it reruns
   from the database alone (`experiment_query`, migration 0024). Only `protein-homolog` has one: the proteins its script draws from BV-BRC
-  (seed 20261105), downloaded, profiled with `QueryFromProtein` and dropped; the record, the gene's place, the length and the axes are kept.
-  `--codon` (W3b phase 6) stores them for the codon gene layer instead: 27 numbers per window (`ZCurveCodonProfile.FeaturesFromProtein`),
-  marked `"Layer": "codon"`, and the rerun then scores `gene_profile_codon`. A new seed replaces the stored set.
+  (seed 20261105), downloaded, profiled with `ZCurveCodonProfile.FeaturesFromProtein` (27 numbers per window, marked `"Layer": "codon"`)
+  and dropped; the record, the gene's place, the length and the axes are kept. A new seed replaces the stored set; a set seeded for the
+  classic layer (before W3b phase 6d) no longer runs.
 - `run-experiment NAME [--publish] [--out DIR]` reruns a database experiment (`SequencePlatform.Experiments`: `gc-stratum`,
   `protein-homolog`) and writes its result files to `DIR`; `--publish` also stores it as the experiment's server run, as a rerun queued
   on the experiments page does. It reads the catalogue and writes only experiment tables, so P9 round 2 allows it.

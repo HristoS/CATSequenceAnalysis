@@ -424,7 +424,7 @@ function CompareSignatures({ records }) {
   const names = rows.find(r => r.result?.values)?.result.values.map(v => v.name) ?? [];
   const peak = Math.max(...rows.flatMap(r => r.result?.values?.map(v => Math.abs(v.value)) ?? []), 1e-9);
   return html`<${Segmented} label="View" value=${view} onChange=${setView} help=${helpText.signature}
-      options=${[["karlin", "Karlin ρ*"], ["zcurve", "Z-curve coefficients"], ["genes", "Gene layer"]]} />
+      options=${[["karlin", "Karlin ρ*"], ["zcurve", "Z-curve coefficients"], ["genes", "Genes (summary)"]]} />
     ${rows.filter(r => r.result?.error).map(r => html`<p class="hint" key=${r.id}>
       <span class="dot" style=${{ "--swatch": `var(${r.colour})` }}></span>${r.detail.sequence.name || r.detail.sequence.recordId}: ${r.result.error}</p>`)}
     <div class="bars">${names.map((name, i) => html`<div class="bar gbar" key=${name}>
@@ -435,7 +435,8 @@ function CompareSignatures({ records }) {
           <i class=${v < 0 ? "negative" : "positive"} style=${{ width: `${(Math.abs(v) / peak) * 50}%`, background: `var(${r.colour})` }}></i></div>`;
       })}</div>
     </div>`)}</div>
-    <p class="hint">${view === "genes" ? "Each record's mean gene window: x, y, z over codon positions 1 and 2, their trend and curvature."
+    <p class="hint">${view === "genes" ? "A summary, not the stored gene profile: each record's mean gene window, with codon positions 1 and 2 " +
+        "merged (x, y, z, their trend and curvature). The stored 27 numbers per window are in the genes workspace's strips."
       : "The dinucleotide signature, one bar per record in its colour on a shared scale; hover a bar for its value."}</p>`;
 }
 
@@ -518,7 +519,9 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
     const points = drift === "kept" ? shape.points : removeDrift(shape.points, shape.fits, i => shape.at[i]);
     return { points, from: s.colour, to: s.colour, marks: shape.marks, label: nameOf(s), describe: i => aminoAcidAt(shape, i) };
   }), [selected.map(s => `${s.id}-${s.gene.gene.index}`).join(","), drift]);
-  const peak = Math.max(...selected.flatMap(s => s.gene.windows.flat().map(Math.abs)), 1e-9);
+  // The strips show the stored 27 numbers per window (the 9 merged ones only if a gene lacks them); the curves use the merged 9.
+  const stripOf = s => s.gene.codonWindows ?? s.gene.windows;
+  const peak = Math.max(...selected.flatMap(s => stripOf(s).flat().map(Math.abs)), 1e-9);
 
   const findHelp = "“Find match” scores the picked gene against the comparable genes of the other records (from 500 aa the other long " +
     "genes, below that those within ±10% of its length), by the same score as protein search, and picks the best. A reciprocal best hit is " +
@@ -588,11 +591,13 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
         <p>The genes all start at the same point, from their start codon in coding orientation, so there is nothing to align. With the drift
         kept, a curve's overall direction is its composition: copies of different GC (GC₁₂ on each strip below) head different ways, and
         the score counts that difference. Remove the drift to compare the shape of the bends.</p>
-        <p>The heat strips show the 9 stored numbers per window: blue positive, orange negative, darker further from zero.</p><//>`
+        <p>The heat strips beneath show each gene's stored profile, 27 numbers per window in three blocks: codon position 1, position 2,
+        and their pairs; the curves merge the first two. Hover a row for its meaning. Blue is positive, orange negative, darker further
+        from zero.</p><//>`
     : waiting("Click a family, or pick a gene per record, to draw it here.");
   strips = selected.length > 0 ? selected.map(s => html`<div key=${s.id}>
       <p class="heatlabel"><span class="dot" style=${{ "--swatch": `var(${s.colour})` }}></span>${(s.detail.sequence.name || s.detail.sequence.recordId) +
         " · #" + (s.gene.gene.index + 1) + " · " + s.gene.gene.residues + " aa · " + formatGc12(s.gene.windows)}</p>
-      <${HeatStrip} windows=${s.gene.windows} peak=${peak} /></div>`) : null;
+      <${HeatStrip} windows=${stripOf(s)} peak=${peak} /></div>`) : null;
   return html`<${Workspace} list=${list} views=${card(right)} />`;
 }

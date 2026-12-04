@@ -1,13 +1,27 @@
 import { get, loadGenes } from "./api.js";
 import { FilterBox, HowTo, Message, Pager, Segmented, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
-import { drawCurve, useZoom, views } from "./zcurve3d.js";
+import { drawCurves, useZoom, views } from "./zcurve3d.js";
 
 const rowsPerPage = 25;
 const samplesPerWindow = 24;
-const featureNames = ["x mean", "y mean", "z mean", "x trend", "y trend", "z trend", "x curvature", "y curvature", "z curvature"];
-// The codon layer's 27 per window (codonWindows): codon position 1's 9, position 2's 9, then position 1's axis times position 2's.
-const codonFeatureNames = [1, 2].flatMap(p => featureNames.map(n => `${p}: ${n}`))
-  .concat(["x", "y", "z"].flatMap(a => ["x", "y", "z"].map(b => `${a}₁ × ${b}₂`)));
+// Gene curves by codon position: green for position 1, purple for position 2 (blue and orange are the heat strip's signs).
+const positionColours = ["--p3", "--p4"];
+let lastPositions = "merged";
+// The heat strip's rows, each with its meaning for hover. The 9 (windows): each axis's mean, trend and curvature over codon positions 1
+// and 2 merged. The stored 27 (codonWindows, ZCurveCodonProfile): those 9 for position 1 alone, for position 2 alone, then the mean over
+// the window's codons of position 1's axis times position 2's, in three headed blocks.
+const axisMeaning = { x: "purine − pyrimidine", y: "amino − keto", z: "strong − weak, GC" };
+const momentMeaning = { mean: "mean over the window", trend: "trend: how it changes along the window", curvature: "curvature: how that change bends" };
+const momentRows = ["mean", "trend", "curvature"].flatMap(moment => ["x", "y", "z"].map(axis => ({ axis, moment, label: `${axis} ${moment}` })));
+const features = momentRows.map(r => ({ block: null, label: r.label,
+  meaning: `${r.axis} (${axisMeaning[r.axis]}) over codon positions 1 and 2, ${momentMeaning[r.moment]}` }));
+const codonBlocks = ["Codon position 1 (first base)", "Codon position 2 (second base)",
+  "Position 1 × position 2 (together they nearly fix the amino acid)"];
+const codonFeatures = [1, 2].flatMap(p => momentRows.map(r => ({ block: p - 1, label: r.label,
+  meaning: `${r.axis} (${axisMeaning[r.axis]}) at codon position ${p}, ${momentMeaning[r.moment]}` })))
+  .concat(["x", "y", "z"].flatMap(a => ["x", "y", "z"].map(b => ({ block: 2, label: `${a}₁ × ${b}₂`,
+    meaning: `${a} at codon position 1 (${axisMeaning[a]}) times ${b} at position 2 (${axisMeaning[b]}), mean over the window's codons: ` +
+      "high when the two go together in a codon" }))));
 
 export { loadGenes };
 
@@ -40,9 +54,10 @@ export function GeneLayerSignature({ id }) {
       <div class="track"><i class=${v.value < 0 ? "negative" : "positive"} style=${{ width: `${(Math.abs(v.value) / peak) * 50}%` }}></i></div>
       <span class="mono num">${v.value.toFixed(3)}</span>
     </div>`)}</div>
-    <p class="hint">The mean window of this record's ${list.geneCount.toLocaleString()} genes (${list.windowCount.toLocaleString()} windows): each axis over
-      codon positions 1 and 2, the bases a protein fixes. Means are coding composition; trend and curvature say how it changes along a window,
-      which is what lets a protein find its gene.</p>`;
+    <p class="hint">A summary, not the stored profile: the mean window of this record's ${list.geneCount.toLocaleString()} genes
+      (${list.windowCount.toLocaleString()} windows), with codon positions 1 and 2 merged. Means are coding composition; trend and curvature
+      say how it changes along a window. The stored profile, 27 numbers per window, is the strip under a gene's curve: pick a gene in the
+      Genes list below.</p>`;
 }
 
 // The record's gene list, the list side of its genes workspace (docs/ui-layout.md G5). The page holds the pick: selected is the picked
@@ -108,20 +123,22 @@ function membraneHint(rule, cut) {
     marked named genes are membrane proteins; in GC-rich genomes it marks more soluble genes (13%). Checked on bacteria and archaea.`;
 }
 
-// The running sums inside window k of W positions at t in [-1, 1], from its scaled Legendre moments m0, m1, m2 (one axis):
-// W / 2 * (m0 (t + 1) + sqrt(3) m1 (t^2 - 1) / 2 + sqrt(5) m2 (t^3 - t) / 2). Exact at the window's ends.
-export function genePath(windows, positions) {
+// The running sums inside a window at t in [-1, 1] (on the window of W positions), from scaled Legendre moments m0, m1, m2 of one axis
+// averaged over `count` bases: count / 2 * (m0 (t + 1) + sqrt(3) m1 (t^2 - 1) / 2 + sqrt(5) m2 (t^3 - t) / 2). Exact at the window's ends.
+// The merged curve (windows, count W) is the sum of position 1's and position 2's (codonWindows, counts first and second), because the
+// classic 9 are those two weighted by their counts (ZCurveCodonProfile.MixedMoments).
+function walk(windows, positions, offset, countOf) {
   const points = [[0, 0, 0]], at = [0], marks = [];
-  for (const m of windows) {
-    const start = points[points.length - 1], from = at[at.length - 1];
+  windows.forEach((m, w) => {
+    const start = points[points.length - 1], from = at[at.length - 1], count = countOf(w);
     for (let s = 1; s <= samplesPerWindow; s++) {
       const t = -1 + 2 * s / samplesPerWindow;
-      points.push(start.map((v, a) => v + positions / 2 *
-        (m[a] * (t + 1) + Math.sqrt(3) * m[3 + a] * (t * t - 1) / 2 + Math.sqrt(5) * m[6 + a] * (t * t * t - t) / 2)));
+      points.push(start.map((v, a) => v + count / 2 * (m[offset + a] * (t + 1) + Math.sqrt(3) * m[offset + 3 + a] * (t * t - 1) / 2 +
+        Math.sqrt(5) * m[offset + 6 + a] * (t * t * t - t) / 2)));
       at.push(from + positions * s / samplesPerWindow);
     }
     marks.push(points.length - 1);
-  }
+  });
   // Each axis's least-squares line against position: the gene's overall coding composition, which "drift removed" subtracts.
   const n = at.length, meanAt = at.reduce((a, b) => a + b, 0) / n, spread = at.reduce((a, p) => a + (p - meanAt) ** 2, 0) || 1;
   const fits = [0, 1, 2].map(a => {
@@ -132,6 +149,16 @@ export function genePath(windows, positions) {
   return { points, at, marks, fits };
 }
 
+// The gene's curve over codon positions 1 and 2 merged, from the classic 9 per window.
+export const genePath = (windows, positions) => walk(windows, positions, 0, () => positions);
+
+// The same curve split in two: codon position 1's bases alone and position 2's alone, from the stored 27 per window. Window w of W merged
+// positions holds `first` position-1 bases (the even merged positions), as MixedMoments counts them; the two curves add up to genePath's.
+export function positionPaths(codonWindows, positions) {
+  const first = w => Math.floor(((w + 1) * positions + 1) / 2) - Math.floor((w * positions + 1) / 2);
+  return [walk(codonWindows, positions, 0, first), walk(codonWindows, positions, 9, w => positions - first(w))];
+}
+
 // One plot of the record's PlotPair: the page owns View and Drift (viewSet, drift from usePlotSettings), so this draws no toolbar.
 export function GeneView({ id, index, viewSet, drift }) {
   const [gene, setGene] = useState(null);
@@ -140,7 +167,10 @@ export function GeneView({ id, index, viewSet, drift }) {
   // switch says to read a drift-removed gene as a sketch.
   const [view, setView] = useState(viewSet?.view ?? "3d");
   useEffect(() => { if (viewSet) setView(viewSet.view); }, [viewSet]);
-  const canvas = useRef(null), tip = useRef(null), screen = useRef(null), angles = useRef(views["3d"]), drag = useRef(null);
+  const canvas = useRef(null), tip = useRef(null), screens = useRef([]), angles = useRef(views["3d"]), drag = useRef(null);
+  // Merged (one curve) or apart (codon position 1's and position 2's curves, which add up to it); kept from one gene to the next.
+  const [positions, setPositions] = useState(lastPositions);
+  const choosePositions = v => { lastPositions = v; setPositions(v); };
 
   useEffect(() => {
     let live = true;
@@ -148,15 +178,20 @@ export function GeneView({ id, index, viewSet, drift }) {
     get(`/api/sequences/${id}/genes/${index}`).then(g => { if (live) setGene(g); }).catch(e => { if (live) setError(e.message); });
     return () => { live = false; };
   }, [id, index]);
-  const shape = useMemo(() => (gene ? genePath(gene.windows, gene.windowPositions) : null), [gene]);
+  const apart = positions === "apart" && !!gene?.codonWindows;
+  const shapes = useMemo(() => (!gene ? null : apart ? positionPaths(gene.codonWindows, gene.windowPositions)
+    : [genePath(gene.windows, gene.windowPositions)]), [gene, apart]);
 
   const redraw = () => {
-    if (!shape || !canvas.current) return;
-    const points = drift === "kept" ? shape.points : shape.points.map((p, i) => p.map((v, a) => v - (shape.fits[a][0] + shape.fits[a][1] * shape.at[i])));
-    screen.current = drawCurve(canvas.current, points, { yaw: angles.current[0], pitch: angles.current[1], zoom: zoomer.zoom.current, marks: shape.marks }).screen;
+    if (!shapes || !canvas.current) return;
+    const curves = shapes.map((shape, c) => ({
+      points: drift === "kept" ? shape.points : shape.points.map((p, i) => p.map((v, a) => v - (shape.fits[a][0] + shape.fits[a][1] * shape.at[i]))),
+      from: apart ? positionColours[c] : "--seq-a", to: apart ? positionColours[c] : "--seq-b", marks: shape.marks,
+    }));
+    screens.current = drawCurves(canvas.current, curves, { yaw: angles.current[0], pitch: angles.current[1], zoom: zoomer.zoom.current }).screens;
   };
-  const zoomer = useZoom(canvas, redraw, [shape, drift]);
-  useEffect(() => { if (view !== "free") angles.current = views[view]; redraw(); }, [shape, drift, view]);
+  const zoomer = useZoom(canvas, redraw, [shapes, drift]);
+  useEffect(() => { if (view !== "free") angles.current = views[view]; redraw(); }, [shapes, drift, view]);
   useEffect(() => {
     if (!canvas.current) return;
     const observer = new ResizeObserver(redraw);
@@ -179,13 +214,18 @@ export function GeneView({ id, index, viewSet, drift }) {
       return;
     }
     const r = canvas.current.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-    let best = -1, bestDistance = 14 * 14;
-    screen.current?.forEach((p, k) => { const d = (p[0] - mx) ** 2 + (p[1] - my) ** 2; if (d < bestDistance) { bestDistance = d; best = k; } });
+    let best = -1, curve = 0, bestDistance = 14 * 14;
+    screens.current.forEach((screen, c) => screen.forEach((p, k) => {
+      const d = (p[0] - mx) ** 2 + (p[1] - my) ** 2;
+      if (d < bestDistance) { bestDistance = d; best = k; curve = c; }
+    }));
     if (best < 0) { tip.current.hidden = true; return; }
-    tip.current.textContent = `about amino acid ${Math.round(shape.at[best] / 2).toLocaleString()} · window ${Math.max(1, Math.ceil(best / samplesPerWindow))}`;
+    const point = screens.current[curve][best];
+    tip.current.textContent = (apart ? `codon position ${curve + 1} · ` : "") +
+      `about amino acid ${Math.round(shapes[curve].at[best] / 2).toLocaleString()} · window ${Math.max(1, Math.ceil(best / samplesPerWindow))}`;
     tip.current.hidden = false;
-    tip.current.style.left = `${Math.min(screen.current[best][0] + 12, r.width - tip.current.offsetWidth - 6)}px`;
-    tip.current.style.top = `${Math.max(6, screen.current[best][1] - 14)}px`;
+    tip.current.style.left = `${Math.min(point[0] + 12, r.width - tip.current.offsetWidth - 6)}px`;
+    tip.current.style.top = `${Math.max(6, point[1] - 14)}px`;
   };
 
   if (error) return html`<div class="zpath empty">${error}</div>`;
@@ -199,30 +239,44 @@ export function GeneView({ id, index, viewSet, drift }) {
         onPointerLeave=${() => { if (!drag.current) tip.current.hidden = true; }}></canvas>
       <div class="ztip" ref=${tip} hidden></div>
     </div>
+    ${gene.codonWindows && html`<div class="genepositions">
+      <${Segmented} label="Codon positions" value=${positions} onChange=${choosePositions} help=${helpText.genePositions}
+        options=${[["merged", "Merged"], ["apart", "Apart"]]} />
+      ${apart && html`<p class="legend">${positionColours.map((colour, c) => html`<span key=${colour}>
+        <span class="dot" style=${{ "--swatch": `var(${colour})` }}></span>codon position ${c + 1}</span>`)}</p>`}
+    </div>`}
     <p class="hint">${`${formatBp(g.startBp)}–${formatBp(g.endBp)} on the ${g.strand === "Reverse" ? "reverse" : "forward"} strand · ` +
       `${g.residues.toLocaleString()} aa · ${formatGc12(gene.windows)} · ${g.windows} windows; rings mark window ends`}</p>
+    <p class="hint">${gene.codonWindows
+      ? `Stored gene profile: 27 numbers per window, a column per window. The curve above is drawn from codon positions 1 and 2 ${apart
+        ? "apart (the strip's first two blocks)" : "merged"}; the pair block isn't part of it.`
+      : "9 numbers per window over codon positions 1 and 2 merged, a column per window."} Hover a row for its meaning.</p>
     <${HeatStrip} windows=${strip} peak=${peak} />
     <${HowTo}><p>The gene's Z-curve over codon positions 1 and 2, redrawn from its stored windows alone (no bases): each window's mean,
       trend and curvature give a smooth piece that ends exactly where the true curve does. Between window ends it's an approximation: on
       E. coli genes the worst gap is about 11–13% of the whole path, but about 40% of what's left once the drift (the gene's overall coding
       composition) is removed, so read the drift-removed bends as a sketch.</p>
       <p>x is purine − pyrimidine, y amino − keto, z strong − weak (GC). Mean is the window's average, trend how it changes along the
-      window, curvature how that change bends. ${gene.codonWindows
-        ? html`The strip shows the 27 stored numbers per window: those 9 for codon position 1 alone (rows "1:") and position 2 alone ("2:"),
-          then how often position 1's axis and position 2's go together in a codon (x₁ × y₂ and so on), which nearly fixes the amino acid.
-          The curve is drawn from the first 18, weighted by each position's share of the window.`
-        : "The strip shows the 9 stored numbers per window over codon positions 1 and 2."} Blue is positive, orange negative, darker
-      further from zero.</p><//>`;
+      window, curvature how that change bends.${gene.codonWindows
+        ? " The curve merges the first two blocks of the strip, weighting each position by its share of the window."
+        : ""} Blue is positive, orange negative, darker further from zero.</p>
+      ${gene.codonWindows && html`<p>Codon positions apart draws two curves: the walk over the first bases of the codons alone, and over
+        the second bases alone. Added together they give the merged curve exactly, so each shows its share of it. The second base decides
+        most of an amino acid's character: x + y at position 2 follows how water-repelling the amino acid is, so a membrane-spanning
+        stretch (a run of water-repelling amino acids) can show as a turn of position 2's curve, not checked on data yet. The pair block (position 1 × position 2) says which bases
+        sit together in a codon. It holds nothing about where along the window they sit, so it can't shape either curve.</p>`}<//>`;
 }
 
-// One gene's windows as a heat strip: a row per stored feature (9, or the codon layer's 27), a column per window; peak sets full colour,
-// so strips shown side by side share one.
+// One gene's windows as a heat strip: a row per number (the stored 27 in three headed blocks, or the merged 9 of a classic job), a column
+// per window; peak sets full colour, so strips shown side by side share one. Hovering a label or a cell gives the row's meaning.
 export function HeatStrip({ windows, peak }) {
-  const names = windows[0]?.length === codonFeatureNames.length ? codonFeatureNames : featureNames;
-  return html`<div class="heat" style=${{ gridTemplateColumns: `${names === featureNames ? 110 : 130}px repeat(${windows.length}, minmax(18px, 1fr))` }}>
+  const rows = windows[0]?.length === codonFeatures.length ? codonFeatures : features;
+  return html`<div class="heat" style=${{ gridTemplateColumns: `${rows === codonFeatures ? 96 : 110}px repeat(${windows.length}, minmax(18px, 1fr))` }}>
     <span></span>${windows.map((_, w) => html`<span class="mono heathead" key=${w}>${w + 1}</span>`)}
-    ${names.map((name, f) => html`<span class="mono" key=${name}>${name}</span>
-      ${windows.map((m, w) => html`<i key=${`${name}${w}`} title=${`${name}, window ${w + 1}: ${m[f].toFixed(3)}`}
+    ${rows.map((row, f) => html`${row.block != null && rows[f - 1]?.block !== row.block
+        ? html`<span class="heatblock" key=${`block${row.block}`} title=${codonBlocks[row.block]}>${codonBlocks[row.block]}</span>` : null}
+      <span class="mono" key=${`label${f}`} title=${row.meaning}>${row.label}</span>
+      ${windows.map((m, w) => html`<i key=${`${f}.${w}`} title=${`${row.meaning}; window ${w + 1}: ${m[f].toFixed(3)}`}
         style=${{ background: `color-mix(in srgb, var(${m[f] < 0 ? "--p2" : "--p1"}) ${Math.round(Math.abs(m[f]) / peak * 100)}%, transparent)` }}></i>`)}`)}
   </div>`;
 }

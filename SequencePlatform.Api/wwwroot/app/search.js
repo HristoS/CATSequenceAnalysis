@@ -207,8 +207,8 @@ function HitView({ id, hit }) {
       the gene's comes from its stored windows. The score is 1 minus their mean per-window distance over the windows they share${codon
         ? ", taken over the 27 numbers per window, each scaled by how much it varies across the catalogue's genes" : ""}.</p>
       <p>${codon
-        ? "The heat strips show the 27 numbers per window the score compares: codon position 1 alone, position 2 alone, and how their axes go together in a codon."
-        : "The heat strips show the 9 numbers per window."} Blue is positive, orange negative, darker further from zero.</p><//>
+        ? "The heat strips show the 27 numbers per window the score compares, in the three blocks their headings name; hover a row for its meaning."
+        : "The heat strips show the 9 numbers per window; hover a row for its meaning."} Blue is positive, orange negative, darker further from zero.</p><//>
     <div class="heatgrid">
       <div><p class="heatlabel"><span class="dot" style=${{ "--swatch": "var(--p4)" }}></span>${`query, ${query.lengthAa} aa`}</p>
         <${HeatStrip} windows=${queryStrip} peak=${peak} /></div>

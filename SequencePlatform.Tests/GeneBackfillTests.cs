@@ -35,10 +35,37 @@ namespace SequencePlatform.Tests
             Assert.That(result.HexamerCounts!.Sum(), Is.EqualTo(dna.Length - 5));
             Assert.That(result.Families, Is.EqualTo(new[] { (421071, "Aspartokinase") }));
             Assert.That(result.Names, Is.EqualTo(new[] { "Aspartokinase", null }), "BV-BRC's product per stored gene, in the profile's order");
-            Assert.That(result.CodonGenes!.Genes, Is.EqualTo(result.Genes.Genes), "the codon layer's genes are the classic ones (W3b 6e)");
-            Assert.That(result.CodonGenes.WindowsOf(1), Is.EqualTo(ZCurveCodonProfile.FromRecord(dna, [(2_000 + gene.Length, 2_000 + 2 * gene.Length, true,
-                ZCurveGeneProfile.NoFamily)]).WindowsOf(0)));
+            Assert.That(result.Genes.WindowsOf(1), Is.EqualTo(ZCurveCodonProfile.FromRecord(dna, [(2_000 + gene.Length, 2_000 + 2 * gene.Length, true,
+                ZCurveGeneProfile.NoFamily)]).WindowsOf(0)), "the codon layer's windows, the gene read in coding orientation");
         }
+
+        // A frameshift product and its short form: one start, two buckets, BV-BRC listing the short one first. Names are read back by
+        // position in the stored order (bucket order within a start), so the pass must give genes and names in that order.
+        [Test]
+        public void GenesSharingAStartComeInTheOrderTheyAreReadBack()
+        {
+            var flank = Generator.GetRandomDNA(1_000, 23);
+            var dna = flank + gene + flank;
+            var cds = new[]
+            {
+                new BvBrcCds("REC1", 1_000, 1_000 + 360, false, null, "short form"),
+                new BvBrcCds("REC1", 1_000, 1_000 + gene.Length, false, null, "frameshift product"),
+            };
+
+            var result = GeneBackfill.Compute(new StringReader($">accn|REC1\n{dna}\n"), new[] { Stored(1, "REC1", dna, null) }, cds).Single();
+            var readBack = ReadBack(result.Genes!);
+
+            Assert.That(result.Genes!.Genes, Is.EqualTo(readBack.Genes), "the pass's order is the stored order");
+            Assert.That(readBack.Genes.Select(g => g.End), Is.EqualTo(new[] { 1_000 + gene.Length, 1_000 + 360 }), "long bucket first");
+            Assert.That(result.Names, Is.EqualTo(new[] { "frameshift product", "short form" }));
+            Assert.That(result.Proteins, Is.EqualTo(new[] { "M" + string.Concat(Enumerable.Repeat("AEKL", 200)), "M" + string.Concat(Enumerable.Repeat("AEKL", 30)).Remove(119) }));
+        }
+
+        // What GeneProfiles.WriteAsync stores and ReadAsync gives back, without a database: the rows per bucket, combined.
+        internal static ZCurveCodonProfile ReadBack(ZCurveCodonProfile profile) =>
+            ZCurveCodonProfile.Combine(GeneProfiles.Rows(profile.Genes, indices => profile.Select(indices),
+                    part => (part.BinaryFormatVersion, part.Genes.Count, part.WindowCount, part.ToBinary()))
+                .Select(row => ZCurveCodonProfile.FromBinary(row.Payload)));
 
         [Test]
         public void MismatchMissingAndNoCdsAreRecorded()
@@ -52,7 +79,7 @@ namespace SequencePlatform.Tests
 
             Assert.That(results[1].Status, Is.EqualTo(ProteinKmers.NoCds));
             Assert.That(results[1].HexamerCounts, Is.Not.Null, "a record without coding sequences still gets its 6-mers");
-            Assert.That((results[2].Status, results[2].Genes), Is.EqualTo((ProteinKmers.Mismatch, (ZCurveGeneProfile?)null)));
+            Assert.That((results[2].Status, results[2].Genes), Is.EqualTo((ProteinKmers.Mismatch, (ZCurveCodonProfile?)null)));
             Assert.That(results[3].Status, Is.EqualTo(ProteinKmers.Missing));
         }
 
@@ -115,7 +142,7 @@ namespace SequencePlatform.Tests
             var stored = await RecordStore.StoreAsync(connection, transaction, new SourceRow("gene-roundtrip", "test://genes", "1.1", SHA256.HashData(Encoding.ASCII.GetBytes("genes")), 0, null),
                 profiled.Select(p => (p, new RecordRow("GB000001", "test", "bacterium", null, new Lineage(null, null, null, null, null, null, null, null, null), "{}"))).ToList());
             long id = stored.SequenceIds[0];
-            var genes = ZCurveGeneProfile.FromRecord(dna, new[] { (40_000, dna.Length, false, 7) });
+            var genes = ZCurveCodonProfile.FromRecord(dna, new[] { (40_000, dna.Length, false, 7) });
             Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, genes), Is.True);
             Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, genes), Is.True, "a rerun replaces the row");
             var counts = AminoAcidKmers.Count(new[] { ZCurveGeneProfile.Translate(gene) }, 4);
@@ -143,7 +170,7 @@ namespace SequencePlatform.Tests
                 .Replace("TAG", "TAC").Replace("TGA", "TGC") + "TAA").ToArray();
             var dna = string.Concat(genes);
             int a = genes[0].Length, b = a + genes[1].Length;
-            var profile = ZCurveGeneProfile.FromRecord(dna, new[] { (0, a, false, 1), (a, b, false, 2), (b, dna.Length, false, 3) });
+            var profile = ZCurveCodonProfile.FromRecord(dna, new[] { (0, a, false, 1), (a, b, false, 2), (b, dna.Length, false, 3) });
             var id = await ThrowawayDatabase.InsertRecordAsync("gene-buckets", "GB1", dna.Length, "bacterium");
             await using var connection = await dataSource.OpenConnectionAsync();
             await using (var transaction = await connection.BeginTransactionAsync())
@@ -153,7 +180,7 @@ namespace SequencePlatform.Tests
             }
 
             var buckets = new List<(short Bucket, int Genes)>();
-            await using (var read = new Npgsql.NpgsqlCommand("select bucket, gene_count from gene_profile where sequence_id = $1 order by bucket", connection))
+            await using (var read = new Npgsql.NpgsqlCommand("select bucket, gene_count from gene_profile_codon where sequence_id = $1 order by bucket", connection))
             {
                 read.Parameters.AddWithValue(id);
                 await using var reader = await read.ExecuteReaderAsync();

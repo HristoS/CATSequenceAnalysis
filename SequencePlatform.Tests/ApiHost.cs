@@ -19,13 +19,11 @@ namespace SequencePlatform.Tests
         /// so a test's queued jobs stay queued until it runs them itself.</param>
         /// <param name="logs">Also receives every log entry, at every level.</param>
         /// <param name="experiments">Runs the experiment worker, over these experiments in place of the real ones; null: no experiment worker.</param>
-        /// <param name="proteinLayer">ProteinSearch:Layer, the gene layer new protein searches use; null: the default (classic).</param>
         // Any public type of the API assembly names its entry point; Program would be ambiguous with the Ingest's.
         public static WebApplicationFactory<SequencePageResponse> Create(string? workerMethodVersion = null, LogCapture? logs = null,
-            IReadOnlyList<IExperiment>? experiments = null, string? proteinLayer = null) =>
+            IReadOnlyList<IExperiment>? experiments = null) =>
             new WebApplicationFactory<SequencePageResponse>().WithWebHostBuilder(host =>
             {
-                if (proteinLayer is not null) host.UseSetting("ProteinSearch:Layer", proteinLayer);
                 if (logs is not null)
                     host.ConfigureLogging(logging => logging.AddProvider(logs).AddFilter<LogCapture>(null, LogLevel.Trace));
                 host.ConfigureTestServices(services =>

@@ -221,6 +221,9 @@ export const helpText = {
     "leaving out the DNA between genes.",
   geneDrift: "A gene's coding composition makes its curve lean steadily one way. Removed subtracts that lean to show the shape along the " +
     "gene; read it as a sketch, since the redrawn curve is only exact at window ends.",
+  genePositions: "Merged draws one curve over the first and second bases of every codon. Apart draws the first bases' curve and the " +
+    "second bases' curve separately; added together they make the merged one exactly.",
   signature: "log ρ*: each dinucleotide's frequency against what its two bases' frequencies predict; 0 is as expected, below 0 avoided. " +
-    "Z-curve coefficients: the same 16 numbers rotated into Z-curve axes. Gene layer: the mean gene window over codon positions 1 and 2.",
+    "Z-curve coefficients: the same 16 numbers rotated into Z-curve axes. Genes (summary): not a dinucleotide view and not the stored " +
+    "gene profile, but the mean window of all the record's genes with codon positions 1 and 2 merged (9 numbers; the stored profile has 27).",
 };

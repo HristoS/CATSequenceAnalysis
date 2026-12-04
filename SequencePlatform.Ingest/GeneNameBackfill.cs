@@ -14,7 +14,7 @@ namespace SequencePlatform.Ingest
     /// </summary>
     internal sealed class GeneNameBackfill
     {
-        private const string pending = "exists (select 1 from gene_profile g where g.sequence_id = r.id) and " +
+        private const string pending = "exists (select 1 from gene_profile_codon g where g.sequence_id = r.id) and " +
             "not exists (select 1 from gene_name n where n.sequence_id = r.id)";
         private readonly NpgsqlDataSource dataSource;
 
@@ -50,7 +50,7 @@ namespace SequencePlatform.Ingest
             {
                 if (await GeneProfiles.ReadAsync(dataSource, record.SequenceId) is not { } profile) continue;
                 var onRecord = codingSequences.Where(c => string.Equals(c.Accession, record.RecordId, StringComparison.Ordinal));
-                var (names, unmatched) = GeneNames.Match(profile, GeneBackfill.ProductsByPlace(onRecord));
+                var (names, unmatched) = GeneNames.Match(profile.Genes, GeneBackfill.ProductsByPlace(onRecord));
                 await GeneNames.WriteAsync(connection, transaction, record.SequenceId, GeneNames.BvBrc, names, unmatched);
                 done.Add((record.SequenceId, names.Length, names.Count(n => GeneNames.Clean(n) is not null), unmatched));
             }
@@ -65,7 +65,7 @@ namespace SequencePlatform.Ingest
             if (record.FastaUrl is null) throw new InvalidOperationException($"Record {record.SequenceId} has no source URL.");
             var profile = await GeneProfiles.ReadAsync(dataSource, record.SequenceId)
                 ?? throw new InvalidOperationException($"Record {record.SequenceId} has no gene profile.");
-            var (names, unmatched, sha256) = await layer.NamesAsync(record.FastaUrl, profile);
+            var (names, unmatched, sha256) = await layer.NamesAsync(record.FastaUrl, profile.Genes);
             await using var connection = await dataSource.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             await GeneNames.WriteAsync(connection, transaction, record.SequenceId, GeneNames.Ncbi, names, unmatched);

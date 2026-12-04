@@ -1,6 +1,6 @@
 # End-to-end scenario (P4 S4.5): upload, list, find similar, poll, read the results, localize a planted gene, delete.
 # Run it top to bottom against a fresh database; README.md, "End-to-end scenario", has the setup and the expected answers.
-# The bodies are made by: python -I scripts/platform-checks/e2e_scenario.py prepare  (from the repository root)
+# The bodies are made by: powershell -ExecutionPolicy Bypass -File scripts\platform-checks\e2e_scenario.ps1 prepare  (from the repository root)
 # Set apiKey to the key the Ingest's add-user printed; don't commit a key.
 @baseUrl = http://localhost:5080
 @apiKey = sp_paste-your-key-here

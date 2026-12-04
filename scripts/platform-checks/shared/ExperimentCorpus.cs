@@ -23,7 +23,8 @@ internal sealed record CorpusGenome(long Id, string Group, string Kind, string N
 internal static class ExperimentCorpus
 {
     // Every row P9 can read. Arrays and payloads are hashed in binary form (6-mer counts are about 1 GB; text rendering doubled the
-    // time). Rows with nothing stored still count, through coalesce.
+    // time). Rows with nothing stored still count, through coalesce. The gene rows are gene_profile_codon's since migration 0027 dropped
+    // gene_profile (W3b, 2026-12-03), so fingerprints recorded before then aren't comparable with later ones.
     private const string fingerprintSql =
         "select 'sequence_record', md5(string_agg(md5(row(r.id, r.source_id, r.record_id, r.name, r.kind, r.data_class, r.length_bp, " +
         "  r.gc_fraction, r.ncbi_taxid, r.tax_superkingdom, r.tax_realm, r.tax_kingdom, r.tax_phylum, r.tax_class, r.tax_order, r.tax_family, " +
@@ -33,8 +34,8 @@ internal static class ExperimentCorpus
         "  order by sequence_id, k)) from record_kmer " +
         "union all select 'protein_kmer', md5(string_agg(md5(row(sequence_id, k, format_version, gene_count, status, md5(payload))::text), '' " +
         "  order by sequence_id, k)) from protein_kmer " +
-        "union all select 'gene_profile', md5(string_agg(md5(row(sequence_id, bucket, format_version, gene_count, window_count, sha256)::text), '' " +
-        "  order by sequence_id, bucket)) from gene_profile " +
+        "union all select 'gene_profile_codon', md5(string_agg(md5(row(sequence_id, bucket, format_version, gene_count, window_count, sha256)::text), '' " +
+        "  order by sequence_id, bucket)) from gene_profile_codon " +
         "union all select 'profile_level', md5(string_agg(md5(row(sequence_id, method, method_version, fine_window_size, factor, window_count, " +
         "  format_version, sha256)::text), '' order by sequence_id, method, method_version, fine_window_size, factor)) " +
         "  from profile_level " +

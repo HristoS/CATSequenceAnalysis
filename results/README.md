@@ -297,6 +297,28 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - **protein-homolog rerun on the codon layer** (W3b 6d, 2026-12-03): the stored query set re-seeded for codon (301 proteins, 157 with
     a PGfam); the port's 48 family cells equal `codon_catalogue_check.cs`'s codon column exactly. Server run (local): genus-removed
     top-1 73.3%, top-10 88.9%, gene tier 87.1%, scoring pass 120 s.
+  - **The classic layer dropped** (W3b 6f, 2026-12-03, migration 0027; no CSV). Before it, S. pombe (GCF_000002945.2, the one record
+    without codon rows: NCBI had replaced its CDS file) was rerun through the codon-only gene pass: 5,058 genes on 3 sequences, 10 of 10
+    self-searched proteins right gene first. After it: `verify-genes` 990,884 codon rows, 0 mismatches; `stats` 58,292 records, 66.6 M
+    genes, 9.28 GB; the protein-homolog rerun (`run-experiment protein-homolog`, 92 s) wrote a CSV byte-identical to server run 324's
+    from before the drop. Inside Docker the database freed the classic table (6,781 MB with indexes and TOAST, as PostgreSQL reports it); Docker Desktop's virtual disk on C:
+    gives the space back to Windows only when compacted. Platform tests 198 / 198. Scripts that read `gene_profile`
+    (`scripts/platform-checks/`, the classic measurements above) run on the archive dumps or a catalogue at commit `df4e35f` or earlier;
+    the corpus fingerprint (`shared/ExperimentCorpus.cs`) now hashes `gene_profile_codon`, so it differs from every fingerprint recorded
+    before.
+- **Gene names on genes that share a start** (2026-12-04, `scripts/platform-checks/gene_name_order_check.cs`, 3 min plus BV-BRC feature
+  metadata; no CSV). Names are read by position in the stored profile's order, where genes sharing a start come in bucket order; the gene
+  passes match names on the profile as built, where they keep the provider's order. So a gene pass can swap the names of a same-start
+  group spanning buckets; `backfill-gene-names` matches on the read-back profile and can't.
+  - Exposure: 120,020 of 66.6 M genes share a start. Groups spanning buckets: 479 in 429 of 58,158 BV-BRC records (970 genes), and 11,062
+    in 28 of 134 NCBI eukaryotes (28,846 genes; isoforms).
+  - Stored names: every at-risk record was named by `backfill-gene-names` (2026-11-22, 20:48–23:47 UTC). The four eukaryotes named by a
+    gene pass since (the three overnight retries and S. pombe on 2026-12-03) have no such group. Against BV-BRC's product by place, all
+    429 BV-BRC records: 345 groups right, 134 with identical names (can't tell), **0 swapped**.
+  - So no stored name is wrong today, but the gene passes would have swapped names for new records with such groups (about one
+    eukaryote in five).
+  - Fixed the same day: the passes build on `GeneProfiles.InStoredOrder`, the read-back order. Tests in `GeneBackfillTests` and
+    `NcbiGeneLayerTests` failed before the fix and pass after it.
 - **What the axes mean for the protein** (2026-11-22, `AminoAcidAxisProperties`, under 1 s; no CSV kept). Each amino acid's expected
   axes at codon positions 1 and 2, over the 20 amino acids, against residue properties (permutation p, n = 20):
   - position 2 x + y (A against T): Kyte–Doolittle hydropathy **r = −0.86** (Spearman −0.83, p < 0.001). x alone −0.72, y alone −0.64.
@@ -427,7 +449,7 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   0.462 → 0.491 for viruses (300 queries).
 - **Origin rotation** (`S32_RotationProduction.csv`): circular chromosomes scored as stored and from their origin, best kept.
   Bacterial precision@10 0.131 → 0.169 by score, 0.195 → 0.231 with neighbours. Warm E. coli search 76 → 382 ms.
-- **Origin validated at scale** (2026-11-20, no CSV kept; `origin_dnaa_check.cs` 34 s, then `origin_doric_check.py`). All 11,304
+- **Origin validated at scale** (2026-11-20, no CSV kept; `origin_dnaa_check.cs` 34 s, then `origin_doric_check.py`, since ported to `.ps1`). All 11,304
   rotated chromosomes; windows of 32 kbp, the level they are scored at; stop line 80% within ±5.
   - *dnaA key* (BV-BRC DnaA start, 9,842 with one copy): 58.2% / 74.3% within ±1 / ±5 (chance 1.9% / 9.7%), under the line. The misses
     sit in Bacteroidota (6.6%) and Cyanobacteriota (5.1%), consistent within a genus (Flavobacterium 0.20–0.26 of the ring).

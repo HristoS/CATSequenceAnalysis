@@ -101,13 +101,14 @@ namespace SequencePlatform.Core
         }
 
         /// <summary>Names for a profile's genes from a provider's list keyed by where each lies, and how many stored genes it lacked.</summary>
-        public static (string?[] Names, int Unmatched) Match(ZCurveGeneProfile profile, IReadOnlyDictionary<(int Sequence, int Start, int End, bool Reverse), string?> byPlace)
+        public static (string?[] Names, int Unmatched) Match(IReadOnlyList<ZCurveGeneProfile.Gene> genes,
+            IReadOnlyDictionary<(int Sequence, int Start, int End, bool Reverse), string?> byPlace)
         {
-            var names = new string?[profile.Genes.Count];
+            var names = new string?[genes.Count];
             int unmatched = 0;
             for (int g = 0; g < names.Length; g++)
             {
-                var gene = profile.Genes[g];
+                var gene = genes[g];
                 if (byPlace.TryGetValue((gene.Chromosome, gene.Start, gene.End, gene.Reverse), out var name)) names[g] = name;
                 else unmatched++;
             }

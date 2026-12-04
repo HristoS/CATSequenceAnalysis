@@ -7,10 +7,9 @@ namespace SequencePlatform.Core
     /// windows), each gene compared only with genes of its own kind: from 500 aa the other long genes (windows of 333 positions from the
     /// start codon), below that the genes within ±10% of its length (5 windows each). A match is reciprocal when it is the best and its own
     /// best match back in the first record is the gene: the usual way orthologs are paired. Scored on the codon layer
-    /// (<see cref="ZCurveCodonProfile.Score"/>) when both records have it, else on the classic one (<see cref="ZCurveGeneProfile.Score"/>).
-    /// Between two Podospora and two Nelumbo genomes, 99.7% and 92.9% of reciprocal pairs with named proteins on both sides carry the same
-    /// NCBI protein name, against 0.5% and 0.2% by chance, as good as amino-acid 4-mers; the codon score finds 2-3% more such pairs at the
-    /// same share (gene_match_check.cs, results/GeneMatch_Check.csv). Between distant species it hasn't been measured. Used where no family
+    /// (<see cref="ZCurveCodonProfile.Score"/>). Between two Podospora and two Nelumbo genomes, 99.7% and 92.9% of reciprocal pairs with
+    /// named proteins on both sides carry the same NCBI protein name, against 0.5% and 0.2% by chance, as good as amino-acid 4-mers and the
+    /// classic score, which the codon score beats by 2-3% more such pairs at the same share (gene_match_check.cs, results/GeneMatch_Check.csv). Between distant species it hasn't been measured. Used where no family
     /// is annotated, as on NCBI eukaryotes. Within one record a gene isn't its own match, so the matches are its closest paralogs.
     /// </summary>
     public static class GeneMatching
@@ -19,14 +18,8 @@ namespace SequencePlatform.Core
         /// <param name="Reciprocal">A reciprocal best hit: the best match, and its own best match back in the first record is the queried gene.</param>
         public sealed record Match(int Gene, double Score, bool Reciprocal);
 
+        /// <summary>Each gene's stored 27 numbers per window are its query.</summary>
         /// <returns>The <paramref name="top"/> best matches, best first, and how many genes of <paramref name="other"/> were compared.</returns>
-        public static (IReadOnlyList<Match> Matches, int Compared) Find(ZCurveGeneProfile profile, int gene, ZCurveGeneProfile other, int top,
-            bool sameRecord = false) =>
-            Find(profile.Genes, gene, other.Genes,
-                a => { var query = profile.WindowsOf(a); return b => other.Score(query, b); },
-                b => { var query = other.WindowsOf(b); return a => profile.Score(query, a); }, top, sameRecord);
-
-        /// <summary>The same on the codon layer: each gene's stored 27 numbers per window as the query.</summary>
         public static (IReadOnlyList<Match> Matches, int Compared) Find(ZCurveCodonProfile profile, int gene, ZCurveCodonProfile other, int top,
             bool sameRecord = false) =>
             Find(profile.Genes, gene, other.Genes,

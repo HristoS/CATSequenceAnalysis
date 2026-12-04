@@ -65,7 +65,8 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
     `CompareForQuery` (one level chosen by the query; too-short candidates go to a separate short list). The viral test corpus is
     `data/genomes/viral/` (taxonomy: `SequenceAnaliseTests/ViralTaxonomy.cs`). int16-sum storage was
     prototyped and was *slower* (0.94x), so don't retry it without a new idea.
-- `ZCurveGeneProfile.cs` — the per-gene profile for protein search (S7.R, S7.S): each CDS in coding orientation, codon positions 1
+- `ZCurveGeneProfile.cs` — the classic per-gene profile (S7.R, S7.S), no longer stored since W3b (migration 0027, 2026-12-03) but still
+  the 9-number shape that gene windows, the gene path and the membrane marks read, rebuilt exactly from the codon profile: each CDS in coding orientation, codon positions 1
   and 2, Legendre moments P0–P2 of x, y, z per window (9 numbers, stored as 16-bit halves; 8 bits lost up to 6 points), compared by a
   weighted Euclidean distance (`FeatureWeights`, 1 / catalogue variance, P0 z mostly halved; adopted 2026-11-20 by the author's decision,
   +1.3 to +3.5 points of own gene first, `results/ProteinWeights_Confirm.csv`; changing them means rerunning `build-protein-null`). Per-moment comparisons, learned log-odds credits and hand-made combined credits all lost to this distance (2026-11-22,
@@ -77,13 +78,12 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   (`QueryFromGene`) or a protein (`QueryFromProtein`, expected axes over synonymous codons). Moments work only because windows are
   anchored at the start codon; on the unanchored genome ladder they hurt (`results/GenomeMoments_*.csv`), so `ZCurveWindowedProfile`
   keeps means.
-- `ZCurveCodonProfile.cs` — the gene profile's successor and, by the author's decision (2026-11-25), soon the only one (W3b). The platform
-  stores it beside the classic layer in `gene_profile_codon` (migration 0026, filled by `backfill-genes --codon` / `backfill-genes-ncbi
-  --codon`, which must rebuild the stored gene list gene for gene). Protein search uses it when `ProteinSearch:Layer` is `codon` (set in
-  `hosting/local/` since 2026-12-03; the code default and the server are still classic; a job keeps the layer it was built for); its score
-  null is method version "3". Gene windows, the gene path, hydropathy and the membrane marks read the classic 9 numbers rebuilt exactly from
-  the codon 27 (`ZCurveCodonProfile.ToGeneProfile`, `GeneProfiles.ReadPreferringCodonAsync`), and classic rows only where a record has no codon layer. Same genes
-  and windows. Per window 27 numbers: P0–P2 of codon position 1 and of position 2 apart, plus the 9 position-1 × position-2 axis products
+- `ZCurveCodonProfile.cs` — the stored gene profile, the only one since W3b (the author's decision, 2026-11-25; migration 0027 dropped the
+  classic `gene_profile` on 2026-12-03, locally; the server still runs classic until its own W3b deploy, `docs/manual-deployment.md`). The
+  platform keeps it in `gene_profile_codon` (migration 0026), filled by `backfill-genes` / `backfill-genes-ncbi`; protein search, gene
+  matching and the protein null (method version "3") score it. A search job queued before 0027 keeps `gene_layer` classic: readable, not
+  runnable. Gene windows, the gene path, hydropathy and the membrane marks read the classic 9 numbers rebuilt exactly from the codon 27
+  (`ZCurveCodonProfile.ToGeneProfile`, `GeneProfiles.ReadRebuiltAsync`). Same genes and windows as the classic profile. Per window 27 numbers: P0–P2 of codon position 1 and of position 2 apart, plus the 9 position-1 × position-2 axis products
   (the codon Z-curve's pair terms). Stored as int8 after whitening and centring (`Scale`, `Mean`, `Step`, fitted 2026-11-25 on a
   catalogue sample by `scripts/platform-checks/codon_constants_fit.cs`; changing them means re-encoding the layer), as ZCGP v4/v5 (the same gene list, window-major payload), and scored by an AVX2 `ScoreRow` that is bit-identical to
   its scalar path. Homolog top-1 38.2% → 65.7% on 64 new genomes; 8 bits lost nothing, while PCA/Hadamard truncation lost accuracy
@@ -123,14 +123,14 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   skew; their 2/8/32 kbp levels stored under method version `1-origin` by `build-origins`; find-similar and the genome null score
   both versions of a record and of the query and keep the best; localization stays unrotated), `SearchLog` (a search as an asynchronous job, migration 0009: keeps both strands' fine query profile and
   SHA-256, never DNA; result lists ranked / identical / not_comparable; D7 expiry after 30 days or on DELETE keeps only hashes,
-  length and summary), `GeneProfiles` / `ProteinKmers` (the gene layer: since S7.S, migration 0017, `ZCurveGeneProfile` rows in
-  `gene_profile` by length bucket, 0 for genes of 500 aa and up and 1–25 for 50 · 1.1^b aa, replacing 0014's `zcurve-cds`
-  profile_level row (0018 deleted the last ones); amino-acid 4-mer counts (3-mers dropped by 0016: `ProteinKmers.Shorter` derives them); BV-BRC protein
+  length and summary), `GeneProfiles` / `ProteinKmers` (the gene layer: `ZCurveCodonProfile` rows in `gene_profile_codon` (W3b,
+  0026; 0027 dropped S7.S's `ZCurveGeneProfile` rows in `gene_profile`) by length bucket, 0 for genes of 500 aa and up and 1–25 for
+  50 · 1.1^b aa; amino-acid 4-mer counts (3-mers dropped by 0016: `ProteinKmers.Shorter` derives them); BV-BRC protein
   families; all filled by `backfill-genes`, and for annotated NCBI eukaryotes by `backfill-genes-ncbi` from the CDS file, with the
   sequences genes lie on listed in `annotations.ncbi.gene_layer` and kept on protein hits as `search_hit.gene_sequence`, migration 0020),
   `ProteinSearch` (P7, migrations 0015 and 0017: a protein ≥ 50 aa, never stored, as expected Z-curve windows, compared with the long
-  genes or with the genes within ±10% of its length, reading only those buckets from the database and scoring them in place (`ZCurveGeneProfile.ScoreRow`, no decode and no
-  per-query hash: `verify-genes` checks the rows; since then PostgreSQL's transfer is most of a query, `results/SearchBreakdown_*.csv`, and `cluster-genes` keeps each bucket's rows together); each hit carries p and E against genes of other families, `ProteinScoreNull`, migration 0019, built by `build-protein-null`). `GeneMatching` pairs a gene with its reciprocal best hit in another record by the same score (the codon score when both records have that layer), for genes without a family (NCBI eukaryotes; `results/GeneMatch_Check.csv`), served on demand, nothing stored. `GeneNames` (migration
+  genes or with the genes within ±10% of its length, reading only those buckets from the database and scoring them in place (`ZCurveCodonProfile.ScoreRow`, no decode and no
+  per-query hash: `verify-genes` checks the rows; since then PostgreSQL's transfer is most of a query, `results/SearchBreakdown_*.csv`, and `cluster-genes` keeps each bucket's rows together); each hit carries p and E against genes of other families, `ProteinScoreNull`, migration 0019, built by `build-protein-null`). `GeneMatching` pairs a gene with its reciprocal best hit in another record by the same codon score, for genes without a family (NCBI eukaryotes; `results/GeneMatch_Check.csv`), served on demand, nothing stored. `GeneNames` (migration
   0025) keeps each gene's name as its provider gives it (BV-BRC product, NCBI `[protein=]`), one int array per record in gene-profile order;
   the gene passes write it and `backfill-gene-names` fills older records.
 - `SequencePlatform.Api/`: ASP.NET Core minimal API on localhost:5080 (P4; see its README). Per-user API keys (`Users` in Core,
@@ -147,7 +147,7 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   one at a time, and requeues jobs left running at startup (single worker until P6). Tests run the API in process
   (`ApiTests`, `UploadTests`, `SearchApiTests` with the worker off; `WorkerTests` with it on). `NoDnaTests` runs it on Kestrel
   and scans every column, log entry and temp file for a planted marker after upload and search (S4.4). `Scenario.http` is the
-  end-to-end walk-through; `scripts/platform-checks/e2e_scenario.py` makes its bodies (`prepare`) and replays it with checks (`run`).
+  end-to-end walk-through; `scripts/platform-checks/e2e_scenario.ps1` makes its bodies (`prepare`) and replays it with checks (`run`).
   `Landscape` (Core) serves `GET /api/landscape`: PCA of the signature, public records only, one genome per species per group, or `all`
   (exactly what `SignatureIndex` holds), one map per group because the Z-curve and Karlin views are a rotation. `ExperimentStore` (Core,
   migration 0012) holds P9 experiment results that `scripts/platform-checks/p9_*.cs --publish` computed and published. Since 2026-11-25 the scripts read

@@ -157,12 +157,12 @@ genomes, 1.4 s and 1.2 s cold, 70 ms warm, 0.5 and 0.8 MB.
 upload, list, find similar, poll, read both lists, localize a planted gene, delete. From the repository root:
 
 1. Make the bodies (plain FASTA into `SequencePlatform.Api/scenario/`, git-ignored):
-   `python -I scripts/platform-checks/e2e_scenario.py prepare`. They are the 29 viral genomes as one file, SARS-CoV-2 alone,
+   `powershell -ExecutionPolicy Bypass -File scripts\platform-checks\e2e_scenario.ps1 prepare`. They are the 29 viral genomes as one file, SARS-CoV-2 alone,
    its S gene (3,822 bp), and E. coli K-12 MG1655 with that S gene inserted at 2,000,000.
 2. Point `SEQUENCE_PLATFORM_DB` at a database that doesn't exist yet, run the Ingest's `migrate` (it creates it) and `add-user`,
    and start the API on it ("Run it" above).
 3. Send the requests in order, polling steps 6 and 9 until `Done`. Or let the script send them and check every answer:
-   `python -I scripts/platform-checks/e2e_scenario.py run http://localhost:5080 KEY_FILE`, with the key in `KEY_FILE`.
+   `powershell -ExecutionPolicy Bypass -File scripts\platform-checks\e2e_scenario.ps1 run http://localhost:5080 KEY_FILE`, with the key in `KEY_FILE`.
 
 What comes back (2026-10-29, Release, `results/S45_EndToEnd.csv`):
 
@@ -198,7 +198,7 @@ days (D7), then the search is Expired and keeps only its parameters, the query's
 
 Which stored genes encode a protein (P7): the protein is turned into the Z-curve windows its gene would have on codon positions 1
 and 2 (synonymous codons weighted equally, genetic code 11 or 4) and compared with the genes BV-BRC annotates on the matching
-records (`gene_profile`, migration 0017, filled by `backfill-genes`). A protein of 500 aa or more has windows of 333 positions from
+records (`gene_profile_codon`, migrations 0026 and 0027, filled by `backfill-genes`). A protein of 500 aa or more has windows of 333 positions from
 the start codon and meets the genes of 500 aa and up. A protein of 50–499 aa is split into 5 equal windows and meets only the genes
 within 10% of its length, so the search reads only those length buckets. Proteins under 50 aa are refused with 400. Uploads and NCBI
 eukaryotes have no gene rows, so only BV-BRC records are searched. The job keeps the windows, the length and the SHA-256 of the letters, never the letters (migration

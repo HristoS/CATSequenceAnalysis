@@ -90,8 +90,30 @@ namespace SequencePlatform.Tests
             Assert.That(layer.Genes.Genes.Select(g => (g.Chromosome, g.Start, g.End, g.Reverse, g.Introns, g.Residues)),
                 Is.EqualTo(new[] { (0, 500, 1403, false, 0, 300), (1, 1000, 3903, true, 1100, 600) }));
             Assert.That(layer.Proteins, Is.EqualTo(new[] { ZCurveGeneProfile.Translate(plain), ZCurveGeneProfile.Translate(spliced) }));
-            Assert.That(layer.Genes.BinaryFormatVersion, Is.EqualTo(3));
+            Assert.That(layer.Genes.BinaryFormatVersion, Is.EqualTo(5), "ZCGP v5: genes on several sequences, one spliced");
             Assert.That(layer.Names, Is.EqualTo(new[] { null, "ABC transporter" }), "[protein=] per stored gene, in the profile's order");
+        }
+
+        // Two genes (not isoforms: different GeneIDs) starting at one base, in two buckets, the short one first in the file: the layer's
+        // genes and names come in the order they're read back (GeneBackfillTests.ReadBack), long bucket first.
+        [Test]
+        public void GenesSharingAStartComeInTheOrderTheyAreReadBack()
+        {
+            var shortGene = ProteinSearchTests.RandomGene(100, seed: 5);
+            var longGene = ProteinSearchTests.RandomGene(600, seed: 6);
+            string Record(string id, string attributes, string gene) => $">lcl|{id} {attributes} [gbkey=CDS]\n{gene}\n";
+            var file = Record("NC_000001.1_cds_XP_8.1_1", "[db_xref=GeneID:21] [protein=short protein] [location=6001..6303]", shortGene) +
+                       Record("NC_000001.1_cds_XP_9.1_2", "[db_xref=GeneID:22] [protein=long protein] [location=6001..7803]", longGene);
+            var nuclear = NcbiGeneLayer.NuclearSequences(new StringReader(report));
+            var (kept, tally, sha256) = NcbiGeneLayer.Read(new MemoryStream(Gzip(file)), nuclear);
+
+            var layer = NcbiGeneLayer.Compute(kept, nuclear, ZCurveGeneProfile.standardCode, tally, sha256);
+            var readBack = GeneBackfillTests.ReadBack(layer.Genes);
+
+            Assert.That(layer.Genes.Genes, Is.EqualTo(readBack.Genes), "the pass's order is the stored order");
+            Assert.That(readBack.Genes.Select(g => g.Residues), Is.EqualTo(new[] { 600, 100 }), "long bucket first");
+            Assert.That(layer.Names, Is.EqualTo(new[] { "long protein", "short protein" }));
+            Assert.That(layer.Proteins, Is.EqualTo(new[] { ZCurveGeneProfile.Translate(longGene), ZCurveGeneProfile.Translate(shortGene) }));
         }
 
         [Test]
@@ -116,18 +138,11 @@ namespace SequencePlatform.Tests
 
             var stored = (await GeneProfiles.ReadAsync(dataSource, id))!;
             Assert.That(stored.Genes, Is.EqualTo(layer.Genes.Genes));
-            // The codon layer is stored in the same pass and marked done, so the codon pass leaves the record alone (W3b 6e).
-            Assert.That((await GeneProfiles.ReadCodonAsync(dataSource, id))!.Genes, Is.EqualTo(layer.Genes.Genes));
-            await using (var pass = dataSource.CreateCommand("select status from gene_codon_pass where sequence_id = $1"))
-            {
-                pass.Parameters.AddWithValue(id);
-                Assert.That(await pass.ExecuteScalarAsync(), Is.EqualTo(GeneCodonPass.Done));
-            }
-            // Each bucket row says its own version: the long gene is spliced on sequence 1, the short one plain on sequence 0.
-            await using (var versions = dataSource.CreateCommand("select array_agg(format_version order by bucket) from gene_profile where sequence_id = $1"))
+            // Each bucket row says its own version: the long gene is spliced on sequence 1 (v5, with introns), the short one plain on sequence 0 (v4).
+            await using (var versions = dataSource.CreateCommand("select array_agg(format_version order by bucket) from gene_profile_codon where sequence_id = $1"))
             {
                 versions.Parameters.AddWithValue(id);
-                Assert.That(await versions.ExecuteScalarAsync(), Is.EqualTo(new short[] { 3, 2 }));
+                Assert.That(await versions.ExecuteScalarAsync(), Is.EqualTo(new short[] { 5, 4 }));
             }
             Assert.That((await GeneProfiles.SequenceNamesAsync(dataSource, new[] { id }))[id], Is.EqualTo(new[] { "NC_000001.1", "NC_000002.1" }));
 

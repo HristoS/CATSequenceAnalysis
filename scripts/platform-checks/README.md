@@ -1,6 +1,6 @@
 # Platform checks
 
-File-based C# apps (and three Python scripts) behind the platform results in `results/README.md`. Most read the local catalogue
+File-based C# apps (and Windows PowerShell 5.1 scripts; no Python, sh or curl) behind the platform results in `results/README.md`. Most read the local catalogue
 built by `SequencePlatform.Ingest`, so their numbers depend on what that database held when they ran. Analysis-library measurements
 live in `SequenceAnaliseTests` instead.
 
@@ -18,15 +18,15 @@ dotnet run -c Release scripts/platform-checks/localize_eval.cs
 
 | Script | Result | What it does |
 |---|---|---|
-| `e2e_scenario.py` | — | The API's end-to-end scenario: `prepare` writes FASTA bodies into `SequencePlatform.Api/scenario/`; `run BASE_URL KEY_FILE` replays `Scenario.http` and checks every answer |
-| `worker_smoke.py` | — | POST and POST-to-Done times through a running API and worker. Needs an API key file |
-| `column_audit.py` | — | Lists migration columns no platform code references; pass the repository root |
+| `e2e_scenario.ps1` | — | The API's end-to-end scenario: `prepare` writes FASTA bodies into `SequencePlatform.Api/scenario/`; `run BASE_URL KEY_FILE` replays `Scenario.http` and checks every answer |
+| `worker_smoke.ps1` | — | POST and POST-to-Done times through a running API and worker. Needs an API key file |
+| `column_audit.ps1` | — | Lists migration columns no platform code references; optional repository root (default: the current folder) |
 | `localize_check.cs` | `S35_LocalizeCheckMin4_Summary.csv` | Coarse-to-fine localization of bundled-genome fragments over the catalogue (needs `data/genomes/`) |
 | `localize_eval.cs` | `S35_LocalizeEval_Summary.csv` | The same fragments through `Localization.LocalizeAsync` |
 | `neighbour_eval.cs` | `S34b_NeighbourRanking.csv` | Find-similar with and without the stored neighbour graph, 300 queries |
 | `rotation_eval.cs` | `S32_RotationProduction.csv` | Find-similar ranking with circular chromosomes rotated to their origin |
 | `origin_dnaa_check.cs` | — (summary in `results/README.md`) | Skew-minimum origin of every rotated chromosome against its dnaA start from the gene layer; writes the CSV the next script reads |
-| `origin_doric_check.py` | — (summary in `results/README.md`) | The same origins against DoriC 12.0 and experimentally verified oriCs (Zenodo 10888581, coordinates only) |
+| `origin_doric_check.ps1` | — (summary in `results/README.md`) | The same origins against DoriC 12.0 and experimentally verified oriCs (Zenodo 10888581, coordinates only) |
 | `circular_permutation_check.cs` | `CircularPermutation_Check.csv` | Wrap-around scoring for circularly permuted viruses, pairwise |
 | `wrap_search_eval.cs` | `WrapAround_Search.csv` | Wrap-around through `SimilaritySearch`, 300 virus queries |
 | `virus_rerank_check.cs` | `VirusRerank_Check.csv` | Whether to skip neighbour re-ranking for viruses |
@@ -40,6 +40,7 @@ dotnet run -c Release scripts/platform-checks/localize_eval.cs
 | `protein_null_check.cs` | `ProteinNull_Check.csv` | Scores of proteins against genes of other families, for p and E |
 | `search_breakdown.cs` | `SearchBreakdown_*.csv` | Protein search and streamed localization stage by stage; a later run compares hits for equality |
 | `gene_match_check.cs` | `GeneMatch_Check.csv` | Reciprocal best hits by gene score between two related eukaryotes |
+| `gene_name_order_check.cs` | — (summary in `results/README.md` §2) | Stored gene names on genes that share a start, against BV-BRC's product by place (2026-12-04) |
 | `overnight_catalogue.ps1` | — | The overnight catalogue run (2026-11-22): gene names, NCBI retries and rechecks, new BV-BRC species, the rebuilds after an ingest, then chromosome levels; logs to `.logs\overnight-*` |
 | `gene_class_check.cs` | `GeneClass_*.csv` (experiments page `membrane-genes`) | Membrane vs soluble genes from the stored gene profile, on families and phyla held out from training (round-2 corpus); `--contrast enzymes` the harder contrast, `--names-only` the label check, `--transfer` the per-gene cut across bacteria, archaea and viruses; `--transfer --live` the same cut on eukaryote and virus genes labelled from their stored names (live database) |
 | `fetch_eukaryotes.cs` | — | Downloads the eukaryote pairs the splice and gene checks use into `data/genomes/eukaryotes/` (git-ignored), checked against the stored SHA-256 |

@@ -67,17 +67,35 @@ function kept(root, leafNames, rankOf) {
   return { ok: several.filter(([, v]) => sides.has(v.join(","))).map(([k]) => k), total: several.length, sides };
 }
 
+// A split (one side of a branch, as sorted leaf indices) written the same way from either side: the side without leaf 0. Non-trivial
+// splits have at least two leaves on each side.
+const canonicalSplit = (s, leafNames) => {
+  const set = new Set(s.split(",").map(Number));
+  return set.has(0) ? leafNames.map((_, i) => i).filter(i => !set.has(i)).join(",") : s;
+};
+const nonTrivial = (s, leafNames) => { const c = s.split(",").length; return c >= 2 && c <= leafNames.length - 2; };
+
 // Normalized Robinson-Foulds distance: the share of non-trivial splits the two trees don't share.
 function normalizedRf(a, b, leafNames) {
-  const n = leafNames.length;
-  const canonical = s => {
-    const set = new Set(s.split(",").map(Number));
-    return set.has(0) ? leafNames.map((_, i) => i).filter(i => !set.has(i)).join(",") : s;
-  };
-  const valid = s => { const c = s.split(",").length; return c >= 2 && c <= n - 2; };
-  const left = new Set([...a].filter(valid).map(canonical)), right = new Set([...b].filter(valid).map(canonical));
+  const left = new Set([...a].filter(s => nonTrivial(s, leafNames)).map(s => canonicalSplit(s, leafNames)));
+  const right = new Set([...b].filter(s => nonTrivial(s, leafNames)).map(s => canonicalSplit(s, leafNames)));
   const shared = [...left].filter(s => right.has(s)).length;
   return left.size + right.size === 0 ? 0 : (left.size + right.size - 2 * shared) / (left.size + right.size);
+}
+
+// The nodes of one tree whose branch splits the genomes in a way the other tree (its kept().sides) has no branch for, and how many
+// distinct splits they are (a midpoint or UPGMA root's two children are one split of the unrooted tree, drawn as two branches). These
+// are what normalizedRf counts, so (left count + right count) / (all non-trivial splits of both) is the distance it gives.
+function unshared(root, otherSides, leafNames) {
+  const index = new Map(leafNames.map((n, i) => [n, i])), nodes = [], splits = new Set();
+  (function walk(node, isRoot) {
+    if (!isRoot && node.children.length) {
+      const split = leavesOf(node).map(l => index.get(l.name)).sort((a, b) => a - b).join(",");
+      if (nonTrivial(split, leafNames) && !otherSides.has(split)) { nodes.push(node); splits.add(canonicalSplit(split, leafNames)); }
+    }
+    node.children.forEach(c => walk(c, false));
+  })(root, true);
+  return { nodes, count: splits.size };
 }
 
 const shortName = name => {
@@ -96,15 +114,18 @@ function place(root, leaves, x0, direction, width, top, rowHeight, toScale) {
   })(root);
 }
 
-function drawBranches(n, parent) {
+// A node in `differs` (a tanglegram's branches the other tree lacks) is drawn in the accent colour: the branch leading to it and the
+// bar joining its children, so the group it makes stands out.
+function drawBranches(n, parent, differs) {
   if (!n.children.length) return;
-  const ys = n.children.map(c => c.y);
-  element("path", { d: `M${n.x},${Math.min(...ys)}V${Math.max(...ys)}`, class: "edge" }, parent);
-  n.children.forEach(c => { element("path", { d: `M${n.x},${c.y}H${c.x}`, class: "edge" }, parent); drawBranches(c, parent); });
+  const ys = n.children.map(c => c.y), edge = node => (differs?.has(node) ? "edge differs" : "edge");
+  element("path", { d: `M${n.x},${Math.min(...ys)}V${Math.max(...ys)}`, class: edge(n) }, parent);
+  n.children.forEach(c => { element("path", { d: `M${n.x},${c.y}H${c.x}`, class: edge(c) }, parent); drawBranches(c, parent, differs); });
 }
 
-// One tree, or with `right` a tanglegram: the two trees mirrored, with a line joining each genome across them.
-function render(svg, tip, meta, left, right, toScale) {
+// One tree, or with `right` a tanglegram: the two trees mirrored, with a line joining each genome across them; `differs` holds the
+// nodes of either tree whose branch the other tree lacks.
+function render(svg, tip, meta, left, right, toScale, differs = null) {
   const rowHeight = 22, top = 10, width = 1000, labelWidth = 196, gap = 8, x0 = 6;
   const treeWidth = right ? 200 : 780;
   if (right) { rotate(right, order(left)); rotate(left, order(right)); rotate(right, order(left)); }
@@ -127,8 +148,8 @@ function render(svg, tip, meta, left, right, toScale) {
   if (right) place(right, rightLeaves, rightTree, -1, treeWidth, top, rowHeight, toScale);
 
   const edges = element("g", {}, svg), links = element("g", {}, svg), rows = element("g", {}, svg);
-  drawBranches(left, edges);
-  if (right) drawBranches(right, edges);
+  drawBranches(left, edges, differs);
+  if (right) drawBranches(right, edges, differs);
 
   const linkOf = new Map(), rowsOf = new Map();
   if (right) {
@@ -219,11 +240,17 @@ export function TreePage({ params }) {
     }]));
     const names = Object.keys(meta);
     const left = parse(trees[compare ? "upgma" : method].newick), right = compare ? parse(trees.nj.newick) : null;
-    setLegend(render(svg.current, tip.current, meta, left, right, toScale));
-
+    // Scored before drawing (rotation never changes a split), so the drawing can colour the branches the other tree lacks.
     const score = root => ({ genus: kept(root, names, n => meta[n].genus), higher: kept(root, names, n => meta[n].higher) });
     const scored = { higherName: viral ? "families" : "phyla", left: score(left), right: right && score(right) };
     scored.distance = right ? normalizedRf(scored.left.genus.sides, scored.right.genus.sides, names) : null;
+    let differs = null;
+    if (right) {
+      const a = unshared(left, scored.right.genus.sides, names), b = unshared(right, scored.left.genus.sides, names);
+      differs = new Set([...a.nodes, ...b.nodes]);
+      scored.unshared = { left: a.count, right: b.count };
+    }
+    setLegend(render(svg.current, tip.current, meta, left, right, toScale, differs));
     setScores(scored);
   }, [trees, compare, method, toScale]);
 
@@ -256,6 +283,9 @@ export function TreePage({ params }) {
       <${Score} title=${compare ? "UPGMA" : method === "nj" ? "Neighbour-joining" : "UPGMA"} result=${scores.left} higherName=${scores.higherName} />
       ${scores.right && html`<section class="panel"><h2>Disagreement</h2>
         <div class="numbers"><div><b>${Math.round(scores.distance * 100)} %</b><small>of splits differ between the two trees</small></div></div>
+        <p class="hint">${scores.unshared.left + scores.unshared.right === 0 ? "The two trees group the genomes the same way."
+          : html`<span class="swatch differs"></span> ${scores.unshared.left} of UPGMA's groups and ${scores.unshared.right} of NJ's have
+            no match in the other tree: their branches are coloured. Two trees can group genomes differently without any line crossing.`}</p>
       </section>
       <${Score} title="Neighbour-joining" result=${scores.right} higherName=${scores.higherName} />`}
     </div>`}

@@ -11,24 +11,25 @@ namespace SequencePlatform.Ingest
     /// What the pass found for one record. Proteins, one per stored gene in the profile's order, are kept only in memory, for the trial's
     /// self-search check; Names, in the same order, are BV-BRC's products (<see cref="GeneNames"/>).
     /// </summary>
-    internal sealed record RecordGeneResult(long SequenceId, string Status, ZCurveGeneProfile? Genes, Dictionary<int, int[]>? ProteinCounts,
+    internal sealed record RecordGeneResult(long SequenceId, string Status, ZCurveCodonProfile? Genes, Dictionary<int, int[]>? ProteinCounts,
         int[]? HexamerCounts, int CodingSequences, int CleanTranslations, int Skipped, List<string> Proteins, List<(int Id, string Product)> Families,
-        string?[]? Names = null, ZCurveCodonProfile? CodonGenes = null);
+        string?[]? Names = null);
 
     /// <summary>
     /// The gene layer for records already stored (S7.R, decided 2026-11-04; S7.S, 2026-11-05): each BV-BRC genome is downloaded again,
     /// checked against what was profiled (same SHA-256 and dinucleotide counts, as <see cref="KmerBackfill"/>), and each record gets, in one
-    /// transaction per genome, its gene profile (<see cref="GeneProfiles"/>, gene_profile rows by length bucket) from BV-BRC's coding
-    /// sequences, the same genes on the codon layer (gene_profile_codon, marked done for the codon pass; W3b phase 6e), each gene's name (<see cref="GeneNames"/>), its amino-acid k-mer counts (<see cref="ProteinKmers"/>) and, when it has none, its 6-mer counts. A record is pending
-    /// when it has no k-mer row yet, or its k-mers are done but it has no gene_profile row (a record from before S7.S). The file is
-    /// deleted as soon as it's read; no base, and no protein, is stored.
+    /// transaction per genome, its gene profile (<see cref="GeneProfiles"/>: <see cref="ZCurveCodonProfile"/> rows by length bucket in
+    /// gene_profile_codon, since W3b the only gene layer) from BV-BRC's coding sequences, each gene's name (<see cref="GeneNames"/>), its
+    /// amino-acid k-mer counts (<see cref="ProteinKmers"/>) and, when it has none, its 6-mer counts. A record is pending when it has no k-mer
+    /// row yet, or its k-mers are done but it has no gene_profile_codon row. The file is deleted as soon as it's read; no base, and no
+    /// protein, is stored.
     /// </summary>
     internal sealed class GeneBackfill
     {
         // A record the pass still has to do, as SQL over sequence_record r, with $2 the stored k-mer length.
         private const string pending = "(not exists (select 1 from protein_kmer k where k.sequence_id = r.id and k.k = $2) or (exists (" +
             "select 1 from protein_kmer k where k.sequence_id = r.id and k.k = $2 and k.status = 'done') and not exists (" +
-            "select 1 from gene_profile g where g.sequence_id = r.id)))";
+            "select 1 from gene_profile_codon g where g.sequence_id = r.id)))";
         // NCBI orders whose members read TGA as Trp (translation table 4).
         private static readonly string[] mycoplasmaOrders = { "Mycoplasmatales", "Entomoplasmatales", "Mycoplasmoidales" };
         private readonly NpgsqlDataSource dataSource;
@@ -82,13 +83,10 @@ namespace SequencePlatform.Ingest
             var byId = stored.ToDictionary(s => s.SequenceId);
             foreach (var result in results)
             {
-                if (result.Status == ProteinKmers.Done && !await GeneProfiles.WriteAsync(connection, transaction, result.SequenceId, result.Genes!))
-                    throw new InvalidOperationException($"A gene profile bucket of record {result.SequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
                 if (result.Status == ProteinKmers.Done)
                 {
-                    if (!await GeneProfiles.WriteAsync(connection, transaction, result.SequenceId, result.CodonGenes!))
-                        throw new InvalidOperationException($"A codon gene profile bucket of record {result.SequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
-                    await GeneCodonPass.WriteAsync(connection, transaction, result.SequenceId, GeneCodonPass.Done, null);
+                    if (!await GeneProfiles.WriteAsync(connection, transaction, result.SequenceId, result.Genes!))
+                        throw new InvalidOperationException($"A gene profile bucket of record {result.SequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
                     await GeneNames.WriteAsync(connection, transaction, result.SequenceId, GeneNames.BvBrc, result.Names!);
                 }
                 foreach (var k in ProteinKmers.Ks)
@@ -132,7 +130,7 @@ namespace SequencePlatform.Ingest
                 var cds = onRecord.GetValueOrDefault(recordId) ?? new List<BvBrcCds>();
                 var usable = UsableCodingSequences(cds, sequence.Length);
                 var places = usable.Select(c => (c.Start, c.End, c.Reverse, ProteinFamilies.Parse(c.FamilyId))).ToList();
-                var genes = ZCurveGeneProfile.FromRecord(sequence, places, code);
+                var genes = GeneProfiles.InStoredOrder(ZCurveCodonProfile.FromRecord(sequence, places, code));
                 var proteins = usable.Select(c => ZCurveGeneProfile.Translate(ZCurveGeneProfile.CodingSequence(sequence, c.Start, c.End, c.Reverse), code)).ToList();
                 var proteinAt = new Dictionary<(int, int, bool), string>();
                 for (int c = 0; c < usable.Count; c++) proteinAt.TryAdd((usable[c].Start, usable[c].End, usable[c].Reverse), proteins[c]);
@@ -142,7 +140,7 @@ namespace SequencePlatform.Ingest
                     usable.Count > 0 ? ProteinKmers.Ks.ToDictionary(k => k, k => AminoAcidKmers.Count(proteins, k)) : null,
                     hexamers, cds.Count, proteins.Count(p => !p.Contains('*')), cds.Count - usable.Count,
                     genes.Genes.Select(g => proteinAt[(g.Start, g.End, g.Reverse)]).ToList(), families,
-                    GeneNames.Match(genes, ProductsByPlace(usable)).Names, ZCurveCodonProfile.FromRecord(sequence, places, code)));
+                    GeneNames.Match(genes.Genes, ProductsByPlace(usable)).Names));
             }
             results.AddRange(stored.Where(s => !seen.Contains(s.RecordId)).Select(s => Failed(s.SequenceId, ProteinKmers.Missing)));
             return results;

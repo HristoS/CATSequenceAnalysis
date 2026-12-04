@@ -41,7 +41,7 @@ From the repository root:
 $c = "hosting/local/docker-compose.yaml"
 docker compose -f $c build                      # after a code change: both images, about 2 min from scratch
 docker compose -f $c up -d                      # postgres, then migrate, then api, worker, experiments
-curl.exe http://127.0.0.1:5080/health           # Healthy
+Invoke-RestMethod http://127.0.0.1:5080/health  # Healthy
 docker compose -f $c logs -f api worker         # logs
 docker compose -f $c stop                       # stop everything; the database stays in its volume
 docker compose -f $c run --rm ingest stats      # any Ingest command
