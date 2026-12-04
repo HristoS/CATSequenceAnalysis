@@ -38,6 +38,7 @@ namespace SequencePlatform.Ingest
     internal sealed class BvBrcClient : IDisposable
     {
         private const string apiBase = "https://www.bv-brc.org/api/";
+        private const int patternPageSize = 100, patternPages = 5;
         private static readonly TimeSpan minRequestInterval = TimeSpan.Zero;
 
         private static readonly string[] genomeFields =
@@ -102,9 +103,41 @@ namespace SequencePlatform.Ingest
         public async Task<BvBrcGenome?> FirstGenomeOfSpeciesAsync(string group, string species)
         {
             var filter = CompleteFilter(group);
+            if (NeedsPattern(species)) return await FirstGenomeByPatternAsync(filter, species);
             var withSpecies = $"{filter[..^1]},eq(species,{Uri.EscapeDataString($"\"{species}\"")}))";
             var url = $"{apiBase}genome/?{withSpecies}&select({string.Join(",", genomeFields)})&sort(+genome_id)&limit(1)";
             return (await QueryGenomesAsync(url)).FirstOrDefault();
+        }
+
+        // BV-BRC answers 400 ("Illegal character") to a quoted species name holding an apostrophe, however it is escaped, and to some
+        // with brackets (48 virus species on 2026-11-23, Mimivirus and Megavirus among them). Those are asked for unquoted, every
+        // character other than an ASCII letter, digit, '.' or '-' a wildcard; a wildcard can match other species, so only rows whose
+        // species is exactly the name count, read by genome id a page at a time (patternPageSize, patternPages).
+        internal static bool NeedsPattern(string species) => species.IndexOfAny(['\'', '"', '(', ')']) >= 0;
+
+        internal static string SpeciesPattern(string species)
+        {
+            var pattern = new System.Text.StringBuilder(species.Length);
+            foreach (char c in species)
+            {
+                bool kept = char.IsAsciiLetterOrDigit(c) || c is '.' or '-';
+                if (kept) pattern.Append(c);
+                else if (pattern.Length == 0 || pattern[^1] != '*') pattern.Append('*');
+            }
+            return pattern.ToString();
+        }
+
+        private async Task<BvBrcGenome?> FirstGenomeByPatternAsync(string filter, string species)
+        {
+            var withPattern = $"{filter[..^1]},eq(species,{SpeciesPattern(species)}))";
+            for (int page = 0; page < patternPages; page++)
+            {
+                var url = $"{apiBase}genome/?{withPattern}&select({string.Join(",", genomeFields)})&sort(+genome_id)&limit({patternPageSize},{page * patternPageSize})";
+                var genomes = await QueryGenomesAsync(url);
+                if (genomes.FirstOrDefault(g => string.Equals(g.Field("species"), species, StringComparison.Ordinal)) is { } exact) return exact;
+                if (genomes.Count < patternPageSize) break;
+            }
+            return null;
         }
 
         // Metadata for known genome ids (retrying failed crawl items), in chunks that keep the URL short.

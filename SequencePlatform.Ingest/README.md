@@ -64,8 +64,10 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
 - `--per-species` widens the catalogue instead of filling it: from all of a group's complete genomes (71,364 bacteria, 1,387 archaea, 10.3 M
   viruses on 2026-10-30), one genome for each species not yet stored, Reference or Representative first, in a fixed random order, up to
   `--limit`. Bacteria and archaea are listed once and picked from. Viruses can't be listed, so each missing species is one request as the
-  run reaches it, and an interrupted run loses at most one batch of 50. BV-BRC refuses species names with an apostrophe; those are logged and
-  skipped. Item groups are `<group>-species`, so failed items are retried with `--retry-failed --group viruses-species`.
+  run reaches it, and an interrupted run loses at most one batch of 50. BV-BRC refuses quoted species names with an apostrophe or brackets
+  (400); since 2026-12-04 those are asked for unquoted as a wildcard pattern, and only rows whose species is exactly the name count
+  (`BvBrcClient.SpeciesPattern`; 48 of 48 such names found). `--dry-run` (viruses) counts the missing species and looks up the patterned
+  ones without storing anything. Item groups are `<group>-species`, so failed items are retried with `--retry-failed --group viruses-species`.
 - `--contact you@example.org` adds a contact address to the User-Agent. Recommended for large runs.
 - `ingest-ncbi --taxon fungi|plants|animals --limit N [--max-bp B] [--parallel P] [--retry-failed] [--registered-only] [--dry-run]` is the eukaryote pilot: reference assemblies at chromosome
   level or better, one per family in a fixed random order, up to `B` bases each (default 2 Gbp). `--parallel P` streams `P` genomes at once,

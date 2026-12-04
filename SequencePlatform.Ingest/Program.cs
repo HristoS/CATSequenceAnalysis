@@ -37,7 +37,7 @@ using SequencePlatform.Ingest;
 //   rotate-key NAME                           a new key for an enabled user, printed once; the old key stops working
 //   disable-user NAME                         revokes that user's key; their uploads stay
 const string usage =
-    "usage: SequencePlatform.Ingest migrate | ingest-bvbrc --group bacteria|archaea|viruses --limit N [--offset K] [--contact EMAIL] [--retry-failed] [--per-species]\n" +
+    "usage: SequencePlatform.Ingest migrate | ingest-bvbrc --group bacteria|archaea|viruses --limit N [--offset K] [--contact EMAIL] [--retry-failed] [--per-species [--dry-run]]\n" +
     "       | ingest-ncbi --taxon fungi|plants|animals --limit N [--max-bp B] [--parallel P] [--retry-failed] [--registered-only] [--contact EMAIL]\n" +
     "       | load-taxonomy [--refresh] [--skip-gtdb] | stats\n" +
     "       | list [--kind K] [--rank R --taxon T] [--min-length N] [--max-length N] [--provider P] [--name TEXT] [--after ID] [--limit N]\n" +
@@ -99,7 +99,8 @@ switch (args[0])
             int.Parse(Option("--offset") ?? "0"),
             Option("--contact"),
             retryFailed,
-            args.Contains("--per-species"));
+            args.Contains("--per-species"),
+            args.Contains("--dry-run"));
 
     case "ingest-ncbi":
         return await IngestNcbiAsync(dataSource, Option("--taxon") ?? "fungi", int.Parse(Option("--limit") ?? "100"),
@@ -250,8 +251,10 @@ switch (args[0])
 // Normal run: list a page of the group, register new items, process everything not in a final state
 // except failed. --retry-failed: process failed items instead (of --group, or of every group if omitted).
 // --per-species: one genome for each species of the group's complete genomes not yet stored, up to --limit; failed items of such a run
-// are retried with --group <group>-species.
-static async Task<int> IngestBvBrcAsync(NpgsqlDataSource dataSource, string? group, int limit, int offset, string? contact, bool retryFailed, bool perSpecies)
+// are retried with --group <group>-species. With --dry-run (viruses): count the missing species and look up those whose names BV-BRC
+// refuses quoted (BvBrcClient.NeedsPattern), printing what each finds; nothing is downloaded or stored.
+static async Task<int> IngestBvBrcAsync(NpgsqlDataSource dataSource, string? group, int limit, int offset, string? contact, bool retryFailed,
+    bool perSpecies, bool dryRun = false)
 {
     using var client = new BvBrcClient(contact);
     var ingestor = new GenomeIngestor(dataSource, client);
@@ -324,6 +327,19 @@ static async Task<int> IngestBvBrcAsync(NpgsqlDataSource dataSource, string? gro
             // interrupted run loses one batch, and the next run sees those species as stored.
             var missing = SpeciesSelection.Missing(await client.ListSpeciesAsync(group), stored, limit);
             Console.WriteLine($"BV-BRC {group}: {missing.Count} new species to fetch (limit {limit}).");
+            if (dryRun)
+            {
+                var patterned = missing.Where(BvBrcClient.NeedsPattern).ToList();
+                int found = 0;
+                foreach (var species in patterned)
+                {
+                    var genome = await client.FirstGenomeOfSpeciesAsync(group, species);
+                    if (genome is not null) found++;
+                    Console.WriteLine($"  {(genome is null ? "NOT FOUND" : genome.GenomeId),-14} {species}  [{BvBrcClient.SpeciesPattern(species)}]");
+                }
+                Console.WriteLine($"Dry run: {missing.Count - patterned.Count} ordinary names; {patterned.Count} asked for by pattern, {found} found exactly.");
+                return 0;
+            }
             foreach (var batch in missing.Chunk(batchSize))
             {
                 var genomes = new List<BvBrcGenome>();

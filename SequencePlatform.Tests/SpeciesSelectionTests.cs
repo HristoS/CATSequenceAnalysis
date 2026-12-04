@@ -43,6 +43,18 @@ namespace SequencePlatform.Tests
             Assert.That(first.Max(), Is.GreaterThan("Species 0500"));
         }
 
+        // BV-BRC refuses these names quoted (400), so they're asked for as a wildcard pattern and the exact name picked from the rows.
+        [Test]
+        public void NamesBvBrcRefusesQuotedBecomeWildcardPatterns()
+        {
+            Assert.That(BvBrcClient.NeedsPattern("Olivier's shrew virus 2"), Is.True);
+            Assert.That(BvBrcClient.NeedsPattern("Acanthamoeba polyphaga mimivirus (strain X)"), Is.True);
+            Assert.That(BvBrcClient.NeedsPattern("Severe acute respiratory syndrome-related coronavirus"), Is.False, "ordinary names keep the quoted query");
+            Assert.That(BvBrcClient.SpeciesPattern("Olivier's shrew virus 2"), Is.EqualTo("Olivier*s*shrew*virus*2"));
+            Assert.That(BvBrcClient.SpeciesPattern("Virus (a), b.1-c"), Is.EqualTo("Virus*a*b.1-c"), "runs of other characters are one wildcard; '.' and '-' kept");
+            Assert.That(BvBrcClient.SpeciesPattern("Café virus"), Is.EqualTo("Caf*virus"), "non-ASCII letters too, so the URL needs no escaping");
+        }
+
         [Test]
         public async Task StoredSpeciesAreThePublicOnes()
         {
