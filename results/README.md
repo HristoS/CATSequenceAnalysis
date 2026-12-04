@@ -514,8 +514,8 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     - `build-null --per-cell 50000 --genome-draws 40000000 --fragment-draws 20000000`: 1,579 cells, median **12,386** (8.3×; genome
       cells 30,921, fragment 10,908, permuted 8,090), 316 at the cap; 31.7 M scores in 32 min.
     - The same SARS-CoV-2 query now shows log₁₀ E ≤ −0.6, that is **E ≤ 0.25** (its cell about 39,500 scores, about 10.5× before).
-    - Card's stop rule (cells ≥ 5× larger, build under an hour): passed, so the larger null stays live locally. `build-null`'s defaults are
-      unchanged, so a plain `build-null`, like the overnight runbook's, rebuilds the small one.
+    - Card's stop rule (cells ≥ 5× larger, build under an hour): passed. These are `build-null`'s defaults since the same day
+      (`ScoreNullOptions`), so every caller builds the larger null: the runbook, the server's `job start build-null`, the seeding guide.
 - **Shared-neighbour re-ranking** (`S34b_NeighbourRanking.csv`): same-genus precision@10 0.131 → 0.195 for bacteria (p = 0.002),
   0.462 → 0.491 for viruses (300 queries).
 - **Origin rotation** (`S32_RotationProduction.csv`): circular chromosomes scored as stored and from their origin, best kept.

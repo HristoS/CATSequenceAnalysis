@@ -137,8 +137,10 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   migration 0007) samples best-alignment scores between unrelated records (different superkingdom or phylum; viruses of
   different families) from the stored profiles, as find-similar and localization would score them (a virus candidate wrapped around
   its end, as find-similar scores it since 2026-11-12: rerun it and `build-neighbours` after deploying that), and replaces the
-  `score_null` rows. Defaults take about 2 minutes on the 2026-10 catalogue; rerun it after large ingests. `--csv` also
-  writes every cell's scores to a file.
+  `score_null` rows. Defaults since 2026-12-04: 50,000 scores per cell, 40 M genome draws, 20 M fragment draws. That's 10× the earlier
+  4 M / 2 M, so E values are no longer floored above 1 for strong hits. It takes about 32 minutes on 4 cores with 61,600 records; on
+  the server's 2 vCPUs expect 1–2 hours (extrapolated). Rerun it after large ingests. `--csv` also writes every cell's scores to a
+  file.
 - `build-neighbours [--ratio R]` (P3 S3.4b, migration 0008) runs find-similar for every stored record against the other
   assemblies and keeps each record's top 20 in `neighbour_list` (about 4 minutes on the 2026-10 catalogue). Once that graph
   exists for a search's ratio, `search-similar` re-orders its top 100 by `shared`: how many of the query's top 20 are also

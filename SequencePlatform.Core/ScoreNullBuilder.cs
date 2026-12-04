@@ -7,7 +7,12 @@ namespace SequencePlatform.Core
     /// <param name="GenomeDraws">Query-candidate pairs drawn for the genome null (and as many for the permuted control, divided by 4).</param>
     /// <param name="FragmentDraws">Fragment-reference pairs drawn for the fragment null.</param>
     /// <param name="FragmentPool">Records whose 500 bp level is read for the fragment null, as fragment sources and references.</param>
-    public sealed record ScoreNullOptions(int SamplesPerCell = 10_000, int GenomeDraws = 4_000_000, int FragmentDraws = 2_000_000,
+    /// <remarks>
+    /// Defaults raised 2026-12-04 from 10,000 / 4 M / 2 M: a hit beyond every null score gets E = ranked / (n + 1), so small cells set a
+    /// floor (median cell 1,500 scores; SARS-CoV-2's relatives all showed E 3.6). Now median 12,386 and E ≤ 0.25 for that query; the build
+    /// takes about 32 min on 4 cores (results/README.md, "A larger null").
+    /// </remarks>
+    public sealed record ScoreNullOptions(int SamplesPerCell = 50_000, int GenomeDraws = 40_000_000, int FragmentDraws = 20_000_000,
         int FragmentPool = 3_000, int MinCellSamples = 20, int Seed = 20261022);
 
     /// <summary>
