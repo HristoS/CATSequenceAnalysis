@@ -242,13 +242,29 @@ const fullLabels = numbers => numbers.map((k, i) => {
   return k.label === "after" && previous.endsWith(", before") ? { ...k, label: `${previous.slice(0, -", before".length)}, after` } : k;
 });
 
-// One row per key number either run reports, by label: a rerun reports the article's labels where it computes the same number.
+// A rerun's "X, before" / "after" pairs that the article run doesn't report (a rerun that compares two versions of the method on this
+// database, as membrane-genes on codon position 2): one row each, before, after and the change.
+function serverOnlyPairs(articleNumbers, serverNumbers) {
+  const articleLabels = new Set(articleNumbers.map(k => k.label));
+  return serverNumbers.flatMap((k, i) => {
+    const next = serverNumbers[i + 1];
+    if (!k.label.endsWith(", before") || articleLabels.has(k.label)) return [];
+    const measure = k.label.slice(0, -", before".length);
+    return next?.label === `${measure}, after` ? [{ measure, before: k.value, after: next.value }] : [];
+  });
+}
+
+// One row per key number either run reports, by label: a rerun reports the article's labels where it computes the same number. Pairs only
+// the rerun reports go in their own before-and-after table.
 function RerunComparison({ article, server }) {
   const articleNumbers = fullLabels(article.summary.keyNumbers ?? []);
   const serverNumbers = fullLabels(server.summary.keyNumbers ?? []);
-  const labels = [...new Set([...articleNumbers, ...serverNumbers].map(k => k.label))];
+  const pairs = serverOnlyPairs(articleNumbers, serverNumbers);
+  const paired = new Set(pairs.flatMap(p => [`${p.measure}, before`, `${p.measure}, after`]));
+  const labels = [...new Set([...articleNumbers, ...serverNumbers].map(k => k.label))].filter(label => !paired.has(label));
   const value = (numbers, label) => numbers.find(k => k.label === label)?.value;
   const cell = v => (v == null ? "–" : formatKey(v));
+  const change = p => `${p.after >= p.before ? "+" : "−"}${formatKey(Math.abs(p.after - p.before))}`;
   return html`<div class="tablewrap"><table>
       <thead><tr><th></th><th class="num">Article run</th><th class="num">This database</th></tr></thead>
       <tbody>
@@ -257,8 +273,15 @@ function RerunComparison({ article, server }) {
           <td class="num mono">${cell(value(articleNumbers, label))}</td><td class="num mono">${cell(value(serverNumbers, label))}</td></tr>`)}
       </tbody>
     </table></div>
+    ${pairs.length > 0 && html`<h3 class="subhead">On this database, before and after</h3>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Measure</th><th class="num">Before</th><th class="num">After</th><th class="num">Change</th></tr></thead>
+        <tbody>${pairs.map(p => html`<tr key=${p.measure}><td>${p.measure}</td><td class="num mono">${formatKey(p.before)}</td>
+          <td class="num mono"><b>${formatKey(p.after)}</b></td><td class="num mono">${change(p)}</td></tr>`)}</tbody>
+      </table></div>`}
     ${server.summary.rule && html`<p class="hint">${server.summary.rule}</p>`}
-    ${coverage(server) && html`<p><b>${coverage(server)}</b>${server.summary.analysedNote && html`<span class="hint">: ${server.summary.analysedNote}</span>`}</p>`}
+    ${coverage(server) ? html`<p><b>${coverage(server)}</b>${server.summary.analysedNote && html`<span class="hint">: ${server.summary.analysedNote}</span>`}</p>`
+      : server.summary.analysedNote && html`<p class="hint">Analysed: ${server.summary.analysedNote}.</p>`}
     <p class="hint">Computed on <code>${server.snapshot}</code> by <code>${server.script}</code>${server.commit && html` at <code>${server.commit}</code>`}${server.machine && ` on ${server.machine}`}. Published ${new Date(server.publishedAt).toLocaleString()}.</p>
     ${server.files.length > 0 && html`<div class="actions">${server.files.map(f => html`<${DownloadButton} key=${f.name} file=${f} />`)}</div>`}`;
 }

@@ -39,7 +39,7 @@ var sources = new List<(string Accession, Dictionary<string, string> CodeOf, str
 await using (var command = dataSource.CreateCommand(
     "select s.accession, array_agg(r.record_id), array_agg(coalesce(r.tax_order, '')), min(r.kind) from sequence_source s " +
     "join sequence_record r on r.source_id = s.id where s.provider = 'BV-BRC' and s.owner_id is null " +
-    "and exists (select 1 from gene_profile g join sequence_record x on x.id = g.sequence_id where x.source_id = s.id) " +
+    "and exists (select 1 from gene_profile_codon g join sequence_record x on x.id = g.sequence_id where x.source_id = s.id) " +
     "group by s.id, s.accession order by md5(s.accession || $1) limit $2"))
 {
     command.Parameters.AddWithValue(seed.ToString());
@@ -56,7 +56,7 @@ await using (var command = dataSource.CreateCommand(
 var eukaryoteUrls = new List<string>();
 await using (var command = dataSource.CreateCommand(
     "select s.url from sequence_source s join sequence_record r on r.source_id = s.id where s.provider = 'NCBI' and s.owner_id is null " +
-    "and exists (select 1 from gene_profile g where g.sequence_id = r.id) order by md5(s.accession || $1) limit $2"))
+    "and exists (select 1 from gene_profile_codon g where g.sequence_id = r.id) order by md5(s.accession || $1) limit $2"))
 {
     command.Parameters.AddWithValue(seed.ToString());
     command.Parameters.AddWithValue(eukaryotes);

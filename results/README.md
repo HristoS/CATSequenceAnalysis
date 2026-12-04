@@ -15,6 +15,12 @@ git ls-tree --name-only f5cb655 results/      # what was there
 
 Code comments that cite a removed CSV refer to that commit.
 
+**Removed scripts.** On 2026-12-04, the 14 platform-check scripts that read the classic gene layer (dropped by migration 0027) were
+deleted, among them `protein_*_check.cs`, `codon_catalogue_check.cs`, `codon_rebuild_check.cs`, `search_breakdown.cs`,
+`origin_dnaa_check.cs` and `p9_e2b_check.cs`. Where this file names one, it is at commit `df4e35f`
+(`git show df4e35f:scripts/platform-checks/<name>.cs`); run it from that commit against an archive dump. The full list is in
+`scripts/platform-checks/README.md`.
+
 **Reproducing.** Library results come from `SequenceAnaliseTests` (output in `SequenceAnaliseTests/bin/Debug/net10.0/`, copied
 here by hand). Platform results come from `scripts/platform-checks/` or `SequencePlatform.Ingest` on the local database, so they
 depend on what the database held that day, and many can no longer be reproduced exactly (the downloads were deleted after ingest).

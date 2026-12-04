@@ -37,7 +37,9 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
 - `--filter "Name=Foo(123)"` does not work for parameterized cases with this adapter; use `NUnit.Where` as above.
 - All experiment output (`.csv`) is written to `SequenceAnaliseTests/bin/Debug/net10.0/`. `results/README.md` summarizes every
   result; only CSVs a paper or this file cites are committed in `results/`. The rest were removed on 2026-11-12 and are at commit
-  `f5cb655` (`git show f5cb655:results/<name>.csv`), which is what older code comments citing a CSV refer to.
+  `f5cb655` (`git show f5cb655:results/<name>.csv`), which is what older code comments citing a CSV refer to. The 14 platform-check
+  scripts of the classic gene layer (`protein_*_check.cs`, `codon_catalogue_check.cs`, `search_breakdown.cs` and others) were removed on
+  2026-12-04 and are at commit `df4e35f`, the last with both gene layers; code comments and `results/README.md` citing them refer to it.
 - Target framework is net10.0 for every project. The library (`SequenceAnalise`) has no NuGet dependencies; the
   platform projects use Npgsql.
 
