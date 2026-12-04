@@ -90,13 +90,36 @@ using SequencePlatform.Core;
 //    and >= 0.80 in every kingdom with 2,000 genes per class -> a card to replace the model with it; else nothing changes. Archaea and
 //    viruses at the same band cuts, context.
 // 3. The switch at 500 aa: the same means for 450-499 against 500-549 aa, per part. Writes <prefix>_LengthBands.csv.
+// Codon position 2 alone (--codon-position, fixed 2026-12-04 before its run; arm 1 of the membrane-genes rerun on the 27 numbers):
+// hydropathy is fixed at the second codon position, and the mark's -(x + y) merges it with position 1. Is position 2's mean
+// -(x2 + y2) a sharper mark? C2's bacteria and labels (the 1,000 genera, membrane vs machinery + enzyme by family name), the 9 numbers
+// rebuilt from the codon layer as the marks read them, and the codon layer's own 27. Split: families and phyla in halves by MD5 (train on
+// families A within phyla A, test on families B within phyla B), each arm's cut of best balanced accuracy fitted on the training half.
+// Arms: merged -(x + y) (today), position 2 -(x2 + y2), position 1 -(x1 + y1) (context). Pass, judged on train A: position 2's
+// held-out balanced accuracy >= today's + 0.01, the 95% CI of the difference (1,000 resamples of test genomes) above 0, and >= 0.80 in
+// every tertile of genome GC. Else stop: position 2 isn't sharper where the signal is strongest, and every mark stays as it is (the
+// archaea, virus and eukaryote arms don't run). Context: train B, and each arm's in-sample cut on all bacteria (as C2's 0.894).
+// Writes <prefix>_CodonPosition.csv. Result: PASS (0.871 -> 0.913, CI of the difference 0.039 to 0.044).
+// Arms 2-4 (--transfer --live --codon-position, fixed 2026-12-04 before their run, after arm 1 passed): the --peak run's genes and labels
+// (corpus bacteria and archaea by family name; live eukaryotes and viruses by their own names, set (b)); peak2 = the most hydrophobic
+// window of -(x2 + y2). Each kind keeps today's rule unless its arm passes:
+// 2. archaea: position 2's mean cut of best balanced accuracy on the corpus bacteria; passes if archaea's AUC and balanced accuracy at that
+//    cut are within 0.05 of the bacteria's (the C2 rule).
+// 3. viruses: peak2's cut of best balanced accuracy on the corpus bacteria; passes if the C2 rule holds and the margin (viruses' balanced
+//    accuracy minus the bar, bacteria's minus 0.05) is at least today's peak rule's margin + 0.01, both computed in this run.
+// 4. eukaryotes, the --peak halves (MD5 of the accession; fitted on A, judged on B): (a) position 2's mean, its own cut fitted on A: on B
+//    >= 0.844 overall and >= 0.80 in every scored kingdom -> replaces the model; else (b) the model refit on the 27 means, ln length and
+//    peak2 (logistic, its best cut on A): on B >= 0.879 (today's 0.869 + 0.01) overall and >= 0.80 per kingdom -> replaces the model.
+//    Context: today's model (9 means, ln length, peak) refit on A in this run, and peak2 with a eukaryote cut.
+// Writes <prefix>_CodonArms.csv.
 const int maxGenomes = 1000, minPerClass = 2000, maxViruses = 3000, minTransferPerClass = 200, minLiveGenomes = 30, resamples = 1000, seed = 20261122, bins = 60, namesShown = 30, mapMinGenes = 100;
 const double lowerBoundRule = 0.80, marginRule = 0.10, transferTolerance = 0.05, tertileRule = 0.80;
 var options = args.Where(a => a.StartsWith("--", StringComparison.Ordinal)).ToList();
 var contrast = args.SkipWhile(a => a != "--contrast").Skip(1).FirstOrDefault() ?? "machinery";
 if (contrast is not ("machinery" or "enzymes")) throw new ArgumentException("--contrast is machinery or enzymes.");
 bool namesOnly = options.Contains("--names-only"), transfer = options.Contains("--transfer"), live = options.Contains("--live"),
-    fitEukaryotes = options.Contains("--fit-eukaryotes"), peak = options.Contains("--peak"), lengthBands = options.Contains("--length-bands");
+    fitEukaryotes = options.Contains("--fit-eukaryotes"), peak = options.Contains("--peak"), lengthBands = options.Contains("--length-bands"),
+    codonPosition = options.Contains("--codon-position");
 var prefix = args.Where((a, i) => !a.StartsWith("--", StringComparison.Ordinal) && (i == 0 || args[i - 1] != "--contrast")).FirstOrDefault() ?? "GeneClass";
 var membrane = new Regex(@"permease|transmembrane|integral membrane|symporter|antiporter", RegexOptions.IgnoreCase);
 var soluble = new Regex(@"ribosomal protein [LS]\d|tRNA synthetase|tRNA ligase|DNA-directed RNA polymerase subunit|elongation factor|chaperone",
@@ -134,20 +157,115 @@ Console.WriteLine(string.Join(", ", classNames.Select((n, c) => $"{labels.Count(
 async Task<List<GeneRow>> LabelledGenesAsync(CorpusGenome genome, string group)
 {
     var rows = new List<GeneRow>();
-    var profile = await GeneProfiles.ReadAsync(dataSource, genome.Id);
-    if (profile is null) return rows;
+    if (await GeneProfiles.ReadRebuiltAsync(dataSource, genome.Id) is not var (profile, codon)) return rows;
     for (int g = 0; g < profile.Genes.Count; g++)
     {
         var gene = profile.Genes[g];
         if (gene.Family == ZCurveGeneProfile.NoFamily || !labels.TryGetValue(gene.Family, out var label) || gene.WindowCount == 0) continue;
-        var windows = profile.WindowsOf(g);
-        var mean = new double[ZCurveGeneProfile.FeatureCount];
-        for (int w = 0; w < gene.WindowCount; w++)
-            for (int f = 0; f < mean.Length; f++) mean[f] += windows[w * mean.Length + f] / gene.WindowCount;
-        rows.Add(new GeneRow(gene.Family, group, label.Class, mean, Math.Log(gene.Residues), genome.Gc, PeakOf(windows, gene.WindowCount),
-            genome.Id.ToString(CultureInfo.InvariantCulture)));
+        var (mean, codonMean, windowPeak, windowPeak2) = MeansOf(profile, codon, g);
+        rows.Add(new GeneRow(gene.Family, group, label.Class, mean, Math.Log(gene.Residues), genome.Gc, windowPeak,
+            genome.Id.ToString(CultureInfo.InvariantCulture), codonMean, windowPeak2, PlatformScores(codon, g)));
     }
     return rows;
+}
+
+if (codonPosition && !transfer)
+{
+    var bacteria = new List<GeneRow>();
+    int taken = 0;
+    foreach (var genome in genomes.Where(g => g.Gtdb?.Superkingdom?.Contains("Archaea", StringComparison.OrdinalIgnoreCase) != true))
+    {
+        if (taken == maxGenomes) break;
+        var found = await LabelledGenesAsync(genome, genome.Gtdb!.Phylum!);
+        if (found.Count == 0) continue;
+        bacteria.AddRange(found);
+        taken++;
+    }
+    var positionFingerprint = await fingerprinting;
+    Console.WriteLine($"Bacteria: {taken} genomes, {bacteria.Count(r => r.Membrane)} membrane and {bacteria.Count(r => !r.Membrane)} soluble genes.");
+    var genomeGc = bacteria.GroupBy(r => r.Genome!).Select(g => g.First().Gc).Order().ToArray();
+    double[] gcEdges = [genomeGc[genomeGc.Length / 3], genomeGc[2 * genomeGc.Length / 3]];
+    int Tertile(GeneRow r) => r.Gc < gcEdges[0] ? 0 : r.Gc < gcEdges[1] ? 1 : 2;
+    var positionArms = new (string Name, Func<GeneRow, double> Score)[]
+    {
+        ("merged -(x + y) (today)", r => -(r.Profile[0] + r.Profile[1])),
+        ("position 2 -(x2 + y2)", r => -(r.Codon![ZCurveGeneProfile.FeatureCount] + r.Codon![ZCurveGeneProfile.FeatureCount + 1])),
+        ("position 1 -(x1 + y1) (context)", r => -(r.Codon![0] + r.Codon![1])),
+    };
+    // Mean of sensitivity and specificity at a cut, each gene weighted (a bootstrap resample's multiplicity of its genome).
+    static double WeightedBalanced(bool[] marked, bool[] truth, double[] weight)
+    {
+        double tp = 0, pos = 0, tn = 0, neg = 0;
+        for (int i = 0; i < truth.Length; i++)
+            if (truth[i]) { pos += weight[i]; if (marked[i]) tp += weight[i]; }
+            else { neg += weight[i]; if (!marked[i]) tn += weight[i]; }
+        return (tp / pos + tn / neg) / 2;
+    }
+    static string Precision(bool[] marked, bool[] truth, IEnumerable<int> among)
+    {
+        var picked = among.Where(i => marked[i]).ToList();
+        return picked.Count == 0 ? "" : F(picked.Count(i => truth[i]) / (double)picked.Count);
+    }
+
+    int Side(GeneRow r) => Half(r.Family.ToString(CultureInfo.InvariantCulture)) == Half(r.Phylum) ? Half(r.Phylum) : -1;
+    var positionLines = new List<string> { "Train half,Arm,Cut,Test genomes,Membrane genes,Soluble genes,AUC,Balanced accuracy,CI low,CI high," +
+        "Minus today,Diff CI low,Diff CI high,Marked genes that are membrane,GC low third,GC middle third,GC high third," +
+        "GC high third: marked genes that are membrane,Fingerprint" };
+    string? positionVerdict = null;
+    foreach (int trainHalf in new[] { 0, 1 })
+    {
+        var train = bacteria.Where(r => Side(r) == trainHalf).ToList();
+        var test = bacteria.Where(r => Side(r) == 1 - trainHalf).ToList();
+        var truth = test.Select(r => r.Membrane).ToArray();
+        var genomeIds = test.Select(r => r.Genome!).Distinct().ToArray();
+        var genomeIndex = genomeIds.Select((g, i) => (g, i)).ToDictionary(p => p.g, p => p.i);
+        var geneGenome = test.Select(r => genomeIndex[r.Genome!]).ToArray();
+        var ones = Enumerable.Repeat(1.0, test.Count).ToArray();
+        var cuts = positionArms.Select(a => BalancedThreshold(train.Select(a.Score).ToArray(), train.Select(r => r.Membrane).ToArray()).Threshold).ToArray();
+        var scores = positionArms.Select(a => test.Select(a.Score).ToArray()).ToArray();
+        var marked = positionArms.Select((_, a) => scores[a].Select(s => s >= cuts[a]).ToArray()).ToArray();
+        var point = positionArms.Select((_, a) => WeightedBalanced(marked[a], truth, ones)).ToArray();
+        var boot = positionArms.Select(_ => new double[resamples]).ToArray();
+        Parallel.For(0, resamples, r =>
+        {
+            var rng = new Random(seed + r);
+            var multiplicity = new double[genomeIds.Length];
+            for (int i = 0; i < genomeIds.Length; i++) multiplicity[rng.Next(genomeIds.Length)]++;
+            var weight = geneGenome.Select(g => multiplicity[g]).ToArray();
+            for (int a = 0; a < positionArms.Length; a++) boot[a][r] = WeightedBalanced(marked[a], truth, weight);
+        });
+        var thirds = Enumerable.Range(0, 3).Select(t => Enumerable.Range(0, test.Count).Where(i => Tertile(test[i]) == t).ToArray()).ToArray();
+        for (int a = 0; a < positionArms.Length; a++)
+        {
+            var (low, high) = Interval(boot[a]);
+            var (diffLow, diffHigh) = Interval(boot[a].Select((v, r) => v - boot[0][r]).ToArray());
+            var byThird = thirds.Select(t => WeightedBalanced(t.Select(i => marked[a][i]).ToArray(), t.Select(i => truth[i]).ToArray(),
+                Enumerable.Repeat(1.0, t.Length).ToArray())).ToArray();
+            positionLines.Add(string.Join(",", trainHalf == 0 ? "A" : "B", positionArms[a].Name, F(cuts[a]), genomeIds.Length, truth.Count(t => t),
+                truth.Count(t => !t), F(SimpleAuc(scores[a], truth)), F(point[a]), F(low), F(high), F(point[a] - point[0]), F(diffLow), F(diffHigh),
+                Precision(marked[a], truth, Enumerable.Range(0, test.Count)), F(byThird[0]), F(byThird[1]), F(byThird[2]),
+                Precision(marked[a], truth, thirds[2]), positionFingerprint));
+            if (trainHalf == 0 && a == 1)
+            {
+                bool pass = point[1] >= point[0] + 0.01 && diffLow > 0 && byThird.All(b => b >= tertileRule);
+                positionVerdict = (pass ? "PASS" : "STOP") + $": position 2 balanced accuracy {F(point[1])} against today's {F(point[0])} " +
+                    $"(difference {F(point[1] - point[0])}, CI {F(diffLow)} to {F(diffHigh)}); GC thirds {string.Join(" / ", byThird.Select(F))} " +
+                    "(rule: >= today + 0.010, CI above 0, every third >= 0.800)";
+            }
+        }
+    }
+    positionLines.Add("");
+    foreach (var arm in positionArms)
+    {
+        var (cut, accuracy) = BalancedThreshold(bacteria.Select(arm.Score).ToArray(), bacteria.Select(r => r.Membrane).ToArray());
+        positionLines.Add($"In-sample (as C2),{arm.Name},{F(cut)},balanced accuracy {F(accuracy)}," +
+            $"AUC {F(SimpleAuc(bacteria.Select(arm.Score).ToArray(), bacteria.Select(r => r.Membrane).ToArray()))}");
+    }
+    positionLines.Add($"GC thirds,genome GC edges {F(gcEdges[0])} and {F(gcEdges[1])}");
+    positionLines.Add($"Verdict (train A),{positionVerdict}");
+    File.WriteAllLines($"{prefix}_CodonPosition.csv", positionLines);
+    foreach (var line in positionLines) Console.WriteLine(line);
+    return;
 }
 
 if (transfer)
@@ -281,20 +399,16 @@ if (transfer)
     foreach (var (id, kind, names) in records)
     {
         if (!names.Any(n => nameClass.ContainsKey(n))) continue;
-        var profile = await GeneProfiles.ReadAsync(liveSource, id);
-        if (profile is null) continue;
+        if (await GeneProfiles.ReadRebuiltAsync(liveSource, id) is not var (profile, codon)) continue;
         if (profile.Genes.Count != names.Length) { mismatched++; continue; }
         for (int g = 0; g < names.Length; g++)
         {
             if (!nameClass.TryGetValue(names[g], out var label)) continue;
             var gene = profile.Genes[g];
             if (gene.WindowCount == 0) continue;
-            var windows = profile.WindowsOf(g);
-            var mean = new double[ZCurveGeneProfile.FeatureCount];
-            for (int w = 0; w < gene.WindowCount; w++)
-                for (int f = 0; f < mean.Length; f++) mean[f] += windows[w * mean.Length + f] / gene.WindowCount;
+            var (mean, codonMean, windowPeak, windowPeak2) = MeansOf(profile, codon, g);
             liveGenes.Add((kind, new GeneRow(-1, id.ToString(CultureInfo.InvariantCulture), label.Class, mean, Math.Log(gene.Residues), 0,
-                PeakOf(windows, gene.WindowCount)), label.Holin, label.Name));
+                windowPeak, Codon: codonMean, Peak2: windowPeak2, Platform: PlatformScores(codon, g)), label.Holin, label.Name));
         }
     }
     Console.WriteLine($"{liveGenes.Count} labelled genes read; {mismatched} records skipped (name count differs from gene count).");
@@ -322,6 +436,11 @@ if (transfer)
     if (lengthBands)
     {
         LengthBands();
+        return;
+    }
+    if (codonPosition)
+    {
+        CodonArms();
         return;
     }
     if (peak)
@@ -679,6 +798,167 @@ if (transfer)
         foreach (var line in lines) Console.WriteLine(line);
     }
 
+    void CodonArms()
+    {
+        static double Merged(GeneRow g) => -(g.Profile[0] + g.Profile[1]);
+        static double Position2(GeneRow g) => -(g.Codon![ZCurveGeneProfile.FeatureCount] + g.Codon![ZCurveGeneProfile.FeatureCount + 1]);
+        static double MergedPeak(GeneRow g) => g.Peak;
+        static double Position2Peak(GeneRow g) => g.Peak2;
+        var euk = liveGenes.Where(x => x.Kind == "eukaryote" && x.Row.Class != 3).Select(x => x.Row).ToList();
+        var virus = liveGenes.Where(x => x.Kind == "virus" && x.Row.Class != 3).Select(x => x.Row).ToList();
+        var bacteriaRows = groups[0].Genes;
+        var archaeaRows = groups[1].Genes;
+        string[] kingdoms = ["Fungi", "Viridiplantae", "Metazoa"];
+        var lines = new List<string> { "Arm,Score,Group or test part,Train half,Cut,Genomes,Membrane genes,Soluble genes,AUC,AUC CI low,AUC CI high," +
+            "Balanced accuracy,BA CI low,BA CI high,Membrane genes marked,Soluble genes marked,Marked genes that are membrane,Verdict,Run date" };
+        (double Auc, double Balanced)? Line(string arm, string score, string part, string half, double at, List<GeneRow> rows,
+            Func<GeneRow, double> scorer, Func<double, double, string>? verdictOf, bool kingdomPart = false)
+        {
+            int positives = rows.Count(r => r.Membrane), negatives = rows.Count - positives, genomeCount = rows.Select(r => r.Genome ?? r.Phylum).Distinct().Count();
+            if (positives < minPerClass || negatives < minPerClass || genomeCount < (kingdomPart ? 0 : minLiveGenomes))
+            {
+                lines.Add(string.Join(",", arm, score, part, half, F(at), genomeCount, positives, negatives, ",,,,,,,,", "not testable", today));
+                return null;
+            }
+            var scores = rows.Select(scorer).ToArray();
+            var e = Evaluate(rows, scores, at);
+            int tp = rows.Where((r, i) => r.Membrane && scores[i] >= at).Count(), fp = rows.Where((r, i) => !r.Membrane && scores[i] >= at).Count();
+            lines.Add(string.Join(",", arm, score, part, half, F(at), genomeCount, positives, negatives, F(e.Auc), F(e.AucLow), F(e.AucHigh),
+                F(e.Balanced), F(e.BalancedLow), F(e.BalancedHigh), F(e.MembraneMarked), F(e.SolubleMarked), F(tp / (double)Math.Max(1, tp + fp)),
+                verdictOf?.Invoke(e.Auc, e.Balanced) ?? "context", today));
+            return (e.Auc, e.Balanced);
+        }
+        (double Cut, double Auc, double Balanced) OnBacteria(Func<GeneRow, double> scorer)
+        {
+            var scores = bacteriaRows.Select(scorer).ToArray();
+            var truth = bacteriaRows.Select(r => r.Membrane).ToArray();
+            var (at, balanced) = BalancedThreshold(scores, truth);
+            return (at, SimpleAuc(scores, truth), balanced);
+        }
+        var verdicts = new List<string>();
+
+        // Arm 2, archaea: one position-2 cut set on bacteria, the C2 rule. Today's merged cut beside it.
+        var mergedBacteria = OnBacteria(Merged);
+        var position2Bacteria = OnBacteria(Position2);
+        Line("2 archaea", "today: merged mean", "bacteria (reference)", "-", mergedBacteria.Cut, bacteriaRows, Merged, null);
+        Line("2 archaea", "today: merged mean", "archaea", "-", mergedBacteria.Cut, archaeaRows, Merged, null);
+        Line("2 archaea", "position 2 mean", "bacteria (reference)", "-", position2Bacteria.Cut, bacteriaRows, Position2, null);
+        var archaea2 = Line("2 archaea", "position 2 mean", "archaea", "-", position2Bacteria.Cut, archaeaRows, Position2,
+            (auc, b) => auc >= position2Bacteria.Auc - transferTolerance && b >= position2Bacteria.Balanced - transferTolerance ? "PASS" : "no");
+        verdicts.Add($"Arm 2 archaea,{(archaea2 is { } a2 && a2.Auc >= position2Bacteria.Auc - transferTolerance && a2.Balanced >= position2Bacteria.Balanced - transferTolerance ? "PASS: position 2 mean" : "keep the merged mean")}" +
+            $" (bacteria position 2 AUC {F(position2Bacteria.Auc)}, balanced accuracy {F(position2Bacteria.Balanced)} at {F(position2Bacteria.Cut)})");
+
+        // Arm 3, viruses: the peak, today's (merged) and position 2's, each with a cut set on bacteria; margin over the C2 bar.
+        var mergedPeakBacteria = OnBacteria(MergedPeak);
+        var position2PeakBacteria = OnBacteria(Position2Peak);
+        var virusToday = Line("3 viruses", "today: merged peak", "viruses", "-", mergedPeakBacteria.Cut, virus, MergedPeak, null);
+        var virus2 = Line("3 viruses", "position 2 peak", "viruses", "-", position2PeakBacteria.Cut, virus, Position2Peak, null);
+        Line("3 viruses", "position 2 mean", "viruses", "-", position2Bacteria.Cut, virus, Position2, null);
+        if (virusToday is { } vt && virus2 is { } v2)
+        {
+            double marginToday = vt.Balanced - (mergedPeakBacteria.Balanced - transferTolerance);
+            double margin2 = v2.Balanced - (position2PeakBacteria.Balanced - transferTolerance);
+            bool rule2 = v2.Auc >= position2PeakBacteria.Auc - transferTolerance && margin2 >= 0;
+            verdicts.Add($"Arm 3 viruses,{(rule2 && margin2 >= marginToday + 0.01 ? "PASS: position 2 peak" : "keep today's peak")} (margin {F(margin2)} against " +
+                $"today's {F(marginToday)}; AUC {F(v2.Auc)} against bar {F(position2PeakBacteria.Auc - transferTolerance)}; cut {F(position2PeakBacteria.Cut)})");
+        }
+        else verdicts.Add("Arm 3 viruses,not testable");
+
+        // Arm 4, eukaryotes: fitted on half A of the genomes, judged on half B (swapped halves as context).
+        int Side(GeneRow r) => Half(accessionOf[r.Phylum]);
+        Func<GeneRow, double[]> todayFeatures = g => [.. g.Profile, g.LogLength, g.Peak], codonFeatures = g => [.. g.Codon!, g.LogLength, g.Peak2];
+        var judged = new Dictionary<string, List<(string Part, double Balanced, double Needed)>>();
+        foreach (int trainHalf in new[] { 0, 1 })
+        {
+            var train = euk.Where(r => Side(r) == trainHalf).ToList();
+            var test = euk.Where(r => Side(r) != trainHalf).ToList();
+            var trainTruth = train.Select(r => r.Membrane).ToArray();
+            var todayModel = Logistic.Fit(train, todayFeatures);
+            var codonModel = Logistic.Fit(train, codonFeatures);
+            var eukaryoteArms = new (string Name, Func<GeneRow, double> Score, double Needed)[]
+            {
+                ("4a position 2 mean, eukaryote cut", Position2, 0.844),
+                ("4b model on the 27 + ln length + peak2", g => codonModel.Score([g], codonFeatures)[0], 0.879),
+                ("context: today's model, refit here", g => todayModel.Score([g], todayFeatures)[0], double.NaN),
+                ("context: position 2 peak, eukaryote cut", Position2Peak, double.NaN),
+                ("context: merged mean, eukaryote cut", Merged, double.NaN),
+            };
+            foreach (var (name, scorer, needed) in eukaryoteArms)
+            {
+                double at = BalancedThreshold(train.Select(scorer).ToArray(), trainTruth).Threshold;
+                foreach (var (part, rows) in new[] { ("eukaryotes", test) }.Concat(kingdoms.Select(k => (k, test.Where(r => kingdomOf[r.Phylum] == k).ToList()))))
+                {
+                    double bar = part == "eukaryotes" ? needed : tertileRule;
+                    bool rule = !double.IsNaN(needed) && trainHalf == 0;
+                    var result = Line("4 eukaryotes", name, part, trainHalf == 0 ? "A" : "B", at, rows, scorer,
+                        rule ? (_, b) => b >= bar ? $"meets {F(bar)}" : $"FAILS {F(bar)}" : null, kingdomPart: part != "eukaryotes");
+                    if (rule && result is { } r) (judged.TryGetValue(name, out var list) ? list : judged[name] = []).Add((part, r.Balanced, bar));
+                }
+            }
+        }
+        bool Passes(string name) => judged.TryGetValue(name, out var list) && list.Any(p => p.Part == "eukaryotes") && list.All(p => p.Balanced >= p.Needed);
+        string Detail(string name) => judged.TryGetValue(name, out var list) ? string.Join("; ", list.Select(p => $"{p.Part} {F(p.Balanced)} (bar {F(p.Needed)})")) : "not testable";
+        verdicts.Add($"Arm 4 eukaryotes,{(Passes("4a position 2 mean, eukaryote cut") ? "PASS 4a: one position-2 cut replaces the model"
+            : Passes("4b model on the 27 + ln length + peak2") ? "PASS 4b: the model refit on the 27 replaces today's" : "keep today's model")}" +
+            $" (4a {Detail("4a position 2 mean, eukaryote cut")}; 4b {Detail("4b model on the 27 + ln length + peak2")})");
+
+        lines.Add("");
+        lines.AddRange(verdicts);
+
+        // For shipping (2026-12-04, the author chose (b) for eukaryotes): GeneProfiles' constants and the numbers the record page's hint
+        // quotes. Bacteria and archaea at position 2's bacterial cut, viruses at peak2's, eukaryotes at the model refitted on every named
+        // eukaryote gene, written as plain weights on [27 means, ln residues, peak2] with the intercept shifted so the cut is 0.
+        string Shares(List<GeneRow> rows, Func<GeneRow, double> scorer, double at)
+        {
+            int tp = rows.Count(r => r.Membrane && scorer(r) >= at), fp = rows.Count(r => !r.Membrane && scorer(r) >= at);
+            int positives = rows.Count(r => r.Membrane), negatives = rows.Count - positives;
+            return $"membrane marked {F(tp / (double)positives)}, soluble marked {F(fp / (double)negatives)}, marked that are membrane {F(tp / (double)Math.Max(1, tp + fp))}";
+        }
+        // A fitted cut is one gene's own score, so that gene sits on it and a rounding-level difference (the platform sums in another
+        // order, 2e-16) can move it across. Shipped cuts are the midpoint to the next lower score seen: the same genes marked, no tie.
+        static double Midpoint(IEnumerable<double> scores, double at) => (at + scores.Where(s => s < at).DefaultIfEmpty(at).Max()) / 2;
+        double shipCut = Midpoint(bacteriaRows.Select(Position2), position2Bacteria.Cut);
+        double shipPeakCut = Midpoint(bacteriaRows.Select(Position2Peak), position2PeakBacteria.Cut);
+        lines.Add("");
+        lines.Add($"Ship bacteria and archaea,-(x2 + y2) mean >= {shipCut.ToString("R", CultureInfo.InvariantCulture)} (fitted {F(position2Bacteria.Cut)}); bacteria balanced accuracy " +
+            $"{F(position2Bacteria.Balanced)} ({Shares(bacteriaRows, Position2, shipCut)}); archaea ({Shares(archaeaRows, Position2, shipCut)})");
+        var shipGc = bacteriaRows.Select(r => r.Gc).Order().ToArray();
+        double[] shipEdges = [shipGc[shipGc.Length / 3], shipGc[2 * shipGc.Length / 3]];
+        for (int t = 0; t < 3; t++)
+        {
+            var part = bacteriaRows.Where(r => t == 0 ? r.Gc < shipEdges[0] : t == 1 ? r.Gc >= shipEdges[0] && r.Gc < shipEdges[1] : r.Gc >= shipEdges[1]).ToList();
+            lines.Add($"Ship bacteria GC third {t + 1},{Shares(part, Position2, shipCut)}; today's merged cut: {Shares(part, Merged, mergedBacteria.Cut)}");
+        }
+        lines.Add($"Ship viruses,peak2 >= {shipPeakCut.ToString("R", CultureInfo.InvariantCulture)} (fitted {F(position2PeakBacteria.Cut)}); {Shares(virus, Position2Peak, shipPeakCut)}; " +
+            $"today: {Shares(virus, MergedPeak, mergedPeakBacteria.Cut)}");
+        var allModel = Logistic.Fit(euk, codonFeatures);
+        var allScores = allModel.Score(euk, codonFeatures);
+        var (allCut, allBalanced) = BalancedThreshold(allScores, euk.Select(r => r.Membrane).ToArray());
+        double shipModelCut = Midpoint(allScores, allCut);
+        var weights = allModel.RawWeights();
+        weights[0] -= shipModelCut;
+        double weightCheck = euk.Select((r, i) => Math.Abs(weights[0] + codonFeatures(r).Select((v, j) => weights[j + 1] * v).Sum() - (allScores[i] - shipModelCut))).Max();
+        double ShippedScore(GeneRow r) => weights[0] + codonFeatures(r).Select((v, j) => weights[j + 1] * v).Sum();
+        lines.Add($"Ship eukaryotes,{euk.Count} genes; balanced accuracy {F(allBalanced)} at 0 (fitted on all); {Shares(euk, ShippedScore, 0)}; " +
+            $"largest weight-form difference {weightCheck:E1}; {weights.Length} weights " + string.Join(" ", weights.Select(w => w.ToString("R", CultureInfo.InvariantCulture))));
+
+        // The platform against this script, gene by gene: GeneProfiles' scores and constants (as shipped) against the script's scores and
+        // this run's cuts. Every mark must agree.
+        string Agreement(string part, List<GeneRow> rows, int platformScore, Func<GeneRow, double> scriptScore, double platformCut, double scriptCut)
+        {
+            double largest = rows.Max(r => Math.Abs(r.Platform![platformScore] - scriptScore(r)));
+            int differ = rows.Count(r => (r.Platform![platformScore] >= platformCut) != (scriptScore(r) >= scriptCut));
+            return $"Platform check {part},{rows.Count} genes; largest score difference {largest:E1}; marks differing {differ}";
+        }
+        lines.Add("");
+        lines.Add(Agreement("bacteria", bacteriaRows, 0, Position2, GeneProfiles.MembraneLikeCut, shipCut));
+        lines.Add(Agreement("archaea", archaeaRows, 0, Position2, GeneProfiles.MembraneLikeCut, shipCut));
+        lines.Add(Agreement("viruses", virus, 1, Position2Peak, GeneProfiles.MembraneLikePeakCut, shipPeakCut));
+        lines.Add(Agreement("eukaryotes", euk, 2, ShippedScore, 0, 0));
+        File.WriteAllLines($"{prefix}_CodonArms.csv", lines);
+        foreach (var line in lines) Console.WriteLine(line);
+    }
+
     (double Auc, double AucLow, double AucHigh, double Balanced, double BalancedLow, double BalancedHigh, double MembraneMarked, double SolubleMarked)
         Evaluate(List<GeneRow> rows, double[] scores, double at)
     {
@@ -720,18 +1000,14 @@ int used = 0;
 foreach (var genome in genomes)
 {
     if (used == maxGenomes) break;
-    var profile = await GeneProfiles.ReadAsync(dataSource, genome.Id);
-    if (profile is null || profile.Genes.Count == 0) continue;
+    if (await GeneProfiles.ReadRebuiltAsync(dataSource, genome.Id) is not var (profile, codon) || profile.Genes.Count == 0) continue;
     used++;
     for (int g = 0; g < profile.Genes.Count; g++)
     {
         var gene = profile.Genes[g];
         if (gene.Family == ZCurveGeneProfile.NoFamily || !labels.TryGetValue(gene.Family, out var label) || gene.WindowCount == 0) continue;
-        var windows = profile.WindowsOf(g);
-        var mean = new double[ZCurveGeneProfile.FeatureCount];
-        for (int w = 0; w < gene.WindowCount; w++)
-            for (int f = 0; f < mean.Length; f++) mean[f] += windows[w * mean.Length + f] / gene.WindowCount;
-        genes.Add(new GeneRow(gene.Family, genome.Gtdb!.Phylum!, label.Class, mean, Math.Log(gene.Residues), genome.Gc));
+        var (mean, codonMean, _, _) = MeansOf(profile, codon, g);
+        genes.Add(new GeneRow(gene.Family, genome.Gtdb!.Phylum!, label.Class, mean, Math.Log(gene.Residues), genome.Gc, Codon: codonMean));
     }
 }
 Console.WriteLine($"{used} genomes, {genes.Count} labelled genes: " + string.Join(", ", classNames.Select((n, c) =>
@@ -857,6 +1133,32 @@ static void WritePlotFiles(string prefix, List<GeneRow> genes, Dictionary<int, (
     File.WriteAllLines($"{prefix}_Histogram.csv", histogram);
 }
 
+// A gene's 9 numbers (rebuilt from the codon layer, as the marks read them since 2026-12-03) and its 27 codon numbers, each averaged
+// over its windows, and its peak window. Since migration 0027 GeneProfiles.ReadAsync gives the 27, so reading it with the 9-number
+// stride, as this script did before, would average the wrong numbers.
+static (double[] Mean, double[] Codon, double Peak, double Peak2) MeansOf(ZCurveGeneProfile profile, ZCurveCodonProfile codon, int g)
+{
+    int count = profile.Genes[g].WindowCount;
+    var windows = profile.WindowsOf(g);
+    var codonWindows = codon.WindowsOf(g);
+    var mean = new double[ZCurveGeneProfile.FeatureCount];
+    var codonMean = new double[ZCurveCodonProfile.FeatureCount];
+    double peak2 = double.NegativeInfinity;
+    for (int w = 0; w < count; w++)
+    {
+        for (int f = 0; f < mean.Length; f++) mean[f] += windows[w * mean.Length + f] / count;
+        for (int f = 0; f < codonMean.Length; f++) codonMean[f] += codonWindows[w * codonMean.Length + f] / count;
+        // Position 2's x and y means sit at 9 and 10 of each window's 27.
+        peak2 = Math.Max(peak2, -(codonWindows[w * codonMean.Length + 9] + codonWindows[w * codonMean.Length + 10]));
+    }
+    return (mean, codonMean, PeakOf(windows, count), peak2);
+}
+
+// What the platform computes for the gene (GeneProfiles since 2026-12-04): the mean, the peak and the eukaryote model's score, to check
+// against the script's own (CodonArms).
+static double[] PlatformScores(ZCurveCodonProfile codon, int g) =>
+    [GeneProfiles.MembraneScore(codon, g, "mean"), GeneProfiles.MembraneScore(codon, g, "peak"), GeneProfiles.MembraneScore(codon, g, "model")];
+
 static double PeakOf(double[] windows, int count)
 {
     double peak = double.NegativeInfinity;
@@ -925,8 +1227,10 @@ static double Auc(double[] scores, int[] order, bool[] truth, double[] weight)
 }
 
 // Peak: the most hydrophobic window's -(P0 x + P0 y). Genome: the record, for bootstraps over genomes (live rows keep it in Phylum).
+// Codon: the gene's 27 codon-layer numbers averaged over its windows (position 1's 9, position 2's 9, the 9 pairs). Peak2: the most
+// hydrophobic window's -(x2 + y2), codon position 2 alone.
 internal sealed record GeneRow(int Family, string Phylum, int Class, double[] Profile, double LogLength, double Gc, double Peak = double.NaN,
-    string? Genome = null)
+    string? Genome = null, double[]? Codon = null, double Peak2 = double.NaN, double[]? Platform = null)
 {
     public bool Membrane => Class == 0;
 }

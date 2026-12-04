@@ -150,11 +150,12 @@ namespace SequencePlatform.Tests
             Assert.That(listed[0].GetProperty("product").GetString(), Is.EqualTo("test gyrase"));
             Assert.That(listed[1].GetProperty("strand").GetString(), Is.EqualTo("Reverse"));
             Assert.That(list.GetProperty("meanWindow").EnumerateArray().Select(v => v.GetProperty("value").GetDouble()), Is.EqualTo(profile.MeanWindow()).Within(1e-9));
-            // Each gene's hydropathy is -(x + y) of its window means, averaged over its windows; a bacterium also gets the membrane-like cut.
+            // Each gene's hydropathy is codon position 2's -(x + y) window mean (numbers 9 and 10 of the stored 27), averaged over its
+            // windows; a bacterium also gets the membrane-like cut.
             double Hydropathy(int gene)
             {
-                var w = profile.WindowsOf(gene);
-                return Enumerable.Range(0, w.Length / 9).Average(k => -(w[9 * k] + w[9 * k + 1]));
+                var w = codon.WindowsOf(gene);
+                return Enumerable.Range(0, w.Length / 27).Average(k => -(w[27 * k + 9] + w[27 * k + 10]));
             }
             Assert.That(listed.Select(g => g.GetProperty("hydropathy").GetDouble()), Is.EqualTo(Enumerable.Range(0, 3).Select(Hydropathy)).Within(0.0005));
             Assert.That(list.GetProperty("membraneLikeCut").GetDouble(), Is.EqualTo(GeneProfiles.MembraneLikeCut));
@@ -222,7 +223,7 @@ namespace SequencePlatform.Tests
             Assert.That(list.GetProperty("genes").EnumerateArray().All(g => g.TryGetProperty("hydropathy", out _)), Is.True);
             Assert.That((list.GetProperty("membraneRule").GetString(), list.GetProperty("membraneLikeCut").GetDouble()), Is.EqualTo(("model", 0.0)),
                 "eukaryotes: the model on the whole profile, membrane-like from 0");
-            var stored = (await GeneProfiles.ReadRebuiltAsync(ThrowawayDatabase.DataSource, id))!.Value.Profile;
+            var stored = (await GeneProfiles.ReadAsync(ThrowawayDatabase.DataSource, id))!;
             Assert.That(list.GetProperty("genes").EnumerateArray().Select(g => g.GetProperty("membraneScore").GetDouble()),
                 Is.EqualTo(Enumerable.Range(0, 3).Select(i => GeneProfiles.MembraneScore(stored, i, "model"))).Within(0.0005));
 

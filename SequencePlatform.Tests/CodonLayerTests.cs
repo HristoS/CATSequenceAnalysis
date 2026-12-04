@@ -183,7 +183,7 @@ namespace SequencePlatform.Tests
             }
             var list = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes"))!;
             Assert.That(list.GetProperty("genes").EnumerateArray().Select(g => g.GetProperty("hydropathy").GetDouble()),
-                Is.EqualTo(Enumerable.Range(0, 2).Select(g => GeneProfiles.Hydropathy(codon.ToGeneProfile(), g))).Within(0.0005), "hydropathy from the rebuilt numbers");
+                Is.EqualTo(Enumerable.Range(0, 2).Select(g => GeneProfiles.Hydropathy(codon, g))).Within(0.0005), "hydropathy from codon position 2");
             // Gene matching on the codon score: the same genes in another record pair one to one.
             var (twin, _, _) = await StoreAsync(provider, "twin", genes.Select((g, i) => (g, i == 1, 90 + i)).ToList());
             for (int g = 0; g < 2; g++)

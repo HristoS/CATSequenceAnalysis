@@ -21,8 +21,8 @@
   --body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
   --control-h: 34px;
-  --page-max: 1440px;
-  --gutter: 24px;
+  --page-max: 1920px;
+  --gutter: 16px;
   color-scheme: light;
 }
 
@@ -53,7 +53,7 @@ code, .mono { font-family: var(--mono); font-size: 13px; }
 .topbar nav a:hover { background: var(--hover); }
 .topbar nav a[aria-current="page"] { background: var(--ink); color: var(--panel); }
 
-.page { max-width: var(--page-max); margin: 0 auto; padding: 24px var(--gutter) 48px; display: grid; gap: 16px; }
+.page { max-width: var(--page-max); margin: 0 auto; padding: 16px var(--gutter) 40px; display: grid; gap: 14px; }
 .page > * { min-width: 0; }
 .lede { color: var(--ink-2); max-width: 80ch; margin: 0; }
 .hint { color: var(--muted); font-size: 13px; }
@@ -99,7 +99,7 @@ button:focus-visible, .button:focus-visible, a:focus-visible, input:focus-visibl
 .segmented button { border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); padding: 0 10px; min-height: 28px; }
 .segmented button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
 
-.panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 14px; min-width: 0; }
+.panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 12px; min-width: 0; }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 14px; align-items: start; }
 
 .tablewrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; }
@@ -136,8 +136,13 @@ tr.row.picked td { background: var(--hover); font-weight: 600; }
 /* The codon strip's block headings (position 1, position 2, pairs): a row spanning the grid. */
 .heat .heatblock { grid-column: 1 / -1; margin-top: 6px; padding-bottom: 1px; border-bottom: 1px solid var(--rule); color: var(--ink-2); font-weight: 600; }
 
-.compare-legend { margin-bottom: 14px; align-items: center; }
-.compare-legend .chip { display: inline-flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 10px; }
+/* Three equal cells with the page's 16 px gaps, so the chips line up with the genes list (a third) and the views below. */
+/* .legend (a flex row) is defined later with the same weight, so this names both classes to win. */
+.legend.compare-legend { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 14px; align-items: center; }
+.compare-legend .chip { display: flex; align-items: center; gap: 8px; min-width: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 10px; }
+.compare-legend .chipname { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compare-legend .chip > span.hint { flex: none; white-space: nowrap; }
+.compare-legend .chip > a.hint { margin-left: auto; flex: none; }
 .compare-legend .swatch { width: 18px; height: 18px; min-height: 0; padding: 0; border-radius: 4px; border: 2px solid var(--swatch); background: var(--swatch); cursor: pointer; }
 .compare-legend .swatch[aria-pressed="false"] { background: transparent; }
 .compare-legend form.inline { display: inline-flex; gap: 6px; }
@@ -146,7 +151,8 @@ tr.row.picked td { background: var(--hover); font-weight: 600; }
 .bar.gbar { grid-template-columns: 110px minmax(0, 1fr); }
 .gtracks { display: grid; gap: 1px; }
 .gtracks .track { height: 6px; }
-.genepicks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px 14px; margin: 12px 0; align-items: start; }
+/* One record's gene picker per row, so each select has the list's full width for the gene's name. */
+.genepicks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 12px 0; align-items: start; }
 .genepick { align-content: start; }
 .pickrow { display: flex; gap: 6px; min-width: 0; }
 .pickrow select { flex: 1; width: auto; }
@@ -237,7 +243,7 @@ figure { margin: 0; }
 }
 
 @media (max-width: 600px) {
-  :root { --gutter: 16px; }
+  :root { --gutter: 12px; }
   .brand { flex: 1; }
   .topbar nav { order: 3; flex-basis: 100%; }
 }
@@ -293,7 +299,8 @@ th .help { margin-left: 4px; }
 .filterbar .field .range input { width: 8em; }
 
 /* G5: a list beside the views it drives; the views stay in view while the list scrolls. */
-.workspace { display: grid; grid-template-columns: minmax(340px, 360px) minmax(0, 1fr); gap: 16px; align-items: start; }
+/* List a third of the page, lined up with the first of three summary panels above it (same 16 px gaps); views the other two thirds. */
+.workspace { display: grid; grid-template-columns: max(390px, calc((100% - 32px) / 3)) minmax(0, 1fr); gap: 16px; align-items: start; }
 .workspace.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .wslist, .wsviews { display: grid; gap: 16px; align-content: start; min-width: 0; }
 .wsviews { position: sticky; top: 12px; }
@@ -309,7 +316,8 @@ th .help { margin-left: 4px; }
 .panelbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 10px; }
 .panelbar h2 { margin: 0; display: flex; align-items: center; gap: 6px; }
 .panelactions { display: flex; flex-wrap: wrap; gap: 8px; }
-.summarygrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; align-items: start; }
+/* At most three per row, so the first column lines up with a workspace's list (a third) below. */
+.summarygrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(max(360px, calc((100% - 32px) / 3)), 100%), 1fr)); gap: 16px; align-items: start; }
 
 /* The records chosen for comparison stay at the bottom of the screen while the list scrolls. */
 .chosen.tray { position: sticky; bottom: 12px; z-index: 4; margin: 0; box-shadow: 0 6px 20px rgba(0, 0, 0, .14); }
@@ -366,6 +374,12 @@ td.clip { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-spa
 .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
 .methodbadge { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--rule); color: var(--ink-2); }
 .methodbadge.zcurve { border-color: var(--accent); color: var(--accent); }
+/* The genes table fits its list column: a one-character strand column, and long product names break rather than widen the table. */
+table.genetable th, table.genetable td { padding-left: 6px; padding-right: 6px; }
+table.genetable .genemark { padding: 1px 6px; }
+table.genetable th.strand, table.genetable td.strand { padding-left: 3px; padding-right: 3px; text-align: center; }
+table.genetable td.product { overflow-wrap: anywhere; }
+table.genetable .seqname { display: block; font-size: 11px; color: var(--muted); }
 .genemark { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--p1); color: var(--p1); white-space: nowrap; }
 .methodnote.zcurve { border-left: 4px solid var(--accent); }
 .methodnote p, .summarygrid p { max-width: 90ch; }
@@ -397,6 +411,8 @@ td.clip { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-spa
 .chart .row { outline: none; }
 .chart .row:hover .mark, .chart .row:focus .mark { stroke: var(--ink); stroke-width: 1.5; }
 .legend .dash { width: 16px; height: 0; border-top: 2px dashed var(--muted); display: inline-block; }
+/* The compare page's Apart legend: the canvas's own dash patterns, round caps and all. */
+.legend .dashsample line { stroke: var(--ink-2); stroke-width: 2; stroke-linecap: round; }
 table.csv td, table.csv th { white-space: nowrap; }
 table.csv.pairs td, table.csv.pairs th { white-space: normal; text-align: left; font-weight: normal; }
 table.csv.pairs th { color: var(--ink-2); max-width: 46ch; }

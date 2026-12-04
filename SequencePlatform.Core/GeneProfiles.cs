@@ -43,37 +43,46 @@ namespace SequencePlatform.Core
             ("z curvature", "whether z bulges or dips in the window's middle (Legendre P2, scaled)"),
         ];
 
-        /// <summary>
-        /// The -(x + y) mean above which a bacterial or archaeal gene's profile is membrane-like (2026-11-22,
-        /// scripts/platform-checks/gene_class_check.cs --transfer, results/README.md section 2): the best balanced accuracy for membrane
-        /// against soluble genes over 736,651 genes of 1,000 bacteria labelled by family name (0.894). It holds in archaea (0.918) and in
-        /// every third of bacterial GC (0.879-0.903), but marks 13% of soluble genes in GC-rich bacteria against 3% in GC-poor ones.
-        /// </summary>
-        public const double MembraneLikeCut = 0.038;
+        // Where codon position 2's 9 numbers start in each window of the codon layer (ZCurveCodonProfile: position 1's 9, then position 2's).
+        private const int position2 = ZCurveGeneProfile.FeatureCount;
 
         /// <summary>
-        /// The <see cref="HydropathyPeak"/> above which a virus gene is membrane-like (2026-11-23, gene_class_check.cs --transfer --live
-        /// --peak): set on the same bacteria, it gives viruses AUC 0.898 and balanced accuracy 0.844 (genes named by their own names,
-        /// membrane mostly holins), where the mean gave 0.640.
+        /// The <see cref="Hydropathy"/> (codon position 2's -(x + y) mean) above which a bacterial or archaeal gene's profile is
+        /// membrane-like (2026-12-04, scripts/platform-checks/gene_class_check.cs --codon-position and --transfer --live --codon-position,
+        /// results/README.md section 2): the best balanced accuracy for membrane against soluble genes over 736,651 genes of 1,000 bacteria
+        /// labelled by family name, 0.930 (held out by family and phylum 0.913, against 0.871 for positions 1 and 2 merged, the rule before).
+        /// Archaea 0.945. GC-rich bacteria: 8.5% of soluble genes marked (13.8% before), 2.6% in GC-poor ones. Like every shipped cut,
+        /// the midpoint between the fitted cut (one gene's own score) and the next lower score seen, so no gene sits on it and the
+        /// platform's summing order (2e-16 from the script's) can't move one across: the script and the platform then agree on every gene.
         /// </summary>
-        public const double MembraneLikePeakCut = 0.168;
+        public const double MembraneLikeCut = 0.19108746048283703;
 
         /// <summary>
-        /// The eukaryote membrane score's weights (2026-11-23, gene_class_check.cs --transfer --live --peak, arm 3, refitted on 220,376
-        /// named genes of 96 NCBI eukaryotes): intercept, then the 9 window features averaged over the gene's windows
-        /// (<see cref="Features"/> order), ln residues and <see cref="HydropathyPeak"/>. Membrane-like from 0. Held out by genome it
-        /// reached balanced accuracy 0.869 (plants 0.861, animals 0.902), where one -(x + y) cut reached 0.843.
+        /// The <see cref="HydropathyPeak"/> above which a virus gene is membrane-like (2026-12-04, gene_class_check.cs --transfer --live
+        /// --codon-position): set on the same bacteria, it gives viruses AUC 0.943 and balanced accuracy 0.908 (genes named by their own
+        /// names, membrane mostly holins), against 0.844 for the merged peak, the rule before.
+        /// </summary>
+        public const double MembraneLikePeakCut = 0.41807032902343433;
+
+        /// <summary>
+        /// The eukaryote membrane score's weights (2026-12-04, gene_class_check.cs --transfer --live --codon-position, arm 4b, refitted on
+        /// 220,376 named genes of NCBI eukaryotes): intercept, then the codon layer's 27 numbers averaged over the gene's windows
+        /// (<see cref="ZCurveCodonProfile"/> order), ln residues and <see cref="HydropathyPeak"/>. Membrane-like from 0. Held out by genome
+        /// it reached balanced accuracy 0.910 (plants 0.910, animals 0.933), against 0.869 for the model on the merged 9 numbers before.
         /// </summary>
         private static readonly double[] eukaryoteMembraneWeights =
         [
-            -7.8418721949496835, -12.85687249335593, -16.64457695432388, -2.7839683578536145, -4.775443037248389, -1.9453241543375637,
-            -1.9896651686498772, 1.8862252857344113, 2.592405494052271, 1.1823139258183804, 1.1744764260448965, 3.8047062026757734,
+            -12.009424006522003, 3.5038589817073067, 0.7290694966207344, -4.030355674277308, -2.2856664367240387, -0.6768422239682751,
+            -0.9422382436485117, 0.8654586422265979, 0.4683688097935729, 1.6198956981844637, -7.798058993668726, -4.88500335466411,
+            -0.5258046844760258, -1.8463980566447458, -1.1863484869821321, -0.9619199391271237, 0.7383654523265514, 2.25859082778448,
+            0.09029521358572003, -2.2187176747960486, -1.2455212384700685, 10.215629191268146, -0.08425491361954235, -4.120475961368705,
+            -4.0450199473658985, 7.441812666042206, -3.6021920903592886, 0.4449388453357509, 1.4411570153652138, 4.791346890519677,
         ];
 
         /// <summary>
         /// How a record's genes are judged membrane-like, by the record's kind, each the best rule its check found; null for kinds that
-        /// weren't tested (plasmids and the rest). <c>Score</c> names what <see cref="MembraneScore"/> returns: "mean" (the mean -(x + y),
-        /// <see cref="Hydropathy"/>), "peak" (<see cref="HydropathyPeak"/>) or "model" (the eukaryote weights).
+        /// weren't tested (plasmids and the rest). <c>Score</c> names what <see cref="MembraneScore"/> returns: "mean" (codon position 2's
+        /// mean -(x + y), <see cref="Hydropathy"/>), "peak" (<see cref="HydropathyPeak"/>) or "model" (the eukaryote weights).
         /// </summary>
         public static (string Score, double Cut)? MembraneRule(string kind) => kind switch
         {
@@ -84,7 +93,7 @@ namespace SequencePlatform.Core
         };
 
         /// <summary>The gene's score under <see cref="MembraneRule"/>'s score name: membrane-like at or above the rule's cut.</summary>
-        public static double MembraneScore(ZCurveGeneProfile profile, int gene, string score) => score switch
+        public static double MembraneScore(ZCurveCodonProfile profile, int gene, string score) => score switch
         {
             "mean" => Hydropathy(profile, gene),
             "peak" => HydropathyPeak(profile, gene),
@@ -92,43 +101,49 @@ namespace SequencePlatform.Core
             _ => throw new ArgumentOutOfRangeException(nameof(score), score, "mean, peak or model"),
         };
 
-        private static double EukaryoteMembraneScore(ZCurveGeneProfile profile, int gene)
+        private static double EukaryoteMembraneScore(ZCurveCodonProfile profile, int gene)
         {
+            const int features = ZCurveCodonProfile.FeatureCount;
             var windows = profile.WindowsOf(gene);
-            int count = windows.Length / ZCurveGeneProfile.FeatureCount;
+            int count = windows.Length / features;
             if (count == 0) return eukaryoteMembraneWeights[0];
             double score = eukaryoteMembraneWeights[0];
-            for (int f = 0; f < ZCurveGeneProfile.FeatureCount; f++)
+            for (int f = 0; f < features; f++)
             {
                 double sum = 0;
-                for (int w = 0; w < count; w++) sum += windows[w * ZCurveGeneProfile.FeatureCount + f];
+                for (int w = 0; w < count; w++) sum += windows[w * features + f];
                 score += eukaryoteMembraneWeights[f + 1] * sum / count;
             }
-            return score + eukaryoteMembraneWeights[ZCurveGeneProfile.FeatureCount + 1] * Math.Log(profile.Genes[gene].Residues)
-                + eukaryoteMembraneWeights[ZCurveGeneProfile.FeatureCount + 2] * HydropathyPeak(profile, gene);
+            return score + eukaryoteMembraneWeights[features + 1] * Math.Log(profile.Genes[gene].Residues)
+                + eukaryoteMembraneWeights[features + 2] * HydropathyPeak(profile, gene);
         }
 
         /// <summary>
-        /// A gene's -(x + y) window mean averaged over its windows: how water-repelling its protein is, read from codon positions 1 and 2
-        /// (x + y tracks Kyte-Doolittle hydropathy at r = -0.84 per window). Compared with <see cref="MembraneLikeCut"/>.
+        /// A gene's codon position 2 -(x + y) window mean averaged over its windows: how water-repelling its protein is. The second base
+        /// fixes most of an amino acid's hydropathy (x + y at position 2 tracks Kyte-Doolittle at r = -0.86 over the 20 amino acids);
+        /// position 1 carries little of it, so merging the two diluted the mark (gene_class_check.cs --codon-position, 2026-12-04).
+        /// Compared with <see cref="MembraneLikeCut"/>.
         /// </summary>
-        public static double Hydropathy(ZCurveGeneProfile profile, int gene)
+        public static double Hydropathy(ZCurveCodonProfile profile, int gene)
         {
             var windows = profile.WindowsOf(gene);
-            int count = windows.Length / ZCurveGeneProfile.FeatureCount;
+            int count = windows.Length / ZCurveCodonProfile.FeatureCount;
             double sum = 0;
-            for (int w = 0; w < count; w++) sum -= windows[w * ZCurveGeneProfile.FeatureCount] + windows[w * ZCurveGeneProfile.FeatureCount + 1];
+            for (int w = 0; w < count; w++) sum -= windows[w * ZCurveCodonProfile.FeatureCount + position2] + windows[w * ZCurveCodonProfile.FeatureCount + position2 + 1];
             return count == 0 ? 0 : sum / count;
         }
 
-        /// <summary>The most water-repelling window's -(x + y): a short gene's 5 windows can isolate one membrane helix, as in holins.</summary>
-        public static double HydropathyPeak(ZCurveGeneProfile profile, int gene)
+        /// <summary>
+        /// The most water-repelling window's codon position 2 -(x + y): a short gene's 5 windows can isolate one membrane helix, as in
+        /// holins.
+        /// </summary>
+        public static double HydropathyPeak(ZCurveCodonProfile profile, int gene)
         {
             var windows = profile.WindowsOf(gene);
-            int count = windows.Length / ZCurveGeneProfile.FeatureCount;
+            int count = windows.Length / ZCurveCodonProfile.FeatureCount;
             double peak = double.NegativeInfinity;
             for (int w = 0; w < count; w++)
-                peak = Math.Max(peak, -(windows[w * ZCurveGeneProfile.FeatureCount] + windows[w * ZCurveGeneProfile.FeatureCount + 1]));
+                peak = Math.Max(peak, -(windows[w * ZCurveCodonProfile.FeatureCount + position2] + windows[w * ZCurveCodonProfile.FeatureCount + position2 + 1]));
             return count == 0 ? 0 : peak;
         }
 

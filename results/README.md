@@ -418,6 +418,52 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       - viruses use the peak at 0.168;
       - eukaryotes use arm 3, refitted on all 220,376 named eukaryote genes: balanced accuracy 0.875 on the genes it was fitted on.
         The held-out figure is 0.869.
+  - *Codon position 2 alone* (2026-12-04, `--codon-position`, arm 1 of the membrane-genes rerun on the 27 numbers, rule fixed before the
+    run; live database, fingerprint `6ef2ad5d…`, 117 s; no CSV kept). The mark's −(x + y) merges codon positions 1 and 2; hydropathy is
+    fixed at position 2. C2's bacteria and labels (1,000 genera; 96,348 membrane and 640,303 soluble genes). Each arm's cut is fitted on
+    families A within phyla A and judged on families B within phyla B:
+
+    | Arm | Cut | AUC | Balanced accuracy (95% CI) | Marked genes that are membrane | GC thirds | GC-rich third, marked that are membrane |
+    |---|---|---|---|---|---|---|
+    | merged −(x + y), today | 0.063 | 0.935 | 0.871 (0.865–0.878) | 0.781 | 0.831 / 0.879 / 0.900 | 0.722 |
+    | **position 2, −(x₂ + y₂)** | 0.229 | **0.964** | **0.913** (0.908–0.918) | **0.833** | 0.875 / 0.920 / 0.940 | **0.801** |
+    | position 1, −(x₁ + y₁), context | −0.221 | 0.672 | 0.617 | 0.190 | 0.650 / 0.611 / 0.585 | 0.175 |
+
+    - Difference: +0.041 (CI +0.039 to +0.044 over 1,000 resamples of test genomes). **Pass** (rule: ≥ +0.010, CI above 0, every GC third
+      ≥ 0.80).
+    - Swapped halves (context): 0.887 → 0.926 (+0.038).
+    - In-sample, as C2: today 0.894 (C2's number, reproduced on the live database), position 2 **0.930**.
+    - Position 1 carries little hydropathy, so merging it in dilutes the mark.
+    - Arms 2–4 (same day, `--transfer --live --codon-position`, rules fixed before the run, 618 s; no CSV kept). Corpus bacteria and
+      archaea by family name; live eukaryotes and viruses by their own stored names (set (b)). **All pass:**
+
+      | Kind | Rule | Today | Position 2 | Marked genes that are membrane |
+      |---|---|---|---|---|
+      | Archaea (188 genomes) | mean, bacterial cut | 0.921 at −(x + y) ≥ 0.035 | **0.945** at −(x₂ + y₂) ≥ 0.191 (AUC 0.977) | 0.769 → 0.737 |
+      | Viruses (9,618 genomes) | peak, bacterial cut | 0.844 at peak ≥ 0.171 (margin over the bar 0.003) | **0.908** at peak₂ ≥ 0.418 (AUC 0.943, margin 0.030) | 0.544 → 0.650 |
+      | Eukaryotes, held-out half B | (a) one position-2 cut fitted on A | today's model refit here 0.869 | **0.875** at 0.095 (bar 0.844; plants 0.870, animals 0.903; fungi too few on B) | 0.539 → 0.547 |
+      | Eukaryotes, held-out half B | (b) model on the 27 + ln length + peak₂ | 0.869 | **0.910** (bar 0.879; plants 0.910, animals 0.933) | 0.539 → 0.660 |
+
+      - Swapped halves (context): (a) 0.882, (b) 0.914, today's model 0.878.
+      - Position 2's mean is poor for viruses (0.705); its peak is what works, as with today's rule.
+      - By the card's order (a) passes first and would replace the model. (b) passes its own bar too and is better by 0.035. Which to
+        ship is the author's call.
+    - **Shipped locally (2026-12-04; eukaryotes (b), the author's choice).** `GeneProfiles` reads codon position 2 in the codon layer:
+      - bacteria and archaea: mean −(x₂ + y₂) ≥ 0.191. In-sample on the 1,000 bacteria: 91% of membrane genes marked, 5% of soluble
+        ones, 73% of marks membrane. GC-rich third: 8.5% of soluble genes marked, 13.8% before;
+      - viruses: peak ≥ 0.418. 87% of membrane genes marked, 6% of soluble, 65% of marks membrane (77% / 8% / 54% before);
+      - eukaryotes: the model on the 27 means, ln length and peak₂, refitted on all 220,376 named genes. In-sample 0.913 (held out
+        0.910); 89% of membrane genes marked, 7% of soluble, 67% of marks membrane.
+      - Shipped cuts and the model's intercept sit at the midpoint to the next lower observed score. The fitted cut is one gene's own
+        score, and the platform's summing order differs from the script's by 2 × 10⁻¹⁶, which moved that one bacterial gene across it.
+      - Platform against script, gene by gene, on 1.09 M genes (bacteria, archaea, viruses, eukaryotes): largest score difference
+        1.4 × 10⁻¹⁴, **0 marks differing**.
+      - Platform tests 199 / 200; the failure is the relatives timing flake (262 ms against its 100 ms limit, with the script running
+        alongside). Gene, API and codon-layer tests 31 / 31 with the final constants.
+      - `codon_rebuild_check.cs` calls the earlier membrane functions; run it at commit `1989b45`.
+  - *The script read the wrong numbers after migration 0027.* `GeneProfiles.ReadAsync` gives the 27-number profile since 0027, and
+    `gene_class_check.cs` averaged it with the 9-number stride. It now reads the 9 rebuilt numbers and the 27 apart (`MeansOf`).
+    Nothing published was affected: every earlier run predates 0027.
   - *Organizing by family:* still no. Same-family pairs give AUC 0.49–0.53 (above), so families don't form cells. The profile places
     a gene on a physicochemical axis, not in a table of families.
 - **Gene names, how many are informative** (2026-11-22, N1 check before migration 0025; no CSV kept). Rule fixed before the check: store

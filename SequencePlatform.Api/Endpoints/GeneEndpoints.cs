@@ -63,9 +63,9 @@ namespace SequencePlatform.Api
         {
             var detail = await Catalogue.DetailAsync(dataSource, id, user.UserId(), cancellationToken);
             if (detail is null) return TypedResults.Problem($"No sequence {id}.", statusCode: StatusCodes.Status404NotFound);
-            // Hydropathy, the membrane marks and the mean window read the 9 numbers rebuilt from the codon layer: on every stored record
-            // that moved the membrane call against the classic rows on 0.09-0.28% of a kind's genes (codon_rebuild_check.cs, 2026-12-03).
-            if (await GeneProfiles.ReadRebuiltAsync(dataSource, id) is not (var profile, _))
+            // The mean window reads the 9 numbers rebuilt from the codon layer; hydropathy and the membrane marks read codon position 2
+            // in the codon layer itself (2026-12-04, gene_class_check.cs --codon-position: a sharper mark for every kind).
+            if (await GeneProfiles.ReadRebuiltAsync(dataSource, id) is not (var profile, var codon))
                 return TypedResults.Ok(new GeneListResponse(id, 0, 0, [], [], []));
 
             var products = await ProteinFamilies.ProductsAsync(dataSource,
@@ -78,8 +78,8 @@ namespace SequencePlatform.Api
                 GeneProfiles.Features.Select((f, i) => new SignatureValueResponse(f.Name, mean[i], f.Meaning, null)).ToList(),
                 profile.Genes.Select((g, i) => Gene(g, i, products, geneNames) with
                 {
-                    Hydropathy = Math.Round(GeneProfiles.Hydropathy(profile, i), 3),
-                    MembraneScore = rule is { } r ? Math.Round(GeneProfiles.MembraneScore(profile, i, r.Score), 3) : null,
+                    Hydropathy = Math.Round(GeneProfiles.Hydropathy(codon, i), 3),
+                    MembraneScore = rule is { } r ? Math.Round(GeneProfiles.MembraneScore(codon, i, r.Score), 3) : null,
                 }).ToList(),
                 names.GetValueOrDefault(id) ?? [],
                 rule?.Cut, rule?.Score));

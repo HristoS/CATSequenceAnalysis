@@ -523,6 +523,9 @@ function GuessList({ name, kind }) {
         ["Phage", genomeLink],
         ["Recorded host", f => f.payload.host],
         ["First guess", f => html`${first(f).genus}${first(f).genus === f.payload.host ? html` <span class="ok">✓</span>` : ""}`],
+        // All five nearest genera, closest first, the recorded host ticked where it is among them.
+        ["Top 5", f => f.payload.guesses.map((g, i) => html`<span key=${i}>${i > 0 ? ", " : ""}${g.genus}${g.genus === f.payload.host
+          ? html` <span class="ok">✓</span>` : ""}</span>`)],
         ["Recorded host's rank", f => f.payload.rank.toLocaleString(), true],
         ["First guess right for", f => firstGuessRate(f), true],
         ["Distance", f => first(f).distance.toFixed(4), true],

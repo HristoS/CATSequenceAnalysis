@@ -1,6 +1,6 @@
 import { get, getBytes, loadGenes } from "./api.js";
 import { Help, HowTo, Message, PageHeader, PanelBar, PlotCaption, PlotPair, Popover, Pager, Segmented, Workspace, usePlotSettings, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
-import { HeatStrip, formatGc12, genePath } from "./genes.js";
+import { HeatStrip, formatGc12, genePath, positionPaths, rememberPositions, rememberedPositions } from "./genes.js";
 import { drawCurves, genePathOf, lineFits, parse, path, useZoom, views, windowRanges } from "./zcurve3d.js";
 
 // Two or three records side by side on one set of plots: Z-curve paths, matching genes, signatures. Each record keeps its colour on
@@ -49,7 +49,7 @@ export function ComparePage({ params }) {
       ${records.map(r => html`<span key=${r.id} class="chip">
         <button type="button" class="swatch" aria-pressed=${!hidden.has(r.id)} onClick=${() => toggle(r.id)}
           title=${hidden.has(r.id) ? "Show on every plot" : "Hide from every plot"} style=${{ "--swatch": `var(${r.colour})` }}></button>
-        ${r.detail ? html`<a href="#/sequences/${r.id}">${r.detail.sequence.name || r.detail.sequence.recordId}</a>
+        ${r.detail ? html`<a class="chipname" href="#/sequences/${r.id}" title=${r.detail.sequence.name || r.detail.sequence.recordId}>${r.detail.sequence.name || r.detail.sequence.recordId}</a>
             <span class="hint">${r.detail.sequence.kind} · ${formatBp(r.detail.sequence.lengthBp)}</span>`
           : r.error ? html`<span class="message error">${r.id}: ${r.error}</span>` : html`<span class="hint">${r.id}…</span>`}
         <a class="hint" href=${compareHref(ids.filter(x => x !== r.id))} title="Remove from the comparison">remove</a>
@@ -123,6 +123,11 @@ export function CurveCanvas({ curves, unit, label, controls = null, viewSet = nu
 }
 
 const nameOf = r => r.detail.sequence.name || r.detail.sequence.recordId;
+// Picked genes drawn apart: each record keeps its colour, codon position 1 dotted and position 2 dashed (merged is solid). The canvas
+// draws round caps, so a 0.1 dash is a dot and every gap looks 2 px shorter.
+const positionDashes = [[0.1, 5], [10, 6]];
+const DashSample = ({ dash }) => html`<svg class="dashsample" width="34" height="6" aria-hidden="true">
+  <line x1="3" y1="3" x2="31" y2="3" stroke-dasharray=${dash.join(" ")} /></svg>`;
 const aminoAcidAt = (shape, i) => `about amino acid ${Math.round(shape.at[i] / 2).toLocaleString()}`;
 
 const removeDrift = (sums, fits, at) => sums.map((p, i) => p.map((v, a) => v - (fits[a][0] + fits[a][1] * at(i))));
@@ -448,6 +453,10 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
   const [windows, setWindows] = useState({});
   const drift = plots.drift;
   const [matched, setMatched] = useState({});        // per record, the match found for another record's picked gene
+  // Codon positions merged (one curve per gene) or apart (position 1 solid, position 2 dashed, both in the record's colour); the same
+  // remembered choice as the record page's gene view.
+  const [positions, setPositions] = useState(rememberedPositions);
+  const choosePositions = v => { rememberPositions(v); setPositions(v); };
 
   useEffect(() => {
     let live = true;
@@ -514,12 +523,17 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
 
   const selected = withGenes.filter(r => !hidden.has(r.id) && picked[r.id] != null && windows[`${r.id}-${picked[r.id]}`])
     .map(r => ({ ...r, gene: windows[`${r.id}-${picked[r.id]}`] }));
-  const curves = useMemo(() => selected.map(s => {
-    const shape = genePath(s.gene.windows, s.gene.windowPositions);
-    const points = drift === "kept" ? shape.points : removeDrift(shape.points, shape.fits, i => shape.at[i]);
-    return { points, from: s.colour, to: s.colour, marks: shape.marks, label: nameOf(s), describe: i => aminoAcidAt(shape, i) };
-  }), [selected.map(s => `${s.id}-${s.gene.gene.index}`).join(","), drift]);
-  // The strips show the stored 27 numbers per window (the 9 merged ones only if a gene lacks them); the curves use the merged 9.
+  const apart = positions === "apart";
+  const curves = useMemo(() => selected.flatMap(s => {
+    const split = apart && s.gene.codonWindows;
+    const shapes = split ? positionPaths(s.gene.codonWindows, s.gene.windowPositions) : [genePath(s.gene.windows, s.gene.windowPositions)];
+    return shapes.map((shape, c) => ({
+      points: drift === "kept" ? shape.points : removeDrift(shape.points, shape.fits, i => shape.at[i]),
+      from: s.colour, to: s.colour, marks: shape.marks, dash: split ? positionDashes[c] : null,
+      label: split ? `${nameOf(s)} · codon position ${c + 1}` : nameOf(s), describe: i => aminoAcidAt(shape, i),
+    }));
+  }), [selected.map(s => `${s.id}-${s.gene.gene.index}`).join(","), drift, apart]);
+  // The strips show the stored 27 numbers per window (the 9 merged ones only if a gene lacks them); the curves use positions 1 and 2.
   const stripOf = s => s.gene.codonWindows ?? s.gene.windows;
   const peak = Math.max(...selected.flatMap(s => stripOf(s).flat().map(Math.abs)), 1e-9);
 
@@ -584,7 +598,12 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
   const right = selected.length > 0
     ? html`<${PlotCaption} title=${geneTitle}><button type="button" class="quiet" onClick=${() => { setPicked({}); setMatched({}); }}>Clear</button><//>
       <${CurveCanvas} curves=${curves} unit="bases" viewSet=${plots.viewSet}
-        label="Z-curves of the picked genes over codon positions 1 and 2; drag to rotate" />
+        label=${`Z-curves of the picked genes over codon positions 1 and 2 ${apart ? "apart" : "merged"}; drag to rotate`} />
+      ${selected.some(s => s.gene.codonWindows) && html`<div class="genepositions">
+        <${Segmented} label="Codon positions" value=${positions} onChange=${choosePositions} help=${helpText.genePositions}
+          options=${[["merged", "Merged"], ["apart", "Apart"]]} />
+        ${apart && html`<p class="legend">${positionDashes.map((dash, c) => html`<span key=${c}><${DashSample} dash=${dash} />codon position ${c + 1}</span>`)}</p>`}
+      </div>`}
       <${HowTo}><p>Each picked gene's Z-curve over codon positions 1 and 2, redrawn from its stored windows; rings mark window ends. Genes
         of different lengths have different window sizes (5 windows under 500 aa). Near-identical genes draw on top of each other, the last
         record's on top: switch records off at the top to see the ones beneath. With the drift removed, read a gene's bends as a sketch.</p>
@@ -592,8 +611,9 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
         kept, a curve's overall direction is its composition: copies of different GC (GC₁₂ on each strip below) head different ways, and
         the score counts that difference. Remove the drift to compare the shape of the bends.</p>
         <p>The heat strips beneath show each gene's stored profile, 27 numbers per window in three blocks: codon position 1, position 2,
-        and their pairs; the curves merge the first two. Hover a row for its meaning. Blue is positive, orange negative, darker further
-        from zero.</p><//>`
+        and their pairs; the curves ${apart ? "draw the first two apart in the record's colour, position 1 dotted and position 2 dashed" +
+        " (added together they give the merged curve exactly)" : "merge the first two"}. Hover a row for its meaning. Blue is positive,
+        orange negative, darker further from zero.</p><//>`
     : waiting("Click a family, or pick a gene per record, to draw it here.");
   strips = selected.length > 0 ? selected.map(s => html`<div key=${s.id}>
       <p class="heatlabel"><span class="dot" style=${{ "--swatch": `var(${s.colour})` }}></span>${(s.detail.sequence.name || s.detail.sequence.recordId) +

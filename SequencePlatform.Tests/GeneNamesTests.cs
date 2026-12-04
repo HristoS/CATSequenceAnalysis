@@ -62,7 +62,8 @@ namespace SequencePlatform.Tests
             Assert.That(await GeneNames.ReadAsync(ThrowawayDatabase.DataSource, first), Is.EqualTo(new[] { null, null, "terminase" }));
         }
 
-        // Not names, but the per-gene rule the gene list shows beside them (2026-11-23): one rule per kind of organism.
+        // Not names, but the per-gene rule the gene list shows beside them (2026-11-23; codon position 2 since 2026-12-04): one rule per
+        // kind of organism, every score read from codon position 2's x and y means (numbers 9 and 10 of each window's 27).
         [Test]
         public void MembraneRuleDependsOnTheKindAndThePeakIsTheMostWaterRepellingWindow()
         {
@@ -74,13 +75,16 @@ namespace SequencePlatform.Tests
 
             var genes = new[] { Gene(60, 86), Gene(700, 87) };
             var dna = string.Concat(genes);
-            var profile = ZCurveGeneProfile.FromRecord(dna, new[] { (0, genes[0].Length, false, -1), (genes[0].Length, dna.Length, false, -1) });
+            var profile = ZCurveCodonProfile.FromRecord(dna, new[] { (0, genes[0].Length, false, -1), (genes[0].Length, dna.Length, false, -1) });
+            const int n = ZCurveCodonProfile.FeatureCount;
             for (int g = 0; g < 2; g++)
             {
                 var w = profile.WindowsOf(g);
-                var perWindow = Enumerable.Range(0, w.Length / 9).Select(k => -(w[9 * k] + w[9 * k + 1])).ToArray();
+                var perWindow = Enumerable.Range(0, w.Length / n).Select(k => -(w[n * k + 9] + w[n * k + 10])).ToArray();
                 Assert.That(GeneProfiles.HydropathyPeak(profile, g), Is.EqualTo(perWindow.Max()).Within(1e-12));
                 Assert.That(GeneProfiles.MembraneScore(profile, g, "mean"), Is.EqualTo(perWindow.Average()).Within(1e-12));
+                Assert.That(GeneProfiles.Hydropathy(profile, g), Is.Not.EqualTo(-Enumerable.Range(0, w.Length / n).Average(k => w[n * k] + w[n * k + 1])),
+                    "position 2, not position 1");
                 Assert.That(double.IsFinite(GeneProfiles.MembraneScore(profile, g, "model")), Is.True);
             }
             Assert.That(() => GeneProfiles.MembraneScore(profile, 0, "other"), Throws.TypeOf<ArgumentOutOfRangeException>());

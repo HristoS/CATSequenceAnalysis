@@ -6,7 +6,10 @@ const rowsPerPage = 25;
 const samplesPerWindow = 24;
 // Gene curves by codon position: green for position 1, purple for position 2 (blue and orange are the heat strip's signs).
 const positionColours = ["--p3", "--p4"];
+// Merged or apart, remembered for the session and shared by the record page's gene view and the compare page's picked genes.
 let lastPositions = "merged";
+export const rememberedPositions = () => lastPositions;
+export const rememberPositions = v => { lastPositions = v; };
 // The heat strip's rows, each with its meaning for hover. The 9 (windows): each axis's mean, trend and curvature over codon positions 1
 // and 2 merged. The stored 27 (codonWindows, ZCurveCodonProfile): those 9 for position 1 alone, for position 2 alone, then the mean over
 // the window's codons of position 1's axis times position 2's, in three headed blocks.
@@ -66,14 +69,15 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
   const { list, error } = useGenes(id);
   const sequences = list?.sequences ?? [];
   const genes = useMemo(() => list?.genes ?? [], [list]);
-  // One rule per kind, each the best its check found (results/README.md §2): bacteria and archaea the mean −(x + y), viruses the most
-  // water-repelling window, eukaryotes a model on the whole profile. Kinds without a checked rule get no cut.
+  // One rule per kind, each the best its check found (results/README.md §2), all read at codon position 2 since 2026-12-04: bacteria
+  // and archaea the mean −(x₂ + y₂), viruses the most water-repelling window, eukaryotes a model on the whole 27-number profile. Kinds
+  // without a checked rule get no cut.
   const cut = list?.membraneLikeCut ?? null;
   const rule = list?.membraneRule ?? "mean";
   const marked = g => cut != null && g.membraneScore != null && g.membraneScore >= cut;
   const scoreTitle = g => rule === "model" ? `membrane score ${g.membraneScore.toFixed(2)}, membrane-like from ${cut}`
-    : rule === "peak" ? `most water-repelling window −(x + y) ${g.membraneScore.toFixed(3)}, cut ${cut}`
-    : `−(x + y) ${g.membraneScore.toFixed(3)}, cut ${cut}`;
+    : rule === "peak" ? `most water-repelling window −(x₂ + y₂) ${g.membraneScore.toFixed(3)}, cut ${cut.toFixed(3)}`
+    : `−(x₂ + y₂) ${g.membraneScore.toFixed(3)}, cut ${cut.toFixed(3)}`;
   const paged = usePaged(genes, { size: rowsPerPage,
     text: g => `${g.name ?? ""} ${g.product ?? ""} ${g.familyId ?? ""} ${sequences[g.sequence] ?? ""} ${marked(g) ? "membrane-like" : ""}` });
   useEffect(() => { paged.setNeedle(""); }, [id]);
@@ -87,17 +91,16 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
 
   return html`<${FilterBox} paged=${paged} label=${sequences.length ? "Product or sequence contains" : "Product or family contains"}
       placeholder=${sequences.length ? "e.g. NC_ or kinase" : cut != null ? "e.g. gyrase or membrane-like" : "e.g. gyrase"} />
-    <div class="tablewrap"><table>
-      <thead><tr><th class="num">#</th>${sequences.length > 0 && html`<th>Sequence</th>`}<th class="num">Position</th><th>Strand</th><th class="num">aa</th><th>Product</th>${cut != null && html`<th>Profile</th>`}</tr></thead>
+    <div class="tablewrap"><table class="genetable">
+      <thead><tr><th class="num">#</th><th class="num" title=${sequences.length > 0 ? "Position, and under it the sequence the gene lies on" : null}>Position</th><th class="strand" title="Strand: + forward, − reverse" aria-label="Strand">±</th><th class="num">aa</th><th>Product</th>${cut != null && html`<th>Profile</th>`}</tr></thead>
       <tbody>${paged.rows.map(g => html`<tr key=${g.index}
           class=${selected === g.index ? "row picked" : "row"} tabIndex="0" onClick=${() => pick(g)}
           onKeyDown=${e => { if (e.key === "Enter") pick(g); }}>
         <td class="num">${g.index + 1}</td>
-        ${sequences.length > 0 && html`<td class="mono">${sequences[g.sequence] ?? "–"}</td>`}
-        <td class="num">${formatBp(g.startBp)}</td>
-        <td>${g.strand === "Reverse" ? "−" : "+"}</td>
+        <td class="num">${formatBp(g.startBp)}${sequences.length > 0 && html`<span class="seqname mono">${sequences[g.sequence] ?? "–"}</span>`}</td>
+        <td class="strand">${g.strand === "Reverse" ? "−" : "+"}</td>
         <td class="num">${g.residues.toLocaleString()}</td>
-        <td title=${g.familyId ?? ""}>${g.name ?? g.product ?? g.familyId ?? "–"}</td>
+        <td class="product" title=${g.familyId ?? ""}>${g.name ?? g.product ?? g.familyId ?? "–"}</td>
         ${cut != null && html`<td>${marked(g) && html`<span class="genemark" title=${scoreTitle(g)}>membrane-like</span>`}</td>`}
       </tr>`)}</tbody>
     </table></div>
@@ -109,18 +112,21 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
       <button type="button" class="quiet" onClick=${clear}>Clear</button></p>`}`;
 }
 
-// What the membrane-like mark means for this kind of organism, with what its check measured (results/README.md §2, 2026-11-22/23).
+// What the membrane-like mark means for this kind of organism, with what its check measured (results/README.md §2, 2026-12-04: codon
+// position 2, which fixes most of an amino acid's hydropathy; the rules before merged positions 1 and 2).
 function membraneHint(rule, cut) {
-  if (rule === "peak") return html`Membrane-like: the gene's most water-repelling stretch, read from its stored profile (−(x + y) of its
-    most water-repelling window ≥ ${cut}), looks like a membrane protein's. Over 9,600 virus genomes the mark catches 77% of genes named as
-    membrane proteins, mostly holins, and 8% of soluble ones, so about half of the marked named genes are membrane proteins.`;
-  if (rule === "model") return html`Membrane-like: the gene's whole stored profile (water-repelling stretches, their spread over the gene
-    and its length, weighed together) reads like a membrane protein's. On eukaryote genomes it wasn't fitted on, the mark caught about
-    85% of genes named as membrane proteins (transporters, permeases) and 9–11% of soluble ones, so about half of the marked named genes
-    are membrane proteins. Checked on fungi, plants and animals.`;
-  return html`Membrane-like: the gene's stored profile reads as water-repelling (−(x + y) ≥ ${cut}), as membrane proteins' stretches
-    are. Over 1,000 bacteria the mark catches 86% of genes named as membrane proteins and 7% of soluble ones, so about two in three
-    marked named genes are membrane proteins; in GC-rich genomes it marks more soluble genes (13%). Checked on bacteria and archaea.`;
+  if (rule === "peak") return html`Membrane-like: the gene's most water-repelling stretch, read from the second bases of its codons
+    (−(x₂ + y₂) of its most water-repelling window ≥ ${cut.toFixed(3)}), looks like a membrane protein's. Over 9,600 virus genomes the mark
+    catches 87% of genes named as membrane proteins, mostly holins, and 6% of soluble ones, so about two in three marked named genes are
+    membrane proteins.`;
+  if (rule === "model") return html`Membrane-like: the gene's whole stored profile (codon positions 1 and 2 and how they pair, its most
+    water-repelling stretch and its length, weighed together) reads like a membrane protein's. On eukaryote genomes it wasn't fitted on,
+    the mark caught about 89% of genes named as membrane proteins (transporters, permeases) and 7% of soluble ones, so about two in three
+    marked named genes are membrane proteins. Checked on fungi, plants and animals.`;
+  return html`Membrane-like: the second bases of the gene's codons read as water-repelling (−(x₂ + y₂) ≥ ${cut.toFixed(3)}), as membrane
+    proteins' stretches are. Over 1,000 bacteria the mark catches 91% of genes named as membrane proteins and 5% of soluble ones, so about
+    three in four marked named genes are membrane proteins; in GC-rich genomes it marks more soluble genes (8.5%). Checked on bacteria
+    and archaea.`;
 }
 
 // The running sums inside a window at t in [-1, 1] (on the window of W positions), from scaled Legendre moments m0, m1, m2 of one axis
@@ -170,7 +176,7 @@ export function GeneView({ id, index, viewSet, drift }) {
   const canvas = useRef(null), tip = useRef(null), screens = useRef([]), angles = useRef(views["3d"]), drag = useRef(null);
   // Merged (one curve) or apart (codon position 1's and position 2's curves, which add up to it); kept from one gene to the next.
   const [positions, setPositions] = useState(lastPositions);
-  const choosePositions = v => { lastPositions = v; setPositions(v); };
+  const choosePositions = v => { rememberPositions(v); setPositions(v); };
 
   useEffect(() => {
     let live = true;

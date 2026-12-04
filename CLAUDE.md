@@ -66,7 +66,7 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
     `data/genomes/viral/` (taxonomy: `SequenceAnaliseTests/ViralTaxonomy.cs`). int16-sum storage was
     prototyped and was *slower* (0.94x), so don't retry it without a new idea.
 - `ZCurveGeneProfile.cs` — the classic per-gene profile (S7.R, S7.S), no longer stored since W3b (migration 0027, 2026-12-03) but still
-  the 9-number shape that gene windows, the gene path and the membrane marks read, rebuilt exactly from the codon profile: each CDS in coding orientation, codon positions 1
+  the 9-number shape that gene windows and the gene path read, rebuilt exactly from the codon profile: each CDS in coding orientation, codon positions 1
   and 2, Legendre moments P0–P2 of x, y, z per window (9 numbers, stored as 16-bit halves; 8 bits lost up to 6 points), compared by a
   weighted Euclidean distance (`FeatureWeights`, 1 / catalogue variance, P0 z mostly halved; adopted 2026-11-20 by the author's decision,
   +1.3 to +3.5 points of own gene first, `results/ProteinWeights_Confirm.csv`; changing them means rerunning `build-protein-null`). Per-moment comparisons, learned log-odds credits and hand-made combined credits all lost to this distance (2026-11-22,
@@ -82,8 +82,10 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   classic `gene_profile` on 2026-12-03, locally; the server still runs classic until its own W3b deploy, `docs/manual-deployment.md`). The
   platform keeps it in `gene_profile_codon` (migration 0026), filled by `backfill-genes` / `backfill-genes-ncbi`; protein search, gene
   matching and the protein null (method version "3") score it. A search job queued before 0027 keeps `gene_layer` classic: readable, not
-  runnable. Gene windows, the gene path, hydropathy and the membrane marks read the classic 9 numbers rebuilt exactly from the codon 27
-  (`ZCurveCodonProfile.ToGeneProfile`, `GeneProfiles.ReadRebuiltAsync`). Same genes and windows as the classic profile. Per window 27 numbers: P0–P2 of codon position 1 and of position 2 apart, plus the 9 position-1 × position-2 axis products
+  runnable. Gene windows and the gene path read the classic 9 numbers rebuilt exactly from the codon 27
+  (`ZCurveCodonProfile.ToGeneProfile`, `GeneProfiles.ReadRebuiltAsync`). Hydropathy and the membrane marks read codon position 2 in the 27
+  itself (since 2026-12-04: position 2 fixes most of an amino acid's hydropathy and merging position 1 in diluted it; held-out balanced
+  accuracy rose for every kind, bacteria 0.871 → 0.913, `gene_class_check.cs --codon-position`, `results/README.md` §2). Same genes and windows as the classic profile. Per window 27 numbers: P0–P2 of codon position 1 and of position 2 apart, plus the 9 position-1 × position-2 axis products
   (the codon Z-curve's pair terms). Stored as int8 after whitening and centring (`Scale`, `Mean`, `Step`, fitted 2026-11-25 on a
   catalogue sample by `scripts/platform-checks/codon_constants_fit.cs`; changing them means re-encoding the layer), as ZCGP v4/v5 (the same gene list, window-major payload), and scored by an AVX2 `ScoreRow` that is bit-identical to
   its scalar path. Homolog top-1 38.2% → 65.7% on 64 new genomes; 8 bits lost nothing, while PCA/Hadamard truncation lost accuracy

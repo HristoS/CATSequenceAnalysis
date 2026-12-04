@@ -56,8 +56,9 @@ export function drawCurve(canvas, points, { yaw, pitch, zoom, marks = [], highli
   return { ctx, screen: screens[0], width };
 }
 
-// Several paths on one set of axes and one scale (the compare page): each curve is { points, from, to, marks }, with from and to the
-// CSS colour variables at its start and end; zoom is useZoom's { k, x, y }. Returns each curve's screen points.
+// Several paths on one set of axes and one scale (the compare page): each curve is { points, from, to, marks, dash }, with from and to the
+// CSS colour variables at its start and end and dash an optional canvas line dash (e.g. [6, 5]); zoom is useZoom's { k, x, y }. Returns
+// each curve's screen points.
 export function drawCurves(canvas, curves, { yaw, pitch, zoom = unzoomed(), unit = "bases of excess" }) {
   const width = canvas.clientWidth, height = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
   canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
@@ -84,13 +85,21 @@ export function drawCurves(canvas, curves, { yaw, pitch, zoom = unzoomed(), unit
   ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.lineCap = "round";
   curves.forEach((c, i) => {
     const screen = screens[i], n = screen.length - 1, from = rgb(css(c.from)), to = rgb(css(c.to)), chunks = Math.min(96, n);
+    // One dash pattern along the whole curve, not restarted at each chunk.
+    ctx.setLineDash(c.dash ?? []);
+    let travelled = 0;
     for (let q = 0; q < chunks; q++) {
       const a = Math.floor(q * n / chunks), b = Math.floor((q + 1) * n / chunks), t = q / Math.max(1, chunks - 1);
       ctx.strokeStyle = `rgb(${from.map((v, k) => Math.round(v + (to[k] - v) * t)).join(",")})`;
+      ctx.lineDashOffset = travelled;
       ctx.beginPath(); ctx.moveTo(...screen[a]);
-      for (let k = a + 1; k <= b; k++) ctx.lineTo(...screen[k]);
+      for (let k = a + 1; k <= b; k++) {
+        ctx.lineTo(...screen[k]);
+        travelled += Math.hypot(screen[k][0] - screen[k - 1][0], screen[k][1] - screen[k - 1][1]);
+      }
       ctx.stroke();
     }
+    ctx.setLineDash([]); ctx.lineDashOffset = 0;
     for (const k of c.marks ?? []) ring(ctx, screen[k], 2.5, css("--ink-2"));
     if (screen.length) ring(ctx, screen[0], 3, css("--muted"));
   });

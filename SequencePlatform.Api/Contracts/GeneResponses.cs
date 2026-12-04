@@ -11,8 +11,8 @@ namespace SequencePlatform.Api
     /// <param name="Sequence">The record's sequence the gene lies on, an index into <see cref="GeneListResponse.Sequences"/>; always 0 for a
     /// single-sequence record. StartBp and EndBp are on that sequence.</param>
     /// <param name="Product">The protein family's product, as BV-BRC names the family.</param>
-    /// <param name="Hydropathy">-(x + y) averaged over the gene's windows: how water-repelling its protein is, from the stored profile
-    /// (<see cref="GeneProfiles.Hydropathy"/>). Set in the gene list only.</param>
+    /// <param name="Hydropathy">Codon position 2's -(x + y) averaged over the gene's windows: how water-repelling its protein is, from the
+    /// stored profile (<see cref="GeneProfiles.Hydropathy"/>; positions 1 and 2 merged before 2026-12-04). Set in the gene list only.</param>
     /// <param name="Name">The gene's own name as its provider gives it (BV-BRC's product, NCBI's protein name; <see cref="GeneNames"/>), also
     /// for genes without a family; absent where none was given or the record's names aren't stored yet.</param>
     /// <param name="MembraneScore">The score <see cref="GeneListResponse.MembraneRule"/> names, compared with
@@ -26,8 +26,9 @@ namespace SequencePlatform.Api
     /// single-sequence record.</param>
     /// <param name="MembraneLikeCut">The <see cref="GeneResponse.MembraneScore"/> from which a gene's profile is membrane-like; null for kinds
     /// without a tested rule (<see cref="GeneProfiles.MembraneRule"/>).</param>
-    /// <param name="MembraneRule">Which score the record's kind uses: "mean" (bacteria, archaea: the mean -(x + y), equal to Hydropathy), "peak"
-    /// (viruses: the most water-repelling window's -(x + y)) or "model" (eukaryotes: weights on the whole profile, membrane-like from 0).</param>
+    /// <param name="MembraneRule">Which score the record's kind uses, all read at codon position 2: "mean" (bacteria, archaea: the mean
+    /// -(x + y), equal to Hydropathy), "peak" (viruses: the most water-repelling window's -(x + y)) or "model" (eukaryotes: weights on
+    /// the whole 27-number profile, membrane-like from 0).</param>
     public sealed record GeneListResponse(long Id, int GeneCount, int WindowCount, IReadOnlyList<SignatureValueResponse> MeanWindow,
         IReadOnlyList<GeneResponse> Genes, IReadOnlyList<string> Sequences, double? MembraneLikeCut = null, string? MembraneRule = null);
 

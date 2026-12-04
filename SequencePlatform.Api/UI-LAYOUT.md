@@ -13,7 +13,8 @@ Every page has the same three parts:
 
 Sizes:
 - Desktop only: pages are designed for screens 1280 px wide and up. There is no phone layout, and none is checked.
-- The page is at most 1440 px wide (`--page-max`), with a side gutter of 24 px (`--gutter`).
+- The page is at most 1920 px wide (`--page-max`), with a side gutter of 16 px (`--gutter`); panels have 12 px inside. Widened from
+  1440 / 24 px on 2026-12-04 (the author asked for more room for content); text keeps its own line limits below.
 - The top bar lines up with the page.
 - The lede is at most 80 characters a line. Anything longer goes in "How to read this" or in a guide panel.
 
@@ -61,7 +62,8 @@ Only a form column (`FormLayout`) stacks its fields at full width. Every control
 
 When choosing a row draws or highlights something, the list and what it changes are on screen together (`Workspace`):
 
-- The list is on the left, a narrow chooser (~360 px), and scrolls with the page.
+- The list is on the left, a third of the page (lined up with the first of three summary panels above it; at least 390 px so the genes
+  table fits; widened from ~360 px on 2026-12-04), and scrolls with the page. The views take the other two thirds.
 - The views are on the right and stay in view (`position: sticky`).
 
 Linked plots share one card (`PlotPair`):
