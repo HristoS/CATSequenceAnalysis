@@ -60,6 +60,30 @@ namespace SequencePlatform.Ingest
             return 0;
         }
 
+        /// <summary>
+        /// publish-experiments --explain-only: the registry's `selfPublished` entries (runs a script publishes with its own findings, such as
+        /// e1-outliers) give only their `method` and `explain`; those are merged into the published article run's summary, nothing recomputed.
+        /// </summary>
+        public static async Task<int> PublishExplainAsync(NpgsqlDataSource dataSource, string registryPath, string? onlyName)
+        {
+            var registry = JsonNode.Parse(await File.ReadAllTextAsync(registryPath))!.AsObject();
+            var entries = (registry["selfPublished"]?.AsArray() ?? []).Select(e => e!.AsObject())
+                .Where(e => onlyName is null || (string)e["name"]! == onlyName).ToList();
+            int missing = 0;
+            foreach (var entry in entries)
+            {
+                string name = (string)entry["name"]!;
+                var merge = new JsonObject();
+                foreach (var key in new[] { "method", "explain" })
+                    if (entry[key] is { } value) merge[key] = value.DeepClone();
+                bool found = await ExperimentStore.MergeSummaryAsync(dataSource, name, ExperimentStore.ArticleOrigin, merge.ToJsonString());
+                if (!found) missing++;
+                Console.WriteLine($"  {name}: {(found ? "explanation merged" : "no published run")}");
+            }
+            Console.WriteLine($"{entries.Count - missing} of {entries.Count} self-published experiment(s) explained from {registryPath}.");
+            return missing == 0 ? 0 : 1;
+        }
+
         private static IEnumerable<string> Problems(JsonObject entry, string folder)
         {
             var name = (string?)entry["name"] ?? "(no name)";

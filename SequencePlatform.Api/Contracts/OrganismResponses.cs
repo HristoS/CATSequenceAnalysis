@@ -26,7 +26,10 @@ namespace SequencePlatform.Api
     /// <summary>A tree of genomes, from amino-acid CVTree vectors or dinucleotide signatures.</summary>
     /// <param name="Newick">Leaf labels are record ids.</param>
     /// <param name="Leaves">The records at the leaves, in id order.</param>
-    public sealed record TreeResponse(string Method, string Signature, string Newick, IReadOnlyList<SequenceSummaryResponse> Leaves);
+    /// <param name="WithoutCvTree">Leaves without an amino-acid CVTree vector (no gene layer) that made a tree of bacteria, archaea or viruses
+    /// fall back to the dinucleotide signature; leaving them out gives a CVTree tree. Empty when CVTree was used.</param>
+    public sealed record TreeResponse(string Method, string Signature, string Newick, IReadOnlyList<SequenceSummaryResponse> Leaves,
+        IReadOnlyList<long> WithoutCvTree);
 
     /// <summary>One dinucleotide's weight on a map axis.</summary>
     public sealed record LandscapeLoadingResponse(string Dinucleotide, double Weight);

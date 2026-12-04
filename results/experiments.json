@@ -2600,7 +2600,7 @@
       "command": "dotnet run scripts/platform-checks/gene_class_check.cs -- GeneClass --contrast enzymes",
       "keyNumbers": [
         {
-          "label": "AUC, membrane vs translation machinery",
+          "label": "AUC, membrane vs core cytoplasmic machinery",
           "value": 0.983
         },
         {
@@ -2617,9 +2617,9 @@
           "The catalogue keeps no protein sequences. Each gene is kept as nine numbers for every stretch of about 166 amino acids, read from its DNA. Two of those numbers taken together (x + y) follow how water-repelling the encoded amino acids are, because the genetic code fixes that property mostly at the second codon position.",
           "Membrane proteins cross the cell membrane with long water-repelling stretches. Can the stored numbers alone pick them out from soluble proteins, for protein families and phyla the method never saw?"
         ],
-        "how": "1,000 bacterial and archaeal genomes, one per genus. Genes were labelled from their protein family's name: membrane proteins (permeases, symporters, antiporters, integral membrane proteins), translation machinery (ribosomal proteins, tRNA synthetases, RNA polymerase, elongation factors, chaperones) and ordinary enzymes (kinases, dehydrogenases, synthases, transferases, hydrolases, reductases, with membrane-bound complexes left out). A logistic regression on each gene's nine numbers, averaged along the gene, plus its length, learned from half the protein families in half the phyla and was tested on the other half of both. Two simpler arms were scored the same way: x + y alone with nothing fitted, and GC content plus gene length.",
+        "how": "1,000 bacterial and archaeal genomes, one per genus. Genes were labelled from their protein family's name: membrane proteins (permeases, symporters, antiporters, integral membrane proteins), core cytoplasmic machinery (ribosomal proteins, tRNA synthetases, RNA polymerase, elongation factors, chaperones) and ordinary enzymes (kinases, dehydrogenases, synthases, transferases, hydrolases, reductases, with membrane-bound complexes left out). A logistic regression on each gene's nine numbers, averaged along the gene, plus its length, learned from half the protein families in half the phyla and was tested on the other half of both. Two simpler arms were scored the same way: x + y alone with nothing fitted, and GC content plus gene length.",
         "verdict": [
-          "Pass on both contrasts. Membrane proteins against translation machinery: AUC 0.983 (95% interval 0.971 to 0.991). Against ordinary enzymes, the harder contrast: 0.955 (0.932 to 0.971). GC content plus length reached 0.696 and 0.534.",
+          "Pass on both contrasts. Membrane proteins against core cytoplasmic machinery: AUC 0.983 (95% interval 0.971 to 0.991). Against ordinary enzymes, the harder contrast: 0.955 (0.932 to 0.971). GC content plus length reached 0.696 and 0.534.",
           "The single x + y number, with nothing fitted, gives 0.977 and 0.930: nearly all of the signal is how water-repelling the protein is."
         ],
         "meaning": "A gene's stored profile carries how water-repelling its protein is, well enough to recognise membrane proteins in families and phyla it has not seen, from the DNA alone. This is the classic hydropathy result (Kyte and Doolittle, 1982), still readable in a profile kept at about 166 amino acids per window. It places a gene on one physical-chemical axis; it does not sort genes into families, which overlap in this space.",
@@ -2691,12 +2691,12 @@
             ],
             "xLabel": "Water-repelling, read from the DNA: −(x + y)",
             "yLabel": "share of the class's genes",
-            "read": "A single cut separates membrane genes from translation machinery at −(x + y) ≥ −0.033 (balanced accuracy 94.6%) and from ordinary enzymes at ≥ 0.040 (89.0%)."
+            "read": "A single cut separates membrane genes from core cytoplasmic machinery at −(x + y) ≥ −0.033 (balanced accuracy 94.6%) and from ordinary enzymes at ≥ 0.040 (89.0%)."
           },
           {
             "file": "GeneClass_Auc_machinery.csv",
             "kind": "bars",
-            "title": "Membrane proteins vs translation machinery, unseen families and phyla",
+            "title": "Membrane proteins vs core cytoplasmic machinery, unseen families and phyla",
             "help": "AUC on genes whose protein family and phylum were both left out of training. The whiskers are 95% intervals from resampling the test families.",
             "where": {
               "Split": "families and phyla",
@@ -3577,6 +3577,81 @@
         ]
       },
       "files": [ "P9_KmerCheck.csv" ]
+    }
+  ],
+  "selfPublished": [
+    {
+      "name": "e4-cpg",
+      "method": "signature",
+      "explain": {
+        "asks": "Vertebrate genomes carry far fewer CG pairs than their base composition predicts: a C followed by G is often methylated, and a methylated C tends to mutate to T. Does the signature the platform stores for every genome show this known depletion, and so confirm that counting two-base words across whole eukaryote genomes works?",
+        "how": [
+          "Every eukaryote stored when it ran (326), with 35,138 bacteria, archaea and viruses as context.",
+          "For each genome, ρ*(CG): how often CG occurs against what the genome's C and G frequencies predict. 1 is as expected; below 1, avoided."
+        ],
+        "verdict": [
+          "Pass. The rule, set before the run: vertebrates pass when their 75th percentile of ρ*(CG) is below the 25th percentile of insects and of fungi. Vertebrates 0.49, insects 0.95, fungi 0.82."
+        ],
+        "meaning": [
+          "The stored signature shows the textbook CpG depletion of vertebrates clearly: three quarters of vertebrate genomes sit below almost every insect and fungus. So the whole-genome dinucleotide counts hold up on large eukaryote genomes.",
+          "It is a check of the counting against known biology, not a new finding."
+        ],
+        "methodNote": "This tests one term of log ρ*, Karlin's dinucleotide signature, which the platform stores for every genome; not the windowed Z-curve profile.",
+        "terms": [
+          [ "ρ*(CG)", "The frequency of the two-base word CG divided by what the frequencies of C and G alone predict. 1 means as often as chance; 0.5 means half as often." ],
+          [ "CpG depletion", "The shortage of CG pairs in genomes whose C in CG is methylated, as in vertebrates: methylated C mutates to T more often, so CG pairs are lost over time." ],
+          [ "Percentile", "The value below which a given share of the genomes lie: the 75th percentile is higher than three quarters of them." ]
+        ]
+      }
+    },
+    {
+      "name": "e1-outliers",
+      "method": "signature",
+      "explain": {
+        "asks": "Some genomes in a catalogue carry the wrong label or are contaminated. If a genome's nearest neighbours by signature mostly belong to another family, does that flag such problems better than GC content and length alone?",
+        "how": [
+          "Every bacterium, archaeon and virus (35,138 genomes). For each, the share of its 10 nearest genomes by signature that belong to another family: a high share marks a candidate misplaced genome.",
+          "Checked against keys that don't come from the signature: does GTDB put the genome in a different family than its provider does, or does CheckM rate it poor? The AUC says how well the score ranks those genomes above the rest; the same score from GC and length alone is the baseline."
+        ],
+        "verdict": [
+          "Fail. The rule, set before the run: pass when, for at least one key, the AUC's 95% lower bound is above 0.6 and above the GC + length score. The best key, a different GTDB family among bacteria and archaea, reached AUC 0.55 (lower bound 0.53).",
+          "Beside the rule: the top 1% of scores holds that key 1.26 times as often as all genomes do."
+        ],
+        "meaning": [
+          "The genomes the score flags are mostly unusual in composition (endosymbionts, very high or very low GC, small viral genomes), not mislabelled. Of the 165 top-scoring genomes that GTDB places, GTDB agrees with the provider for 110 and with the neighbours for 10.",
+          "So the neighbours of a composition signature are a poor alarm for wrong labels. Amino-acid CVTree neighbours were tried later (e1b-outliers-cvtree) and do pass on the GTDB key."
+        ],
+        "methodNote": "This tests log ρ*, Karlin's dinucleotide signature, which the platform stores for every genome; not the windowed Z-curve profile.",
+        "terms": [
+          [ "AUC", "How well a score ranks the genomes that have a property above those that don't: 0.5 is chance, 1 is perfect." ],
+          [ "GTDB", "The Genome Taxonomy Database: a classification of bacteria and archaea built from their genomes, independent of the names providers give." ],
+          [ "CheckM", "A tool that estimates how complete and how contaminated a genome assembly is from marker genes." ]
+        ]
+      }
+    },
+    {
+      "name": "e2b-phage-host",
+      "method": "signature",
+      "explain": {
+        "asks": "A phage's DNA composition drifts towards that of the cells it infects, since it is copied by their machinery. Do the six-letter words of a phage genome point to the bacterial or archaeal genus it infects?",
+        "how": [
+          "7,461 phages with a recorded host whose genus is among the 2,542 stored bacterial and archaeal genera. For each phage, the stored cellular genomes are ranked by how close their six-letter word frequencies are (both strands); the genus of the closest is the guess.",
+          "Compared with the dinucleotide signature used in round 1 (log ρ*) and with always guessing the commonest host genus. 4,434 more phages without a recorded host get a guess too, shown on their record pages."
+        ],
+        "verdict": [
+          "Pass. The rule, set before the run: six-letter words beat log ρ* in naming the right host genus first, with the bootstrap 95% lower bound of the difference above 0, over all phages and averaged over host genera with at least 5 phages. Six-letter words name the right genus first for 21.2% of phages, log ρ* for 5.7%, always the commonest host for 12.8%."
+        ],
+        "meaning": [
+          "A guess is the nearest stored genera by composition, not evidence of infection. The right genus comes first for about one phage in five and is among the first five for about one in three.",
+          "That makes it a useful hint for a phage with no recorded host, which is why record pages show it, but not an answer."
+        ],
+        "methodNote": "This tests six-letter word counts the platform stores for every genome, not the windowed Z-curve profile.",
+        "terms": [
+          [ "Six-letter words (6-mers)", "Every run of six bases in a genome, counted: 4,096 possible words. Their frequencies are a finer composition fingerprint than the 16 two-base words." ],
+          [ "Top-1", "The share of phages whose first guess is their recorded host genus." ],
+          [ "Bootstrap", "Repeating the comparison on resampled sets of phages to see how much the difference could vary by chance." ]
+        ]
+      }
     }
   ]
 }

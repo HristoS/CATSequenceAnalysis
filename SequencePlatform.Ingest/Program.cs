@@ -49,7 +49,7 @@ const string usage =
     "       | build-protein-null [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
     "       | profile --fasta X --out X.zcwp | search-similar --fasta X | --profile X.zcwp [list's filters] [--ratio R] [--top N]\n" +
     "       | localize --fasta X | --profile X.zcwp [--record ID] [list's filters] [--top N]\n" +
-    "       | publish-experiments [--registry results/experiments.json] [--name N] | seed-experiment-queries NAME [--contact EMAIL]\n" +
+    "       | publish-experiments [--registry results/experiments.json] [--name N] [--explain-only] | seed-experiment-queries NAME [--contact EMAIL]\n" +
     "       | run-experiment NAME [--publish] [--out DIR] | add-user NAME [--admin] | set-admin NAME true|false | rotate-key NAME | disable-user NAME";
 
 if (args.Length == 0)
@@ -211,7 +211,10 @@ switch (args[0])
             Filter(), int.Parse(Option("--top") ?? "20"));
 
     case "publish-experiments":
-        return await ExperimentPublisher.PublishAsync(dataSource, Option("--registry") ?? Path.Combine("results", "experiments.json"), Option("--name"));
+        var registryPath = Option("--registry") ?? Path.Combine("results", "experiments.json");
+        return args.Contains("--explain-only")
+            ? await ExperimentPublisher.PublishExplainAsync(dataSource, registryPath, Option("--name"))
+            : await ExperimentPublisher.PublishAsync(dataSource, registryPath, Option("--name"));
 
     case "seed-experiment-queries" when args.Length > 1:
         return await ExperimentQuerySeeder.SeedAsync(dataSource, args[1], Option("--contact"));
@@ -251,8 +254,8 @@ switch (args[0])
 // Normal run: list a page of the group, register new items, process everything not in a final state
 // except failed. --retry-failed: process failed items instead (of --group, or of every group if omitted).
 // --per-species: one genome for each species of the group's complete genomes not yet stored, up to --limit; failed items of such a run
-// are retried with --group <group>-species. With --dry-run (viruses): count the missing species and look up those whose names BV-BRC
-// refuses quoted (BvBrcClient.NeedsPattern), printing what each finds; nothing is downloaded or stored.
+// are retried with --group <group>-species. With --dry-run (viruses): look up every species not stored by name and say which are new,
+// which are already handled (their genome stored under another name, or a duplicate) and which BV-BRC can't find; reads only.
 static async Task<int> IngestBvBrcAsync(NpgsqlDataSource dataSource, string? group, int limit, int offset, string? contact, bool retryFailed,
     bool perSpecies, bool dryRun = false)
 {
@@ -325,19 +328,25 @@ static async Task<int> IngestBvBrcAsync(NpgsqlDataSource dataSource, string? gro
         {
             // Millions of genomes can't be listed to pick from, so each missing species is one request, made as the run reaches it: an
             // interrupted run loses one batch, and the next run sees those species as stored.
+            // A species BV-BRC has renamed since its genome was stored, or whose genome duplicates a stored one, is "missing" by name
+            // every run but skipped without a download once its genome is found already handled (2026-12-04: 832 listed, 56 new).
             var missing = SpeciesSelection.Missing(await client.ListSpeciesAsync(group), stored, limit);
-            Console.WriteLine($"BV-BRC {group}: {missing.Count} new species to fetch (limit {limit}).");
+            Console.WriteLine($"BV-BRC {group}: {missing.Count} species not stored under BV-BRC's current name (limit {limit}); those whose " +
+                "genome is already handled (renamed since, or a duplicate) are skipped without a download.");
             if (dryRun)
             {
-                var patterned = missing.Where(BvBrcClient.NeedsPattern).ToList();
-                int found = 0;
-                foreach (var species in patterned)
-                {
-                    var genome = await client.FirstGenomeOfSpeciesAsync(group, species);
-                    if (genome is not null) found++;
-                    Console.WriteLine($"  {(genome is null ? "NOT FOUND" : genome.GenomeId),-14} {species}  [{BvBrcClient.SpeciesPattern(species)}]");
-                }
-                Console.WriteLine($"Dry run: {missing.Count - patterned.Count} ordinary names; {patterned.Count} asked for by pattern, {found} found exactly.");
+                // Looks up every name, reading only: which are new, which already handled, which not found.
+                var found = new List<(string Species, BvBrcGenome? Genome)>();
+                foreach (var species in missing) found.Add((species, await client.FirstGenomeOfSpeciesAsync(group, species)));
+                var statuses = await CrawlState.StatusesAsync(dataSource, GenomeIngestor.Provider,
+                    found.Where(f => f.Genome is not null).Select(f => f.Genome!.GenomeId).Distinct().ToList());
+                bool Handled(BvBrcGenome genome) => statuses.TryGetValue(genome.GenomeId, out var status) && CrawlState.IsFinal(status);
+                foreach (var (species, genome) in found.Where(f => f.Genome is null || !Handled(f.Genome)))
+                    Console.WriteLine($"  {(genome is null ? "NOT FOUND" : "new " + genome.GenomeId),-18} {species}" +
+                        (BvBrcClient.NeedsPattern(species) ? $"  [{BvBrcClient.SpeciesPattern(species)}]" : ""));
+                int notFound = found.Count(f => f.Genome is null), handled = found.Count(f => f.Genome is not null && Handled(f.Genome));
+                Console.WriteLine($"Dry run: {found.Count - notFound - handled} new, {handled} already handled (renamed or duplicate), " +
+                    $"{notFound} not found; {found.Count(f => BvBrcClient.NeedsPattern(f.Species))} asked for by pattern.");
                 return 0;
             }
             foreach (var batch in missing.Chunk(batchSize))

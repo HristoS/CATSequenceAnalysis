@@ -268,17 +268,22 @@ namespace SequencePlatform.Core
 
         /// <summary>
         /// A tree over records of one group, labelled by id: by CVTree when every vector is built and every leaf's genome has one in the
-        /// index, otherwise by the dinucleotide signatures of the leaves' counts.
+        /// index, otherwise by the dinucleotide signatures of the leaves' counts. <c>WithoutCvTree</c> names the leaves that forced that
+        /// fallback (genomes without a gene layer), so a reader can leave them out; it is empty when CVTree was used, when the group has
+        /// none, or while the vectors are still being built.
         /// </summary>
-        public (PhyloTree Tree, string Signature) Tree(IReadOnlyList<(long Id, long[] Counts)> leaves, string group, string method)
+        public (PhyloTree Tree, string Signature, IReadOnlyList<long> WithoutCvTree) Tree(IReadOnlyList<(long Id, long[] Counts)> leaves, string group,
+            string method)
         {
             var snapshot = current;
             var labels = leaves.Select(l => l.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
             var vectors = leaves.Select(l => snapshot.Entries.TryGetValue(l.Id, out var e) ? e.CvTree : null).ToArray();
-            if (HasCvTree(group) && snapshot.Pending.Count == 0 && vectors.All(v => v is not null))
-                return (Tree(labels, (a, b) => CvTreeSignature.Distance(vectors[a]!, vectors[b]!), method), CvTreeSignature.Description);
+            bool built = HasCvTree(group) && snapshot.Pending.Count == 0;
+            if (built && vectors.All(v => v is not null))
+                return (Tree(labels, (a, b) => CvTreeSignature.Distance(vectors[a]!, vectors[b]!), method), CvTreeSignature.Description, []);
             var signatures = leaves.Select(l => Signature(l.Counts)).ToArray();
-            return (Tree(labels, (a, b) => Distance(signatures[a], signatures[b]), method), Description);
+            var without = built ? leaves.Where((_, i) => vectors[i] is null).Select(l => l.Id).ToList() : [];
+            return (Tree(labels, (a, b) => Distance(signatures[a], signatures[b]), method), Description, without);
         }
 
         /// <summary>A tree over the leaves' dinucleotide signatures; method is upgma or nj (neighbour-joining, midpoint-rooted for display).</summary>

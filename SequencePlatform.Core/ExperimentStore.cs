@@ -114,6 +114,20 @@ namespace SequencePlatform.Core
             return (stored, findings.Count - stored);
         }
 
+        /// <summary>
+        /// Adds keys to a published run's summary, replacing those of the same name, and nothing else: for text that explains a run published
+        /// by its own script (registry `selfPublished`), so the run isn't recomputed.
+        /// </summary>
+        /// <returns>false when no run of this name and origin is published.</returns>
+        public static async Task<bool> MergeSummaryAsync(NpgsqlDataSource dataSource, string name, string origin, string summaryJson)
+        {
+            await using var command = dataSource.CreateCommand("update experiment_run set summary = summary || $3::jsonb where name = $1 and origin = $2");
+            command.Parameters.AddWithValue(name);
+            command.Parameters.AddWithValue(origin);
+            command.Parameters.AddWithValue(summaryJson);
+            return await command.ExecuteNonQueryAsync() > 0;
+        }
+
         /// <summary>Every run of one origin, newest first.</summary>
         public static async Task<IReadOnlyList<ExperimentRun>> ListAsync(NpgsqlDataSource dataSource, string origin = ArticleOrigin,
             CancellationToken cancellationToken = default)

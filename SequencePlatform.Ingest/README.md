@@ -66,8 +66,13 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   `--limit`. Bacteria and archaea are listed once and picked from. Viruses can't be listed, so each missing species is one request as the
   run reaches it, and an interrupted run loses at most one batch of 50. BV-BRC refuses quoted species names with an apostrophe or brackets
   (400); since 2026-12-04 those are asked for unquoted as a wildcard pattern, and only rows whose species is exactly the name count
-  (`BvBrcClient.SpeciesPattern`; 48 of 48 such names found). `--dry-run` (viruses) counts the missing species and looks up the patterned
-  ones without storing anything. Item groups are `<group>-species`, so failed items are retried with `--retry-failed --group viruses-species`.
+  (`BvBrcClient.SpeciesPattern`; 48 of 48 such names found). A species counts as missing when no stored record carries BV-BRC's current
+  name for it. Most such names belong to genomes already handled: stored under a name BV-BRC has since changed, or skipped as a duplicate.
+  The run skips those without a download (2026-12-04: 777 of 777). `--dry-run` (viruses) looks up every missing name, reading only, and
+  says which are new, which already handled and which BV-BRC can't find. Item groups are `<group>-species`, so failed items are retried
+  with `--retry-failed --group viruses-species`.
+- `publish-experiments --explain-only` merges the registry's `selfPublished` texts (`method` and `explain`) into the runs those scripts
+  publish themselves (e1-outliers, e2b-phage-host, e4-cpg), without recomputing anything.
 - `--contact you@example.org` adds a contact address to the User-Agent. Recommended for large runs.
 - `ingest-ncbi --taxon fungi|plants|animals --limit N [--max-bp B] [--parallel P] [--retry-failed] [--registered-only] [--dry-run]` is the eukaryote pilot: reference assemblies at chromosome
   level or better, one per family in a fixed random order, up to `B` bases each (default 2 Gbp). `--parallel P` streams `P` genomes at once,

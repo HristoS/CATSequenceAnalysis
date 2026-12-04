@@ -11,11 +11,12 @@ using SequencePlatform.Core;
 // odds ratio (1 = as composition predicts), from the stored counts; per class, the quartiles. Lineage is NCBI's (the provider's if
 // missing). Rule fixed before the run: vertebrates pass when their 75th percentile of rho*(CG) is below the 25th percentile of insects
 // and of fungi. Bacteria and viruses are summarized as context. Writes <prefix>_Classes.csv and <prefix>_Genomes.csv; with --publish,
-// also the run and one finding per eukaryote into the live database (ExperimentStore), for the web UI.
+// also the run and one finding per eukaryote into the live database (ExperimentStore), for the web UI. With --publish --server, as the
+// experiment's server run instead (2026-12-04: every eukaryote stored today), so the article's run (round 1, 326 eukaryotes) stays.
 const int cg = 4 * 1 + 2, ta = 4 * 3 + 0;   // index 4 * first + second, A C G T = 0..3
 const int minPerClass = 3;
 var prefix = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) ?? "P9_E4_CpG";
-bool publish = args.Contains("--publish");
+bool publish = args.Contains("--publish"), server = args.Contains("--server");
 var summaries = new List<object>();
 await using var dataSource = ExperimentCorpus.OpenLive();
 var genomes = (await ExperimentCorpus.LoadAsync(dataSource)).Where(g => !g.Excluded).ToList();
@@ -91,10 +92,12 @@ if (publish)
     var findings = eukaryotes.Select(r => new ExperimentFinding(r.Genome.Id, "cpg", r.RhoCg, System.Text.Json.JsonSerializer.Serialize(
         new { kingdom = r.Lineage.Kingdom, phylum = r.Lineage.Phylum, @class = r.Lineage.Class, vertebrate = r.Vertebrate, rhoCg = r.RhoCg, rhoTa = r.RhoTa }, json))).ToList();
     await using var live = NpgsqlDataSource.Create(ConnectionString.Resolve());
+    var details = server ? new ExperimentDetails(null, ExperimentStore.ServerOrigin, null, $"{Environment.ProcessorCount} cores",
+        "dotnet run scripts/platform-checks/p9_e4_cpg.cs -- --publish --server") : null;
     var (stored, skipped) = await ExperimentStore.PublishAsync(live, "e4-cpg", "CpG depletion across eukaryotes",
         "Does the stored signature show the known CpG depletion of vertebrates, and does the eukaryote counting pipeline hold up?",
-        pass ? ExperimentStore.Pass : ExperimentStore.Fail, ExperimentCorpus.Describe(await ExperimentCorpus.CorpusFingerprintAsync(dataSource)), "scripts/platform-checks/p9_e4_cpg.cs", summary, findings);
-    Console.WriteLine($"Published e4-cpg: {stored} findings stored, {skipped} skipped (records gone or not public).");
+        pass ? ExperimentStore.Pass : ExperimentStore.Fail, ExperimentCorpus.Describe(await ExperimentCorpus.CorpusFingerprintAsync(dataSource)), "scripts/platform-checks/p9_e4_cpg.cs", summary, findings, details);
+    Console.WriteLine($"Published e4-cpg ({(server ? "server" : "article")} run): {stored} findings stored, {skipped} skipped (records gone or not public).");
 }
 
 // Linear interpolation between order statistics; the input is sorted.

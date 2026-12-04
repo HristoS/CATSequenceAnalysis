@@ -131,10 +131,10 @@ namespace SequencePlatform.Api
             var groups = leaves.Select(id => Checked(id, rows[id].Kind, rows[id].Counts)).Distinct().ToList();
             if (groups.Count > 1) throw new ArgumentException("A tree holds bacteria and archaea, or viruses, not both.");
             await index.RefreshAsync(cancellationToken);
-            var (tree, signature) = index.Tree(leaves.Select(id => (id, rows[id].Counts!)).ToList(), groups[0], method);
+            var (tree, signature, withoutCvTree) = index.Tree(leaves.Select(id => (id, rows[id].Counts!)).ToList(), groups[0], method);
             var records = await Catalogue.ByIdsAsync(dataSource, leaves, cancellationToken);
             return TypedResults.Ok(new TreeResponse(method.ToLowerInvariant(), signature, tree.ToNewick(),
-                leaves.Select(id => SequenceSummaryResponse.From(records[id])).ToList()));
+                leaves.Select(id => SequenceSummaryResponse.From(records[id])).ToList(), withoutCvTree));
         }
 
         private static void CheckSize(int leaves)

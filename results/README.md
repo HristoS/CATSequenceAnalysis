@@ -470,6 +470,17 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - *The script read the wrong numbers after migration 0027.* `GeneProfiles.ReadAsync` gives the 27-number profile since 0027, and
     `gene_class_check.cs` averaged it with the 9-number stride. It now reads the 9 rebuilt numbers and the 27 apart (`MeansOf`).
     Nothing published was affected: every earlier run predates 0027.
+  - *GC-adjusted position-2 cut* (2026-12-04, `--codon-position --gc-cut`, a measurement with its rule fixed before the run; no CSV kept).
+    The cut is a + b · (genome GC − mean GC), with b fitted on the training half (best 0.36 on A, 0.43 on B). Held out:
+
+    | | Fixed cut | GC-adjusted cut |
+    |---|---|---|
+    | Balanced accuracy, A / B | 0.913 / 0.926 | **0.937 / 0.944** |
+    | GC-rich third, marked genes that are membrane, A / B | 0.801 / 0.541 | 0.781 / 0.785 |
+    | Low-GC third, balanced accuracy, A | 0.875 | 0.931 |
+
+    - Rule, judged on A: GC-rich precision +0.05 and balanced accuracy not lower. **Keep the fixed cut.** GC-rich precision fell on A.
+    - The gain is in sensitivity in GC-poor genomes, which the rule didn't target. Adopting it for that needs its own card and rule.
   - *Organizing by family:* still no. Same-family pairs give AUC 0.49–0.53 (above), so families don't form cells. The profile places
     a gene on a physicochemical axis, not in a table of families.
 - **Gene names, how many are informative** (2026-11-22, N1 check before migration 0025; no CSV kept). Rule fixed before the check: store
@@ -574,7 +585,7 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
 | E2b arm C: shared genes through gene profiles | **Dropped before the run** (`p9_e2b_check.cs`, 200 phages, one per host genus): 14.8% of phage genes have a protein family (stop under 20%), and scoring every phage gene against every cellular gene of its length would take about 16.5 h for 200 phages (limit 2 h). Context: shared families alone guess the host genus in 0.150 of the 200, log ρ\* 0.060 | — |
 | E3: genomic islands | **Fail.** Window detector F1 0.128 vs 0.153 for GC alone; x and y dilute GC | `P9_E3_Islands.csv` |
 | Inserts between two genomes | 72.5% of inserts ≥ 10 kbp at 2.27 false calls per Mbp; same-GC donors missed | `P9_InsertCheck.csv` |
-| E4: CpG depletion from stored counts | **Pass.** Vertebrates' ρ\*(CG) Q3 0.494 below insects' Q1 0.950 and fungi's 0.822 | `P9_E4_CpG_*.csv` |
+| E4: CpG depletion from stored counts | **Pass.** Vertebrates' ρ\*(CG) Q3 0.494 below insects' Q1 0.950 and fungi's 0.822. Rerun on all 603 stored eukaryotes (2026-12-04, server run; 41 vertebrates, 29 insects, 180 fungi): still pass, 0.492 below 0.923 and 0.809 | `P9_E4_CpG_*.csv` |
 | E5: habitat beyond genus and GC | **Pass.** 82 of 108 genera above the within-genus shuffle (p 3·10⁻⁸) | `P9_E5_Habitat.csv` |
 | E5b: the same with richer signatures (round 2) | **No challenger beats log ρ\*; E5 stands.** Same 108 genera (3,744 genomes), same shuffles for every arm. Excess over the shuffle > 0 in: log ρ\* 81, 6-mers 83, amino-acid composition 80, CVTree 82, GC 73. Paired against log ρ\* (better / worse, sign test, pass p < 0.017): 6-mers 52 / 54 (p 0.62), amino-acid 61 / 47 (0.11), CVTree 65 / 43 (0.021; mean excess +0.010). On GTDB genus (79 genera, context) CVTree's edge shrinks to 43 / 36 (p 0.25, +0.002): what it adds is mostly finer ancestry. 80 s | `p9_e5b_habitat.cs` |
 | Somatic mutations (tumour vs normal) | Invisible: 100 per Mbp moves the score by 0.00028, 9–620× below the closest strain pair | `SomaticMutationRate.csv` |

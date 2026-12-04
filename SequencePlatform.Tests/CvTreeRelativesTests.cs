@@ -140,8 +140,12 @@ namespace SequencePlatform.Tests
                 Assert.That(Clades(newick).Any(c => c.SetEquals(members)), Is.True, $"group {group}: {newick}");
             }
 
+            Assert.That(body.GetProperty("withoutCvTree").GetArrayLength(), Is.Zero, "CVTree used: nothing forced a fallback");
+
             var mixed = await client.GetFromJsonAsync<JsonElement>($"/api/trees?ids={ids},{withoutGenes}");
             Assert.That(mixed.GetProperty("signature").GetString(), Is.EqualTo(SignatureIndex.Description));
+            Assert.That(mixed.GetProperty("withoutCvTree").EnumerateArray().Select(v => v.GetInt64()), Is.EqualTo(new[] { withoutGenes }),
+                "the one genome without a gene layer is named, so the reader can leave it out");
         }
 
         // The leaf set below every parenthesis of a Newick string, as OrganismApiTests reads it.

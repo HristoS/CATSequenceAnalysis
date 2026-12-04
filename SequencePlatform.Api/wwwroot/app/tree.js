@@ -292,14 +292,29 @@ export function TreePage({ params }) {
     <${HowTo}>${trees && trees.upgma.signature.startsWith("amino-acid CVTree")
         ? html`<p>Built from amino-acid CVTree: the 4-letter words of each genome's annotated proteins, beyond what their 3-letter words
           predict. It follows taxonomy within families far better than the dinucleotide signature, but it is still a distance tree, not a
-          phylogeny. Genomes without annotated genes would make the whole tree fall back to dinucleotide signatures.</p>`
+          phylogeny. Genomes without annotated genes would make the whole tree fall back to dinucleotide signatures; the page then names
+          them.</p>`
         : html`<p>Built from dinucleotide signatures (log ρ*, the complete second-order Z-curve). This is a composition tree: it tracks
           relatedness within families well and says little across phyla, so read it as similarity, not as phylogeny. When every genome
           has annotated genes, the tree uses amino-acid CVTree instead.</p>`}
       <p>"Kept together" counts the genera (and phyla, or families for viruses) whose genomes some branch separates from all the others.</p><//>`;
 
+  // The genomes without a gene layer that made the tree fall back to dinucleotide signatures, by name, with a link to the tree
+  // without them (CVTree) when at least 3 genomes are left.
+  const without = trees?.upgma.withoutCvTree ?? [];
+  const leafName = id => { const l = trees.upgma.leaves.find(x => x.id === id); return l ? l.name || l.recordId : `record ${id}`; };
+  const remaining = trees ? trees.upgma.leaves.map(l => l.id).filter(id => !without.includes(id)) : [];
+  const shownWithout = 10;
+  const fallback = without.length > 0 && html`<p class="message">
+      Built from dinucleotide signatures because ${without.length === 1 ? "one genome has" : `${without.length} genomes have`} no annotated
+      genes: ${without.slice(0, shownWithout).map((id, i) => html`${i > 0 && ", "}<a key=${id} href=${`#/sequences/${id}`}>${leafName(id)}</a>`)}${without.length > shownWithout
+        && ` and ${without.length - shownWithout} more`}.
+      ${remaining.length >= 3 ? html` <a href=${`#/tree${queryString({ ids: remaining.join(",") })}`}>Leave ${without.length === 1 ? "it" : "them"} out</a> to build the tree from amino-acid CVTree.`
+        : " Fewer than 3 genomes would be left without them, too few for a tree."}</p>`;
+
   const plot = html`${!ids && !taxon && html`<${Message}>Name a taxon to build a tree, or pick genomes on the map or a record's relatives. A tree holds 3 to 500 genomes.<//>`}
     ${error && html`<${Message} error>${error}<//>`}
+    ${trees && !error && fallback}
     ${(ids || taxon) && !trees && !error && html`<${Message}>Building the trees…<//>`}
     <figure class="treewrap" hidden=${!trees || !!error}>
       <div class="scroll"><svg ref=${svg} role="img" aria-label="Tree of genomes"></svg></div>

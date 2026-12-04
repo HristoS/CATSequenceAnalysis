@@ -30,7 +30,13 @@ namespace SequencePlatform.Ingest
                 insert.Parameters.AddWithValue((object?)group ?? DBNull.Value);
                 await insert.ExecuteNonQueryAsync();
             }
+            return await StatusesAsync(dataSource, provider, externalIds);
+        }
 
+        /// <summary>The current status of those of the items already registered, reading only (a dry run's view).</summary>
+        public static async Task<Dictionary<string, string>> StatusesAsync(NpgsqlDataSource dataSource, string provider,
+            IReadOnlyCollection<string> externalIds)
+        {
             var statuses = new Dictionary<string, string>(StringComparer.Ordinal);
             await using var select = dataSource.CreateCommand(
                 "select external_id, status from crawl_item where provider = $1 and external_id = any($2)");

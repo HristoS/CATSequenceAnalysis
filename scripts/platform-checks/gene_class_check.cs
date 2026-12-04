@@ -263,6 +263,51 @@ if (codonPosition && !transfer)
     }
     positionLines.Add($"GC thirds,genome GC edges {F(gcEdges[0])} and {F(gcEdges[1])}");
     positionLines.Add($"Verdict (train A),{positionVerdict}");
+
+    // GC-adjusted cut (--gc-cut, fixed 2026-12-04 before its run, a measurement): GC-rich bacteria get more soluble genes marked. The cut
+    // becomes a + b * (genome GC - mean GC) on position 2's mean; b on a grid of 0.01 from -1 to 1, chosen with a on the training half for
+    // the best balanced accuracy. Judged on the held-out half against the fixed position-2 cut fitted on the same half: adopt only if the
+    // GC-rich third's marked genes that are membrane rise by at least 0.05 and overall balanced accuracy doesn't fall.
+    if (options.Contains("--gc-cut"))
+    {
+        static double Position2(GeneRow r) => -(r.Codon![ZCurveGeneProfile.FeatureCount] + r.Codon![ZCurveGeneProfile.FeatureCount + 1]);
+        double meanGc = bacteria.Average(r => r.Gc);
+        positionLines.Add("");
+        positionLines.Add("GC cut: train half,slope b,cut a,held-out balanced accuracy (fixed),held-out balanced accuracy (GC cut)," +
+            "GC-rich marked that are membrane (fixed),(GC cut),GC-rich soluble marked (fixed),(GC cut),GC thirds (GC cut)");
+        string? gcVerdict = null;
+        foreach (int trainHalf in new[] { 0, 1 })
+        {
+            var train = bacteria.Where(r => Side(r) == trainHalf).ToList();
+            var test = bacteria.Where(r => Side(r) == 1 - trainHalf).ToList();
+            var trainTruth = train.Select(r => r.Membrane).ToArray();
+            var truth = test.Select(r => r.Membrane).ToArray();
+            var ones = Enumerable.Repeat(1.0, test.Count).ToArray();
+            var (bestB, bestCut, bestBalanced) = (0.0, 0.0, -1.0);
+            for (int step = -100; step <= 100; step++)
+            {
+                double b = step / 100.0;
+                var (cut, balanced) = BalancedThreshold(train.Select(r => Position2(r) - b * (r.Gc - meanGc)).ToArray(), trainTruth);
+                if (balanced > bestBalanced) (bestB, bestCut, bestBalanced) = (b, cut, balanced);
+            }
+            double fixedCut = BalancedThreshold(train.Select(Position2).ToArray(), trainTruth).Threshold;
+            var markedFixed = test.Select(r => Position2(r) >= fixedCut).ToArray();
+            var markedGc = test.Select(r => Position2(r) - bestB * (r.Gc - meanGc) >= bestCut).ToArray();
+            var rich = Enumerable.Range(0, test.Count).Where(i => Tertile(test[i]) == 2).ToArray();
+            double SolubleMarked(bool[] marked) => rich.Where(i => !truth[i]).Average(i => marked[i] ? 1.0 : 0);
+            double PrecisionOf(bool[] marked) { var picked = rich.Where(i => marked[i]).ToArray(); return picked.Length == 0 ? 0 : picked.Count(i => truth[i]) / (double)picked.Length; }
+            var thirds = Enumerable.Range(0, 3).Select(t => Enumerable.Range(0, test.Count).Where(i => Tertile(test[i]) == t).ToArray())
+                .Select(t => WeightedBalanced(t.Select(i => markedGc[i]).ToArray(), t.Select(i => truth[i]).ToArray(), Enumerable.Repeat(1.0, t.Length).ToArray())).ToArray();
+            double baFixed = WeightedBalanced(markedFixed, truth, ones), baGc = WeightedBalanced(markedGc, truth, ones);
+            positionLines.Add(string.Join(",", trainHalf == 0 ? "A" : "B", F(bestB), F(bestCut), F(baFixed), F(baGc), F(PrecisionOf(markedFixed)),
+                F(PrecisionOf(markedGc)), F(SolubleMarked(markedFixed)), F(SolubleMarked(markedGc)), string.Join(" / ", thirds.Select(F))));
+            if (trainHalf == 0)
+                gcVerdict = (PrecisionOf(markedGc) - PrecisionOf(markedFixed) >= 0.05 && baGc >= baFixed ? "ADOPT" : "KEEP the fixed cut") +
+                    $": GC-rich marked that are membrane {F(PrecisionOf(markedFixed))} -> {F(PrecisionOf(markedGc))}, balanced accuracy {F(baFixed)} -> {F(baGc)} " +
+                    "(rule: +0.05 and not lower)";
+        }
+        positionLines.Add($"GC cut verdict (train A),{gcVerdict}");
+    }
     File.WriteAllLines($"{prefix}_CodonPosition.csv", positionLines);
     foreach (var line in positionLines) Console.WriteLine(line);
     return;

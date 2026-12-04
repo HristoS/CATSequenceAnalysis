@@ -152,7 +152,15 @@ function ExplainedRun({ run }) {
 // article's own note here, under the tables, since they're for whoever checks the work.
 function ResultsPanel({ run, details = false }) {
   const s = run.summary;
-  if (run.files.length === 0 && !run.command) return null;
+  if (run.files.length === 0 && !run.command) {
+    // A run its script published with findings only (e1-outliers and the like) still keeps its rule and provenance when explained.
+    return details ? html`<section class="panel stack"><${HowTo} title="Technical details">
+        ${s.rule && html`<p>Rule as written: ${s.rule}</p>`}
+        ${s.note && html`<p>Note from the run: ${s.note}</p>`}
+        ${coverage(run) && html`<p>${coverage(run)}${s.analysedNote && `: ${s.analysedNote}`}</p>`}
+        ${provenance(run)}
+      <//></section>` : null;
+  }
   return html`<section class="panel stack">
     <${PanelBar} title="Result tables" help=${"The tables behind the numbers above, exactly as the experiment wrote them. " +
       (run.runnable ? "This experiment needs only the database, so it can be rerun on it." : "This experiment needs DNA or outside data, so it is rerun offline only.")} />
@@ -361,18 +369,33 @@ function OutlierView({ page }) {
     </section>`;
 }
 
+// The article's run (round 1) and, when published, a rerun on this database (p9_e4_cpg.cs --publish --server, every eukaryote stored
+// today): the view shows the rerun's genomes unless the reader picks the article's.
 function CpgView({ page }) {
   const [measure, setMeasure] = useState("rhoCg");
+  const [server, setServer] = useState(undefined);
+  const [source, setSource] = useState("server");
+  useEffect(() => {
+    get(`/api/experiments/${encodeURIComponent(page.experiment.name)}?origin=server&order=-score&limit=1000`)
+      .then(setServer).catch(() => setServer(null));
+  }, [page.experiment.name]);
+  const shown = source === "server" && server ? server : page;
+  const runs = server && html`<${Segmented} label="Genomes" value=${source} onChange=${setSource}
+      help="The article's run counted the eukaryotes stored in round 1; the rerun counts every eukaryote stored today, with the same rule."
+      options=${[["server", `This database (${server.items.length.toLocaleString()})`], ["article", `Article run (${page.items.length.toLocaleString()})`]]} />`;
   return html`<section class="panel stack">
       <h2>${measure === "rhoCg" ? "ρ*(CG)" : "ρ*(TA)"} per genome, by class</h2>
-      <${Segmented} label="Dinucleotide" value=${measure} onChange=${setMeasure} options=${[["rhoCg", "CpG"], ["rhoTa", "TpA"]]} />
-      <${ClassStrip} findings=${page.items} measure=${measure} />
+      <div class="actions">
+        <${Segmented} label="Dinucleotide" value=${measure} onChange=${setMeasure} options=${[["rhoCg", "CpG"], ["rhoTa", "TpA"]]} />
+        ${runs}
+      </div>
+      <${ClassStrip} findings=${shown.items} measure=${measure} />
     </section>
-    <section class="panel"><h2>Summary by group</h2><${GroupTable} groups=${page.experiment.summary.groups} measure=${measure} /></section>
+    <section class="panel"><h2>Summary by group</h2><${GroupTable} groups=${shown.experiment.summary.groups} measure=${measure} /></section>
     <section class="panel stack">
-      <${PanelBar} title=${`Every genome analysed (${page.items.length.toLocaleString()})`}
+      <${PanelBar} title=${`Every genome analysed (${shown.items.length.toLocaleString()})`}
         help="Every eukaryote the run analysed, including those in classes with fewer than 3 genomes, which the strip above leaves out." />
-      <${FindingsTable} findings=${page.items} columns=${cpgColumns} placeholder="genome, accession, kingdom or class" />
+      <${FindingsTable} findings=${shown.items} columns=${cpgColumns} placeholder="genome, accession, kingdom or class" />
     </section>`;
 }
 
