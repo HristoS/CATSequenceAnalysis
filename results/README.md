@@ -508,6 +508,14 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
 - **Find-similar** compares only lengths within [L/2, 2L] (without the band, scores measure containment: E. coli's top hits were
   270 kbp phages). Warm search 19–76 ms; the band also cuts the cache from 837 MB to 24 MB.
 - **Significance is reported, not ranked by.** Empirical p and E from a stored score null; parametric tails were 2–14× off.
+  - *A larger null* (2026-12-04, measurement, local). A hit that beats every null score gets E = ranked / (n + 1), so the cell size n
+    sets a floor.
+    - Before: 1,489 cells, median 1,500 scores, 150 at the 10,000 cap. SARS-CoV-2's top hits all showed E 3.6.
+    - `build-null --per-cell 50000 --genome-draws 40000000 --fragment-draws 20000000`: 1,579 cells, median **12,386** (8.3×; genome
+      cells 30,921, fragment 10,908, permuted 8,090), 316 at the cap; 31.7 M scores in 32 min.
+    - The same SARS-CoV-2 query now shows log₁₀ E ≤ −0.6, that is **E ≤ 0.25** (its cell about 39,500 scores, about 10.5× before).
+    - Card's stop rule (cells ≥ 5× larger, build under an hour): passed, so the larger null stays live locally. `build-null`'s defaults are
+      unchanged, so a plain `build-null`, like the overnight runbook's, rebuilds the small one.
 - **Shared-neighbour re-ranking** (`S34b_NeighbourRanking.csv`): same-genus precision@10 0.131 → 0.195 for bacteria (p = 0.002),
   0.462 → 0.491 for viruses (300 queries).
 - **Origin rotation** (`S32_RotationProduction.csv`): circular chromosomes scored as stored and from their origin, best kept.
