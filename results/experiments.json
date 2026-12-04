@@ -1872,7 +1872,7 @@
       "name": "protein-catalogue", "method": "zcurve-gene", "article": "A-gene", "verdict": "pass", "runnable": false,
       "title": "Protein search over the catalogue", "question": "From the protein alone, is the right gene first among 64.3M genes?",
       "note": "301 proteins, unweighted score. The file's 'family top-1 100%' counts the query's own gene; protein-homolog-key gives it without. Own gene first with both scores, on 1,143 proteins: protein-exact-miss. Runnable once its query set is stored.",
-      "snapshot": "local catalogue (BV-BRC), 2026-11-05", "script": "protein_search_check_v2.cs", "commit": "0bd3557",
+      "snapshot": "local catalogue (BV-BRC), 2026-11-05", "script": "protein_search_check_v2.cs", "commit": "0bd3557", "command": "git checkout 0bd3557; dotnet run scripts/platform-checks/protein_search_check_v2.cs",
       "keyNumbers": [ { "label": "exact gene first, 50–99 aa", "value": 0.95 }, { "label": "100–166 aa", "value": 0.952 }, { "label": "167–332 aa", "value": 0.9 }, { "label": "333–499 aa", "value": 0.881 }, { "label": "500+ aa", "value": 0.717 } ],
       "explain": {
         "asks": "From a protein alone, is its own gene ranked first among all 64.3 million genes of the catalogue?",
@@ -1933,7 +1933,7 @@
       "title": "Right family without the query's own gene", "question": "Is the right protein family first once the query's own gene, genome, species or genus is removed?",
       "rule": "Under 50% family top-1 with the own species removed in any band reframes the claim as near-identical lookup. No band was under 50%.",
       "note": "157 proteins with a PGfam, unweighted score. Superseded for the own-genus figure by protein-homolog-key (989 proteins, weighted). Reruns from its stored query set (seed-experiment-queries; profiles only), with the weighted score.", "snapshot": "local catalogue (BV-BRC), 2026-11-12",
-      "script": "protein_homolog_check.cs", "commit": "103f8c8",
+      "script": "protein_homolog_check.cs", "commit": "103f8c8", "command": "git checkout 103f8c8; dotnet run scripts/platform-checks/protein_homolog_check.cs",
       "keyNumbers": [ { "label": "own gene removed, top-1", "value": 0.845 }, { "label": "own genus removed, top-1", "value": 0.659 }, { "label": "own genus removed, top-10", "value": 0.793 } ],
       "explain": {
               "asks": [
@@ -2008,7 +2008,7 @@
       "title": "Raising the right family", "question": "Do feature weights or a vote over the top hits find the right family more often, with the own genus removed?",
       "rule": "The combination best on the tuning half must gain ≥ 5 points on the test half, 95% genome-bootstrap CI excluding 0, losing ≤ 1 point of exact top-1. Best was 'best hit with a family': +3.1 points (paired CI +1.6 to +5.0; the first run printed −8.7 to +15.3 from an unpaired-bootstrap bug, fixed 2026-11-20). Below +5, so tuning stops.",
       "note": "1,143 proteins from 64 genomes. Not pre-registered: 1/variance weights raise exact-gene top-1 on the test half from 83.7% to 87.8%. Runnable once its query set is stored.",
-      "snapshot": "local catalogue (BV-BRC), 2026-11-12", "script": "protein_family_diagnostic.cs", "commit": "35e15a1",
+      "snapshot": "local catalogue (BV-BRC), 2026-11-12", "script": "protein_family_diagnostic.cs", "commit": "35e15a1", "command": "git checkout 35e15a1; dotnet run scripts/platform-checks/protein_family_diagnostic.cs",
       "keyNumbers": [ { "label": "family top-1, own genus removed", "value": 0.641 }, { "label": "test-half gain, best with family", "value": 0.031 } ],
       "explain": {
         "asks": "With the query's own genus removed, the right protein family comes first for about 63% of proteins. Can simple tuning raise that: weighting the 9 window numbers differently, letting the top few hits vote, or taking the best hit that has a family label?",
@@ -2083,7 +2083,7 @@
       "title": "Weighted gene-profile score", "question": "On genomes no earlier run used, do fixed 1/variance weights on the 9 numbers find the query's own gene first more often?",
       "rule": "Exact-gene top-1 must gain ≥ 2 points with the 95% genome-bootstrap CI above 0, losing ≤ 1 point of family top-1. Gain +1.3 points (CI +0.4 to +2.3), family −0.5: below the bar.",
       "note": "1,268 proteins from 57 new genomes (seed 20261113). Adopted anyway on 2026-11-20 by the author's decision, for accuracy: the gain is small but its CI is above 0, and the earlier run gave +4.1. The platform scores weighted since then (protein null version 2).",
-      "snapshot": "local catalogue (BV-BRC), 2026-11-20", "script": "protein_family_diagnostic.cs --confirm", "commit": "35e15a1",
+      "snapshot": "local catalogue (BV-BRC), 2026-11-20", "script": "protein_family_diagnostic.cs --confirm", "commit": "35e15a1", "command": "git checkout 35e15a1; dotnet run scripts/platform-checks/protein_family_diagnostic.cs --confirm",
       "keyNumbers": [ { "label": "own gene first, unweighted", "value": 0.853 }, { "label": "own gene first, weighted", "value": 0.866 }, { "label": "family top-1, own genus removed, weighted", "value": 0.609 } ],
       "explain": {
         "asks": "The tuning test hinted that 1 / variance weights on the 9 window numbers find a protein's own gene more often. Does that hold on genomes no earlier run used?",
@@ -2146,7 +2146,7 @@
       "title": "Why the own gene is not first", "question": "When the query's own gene is not first, what is?",
       "rule": "If identical or near-identical proteins are at least half of the misses, report 'right protein first' beside 'own gene first'. 164 of 193 (85%).",
       "note": "1,143 proteins. The gene ranked above the own gene is mostly the same protein in a sister genome; partial genes explain 3 of 87 misses at 500+ aa. Ties are counted for the own gene; the API breaks them by record id.",
-      "snapshot": "local catalogue (BV-BRC), 2026-11-20", "script": "protein_exact_miss_check.cs", "commit": "35e15a1",
+      "snapshot": "local catalogue (BV-BRC), 2026-11-20", "script": "protein_exact_miss_check.cs", "commit": "35e15a1", "command": "git checkout 35e15a1; dotnet run scripts/platform-checks/protein_exact_miss_check.cs",
       "keyNumbers": [ { "label": "own gene first, weighted", "value": 0.866 }, { "label": "own gene in top 10, weighted", "value": 0.976 }, { "label": "right protein first, unweighted", "value": 0.975 }, { "label": "right protein first, weighted", "value": 0.992 } ],
       "explain": {
         "asks": "When a protein's own gene isn't ranked first, what is? A miss could be the search failing, or another copy of the same protein winning.",
@@ -2212,7 +2212,7 @@
       "title": "Family label or real homolog", "question": "Is the top hit a real homolog, and are the family 'misses' partly label noise?",
       "rule": "If the same-family gene is not detectably homologous in ≥ 10 points more of misses than of hits, CI above 0, the paper may say misses are partly label noise. 17.8% vs 0.9%: +16.9 points (CI +12.1 to +21.4).",
       "note": "989 proteins with a same-family gene outside their genus, weighted score. Homolog: Rost's HSSP curve + 5 points over ≥ 60% of the shorter protein (BLOSUM62, gap 11 + k). The low identity bins are optimistic by construction.",
-      "snapshot": "local catalogue (BV-BRC), 2026-11-20", "script": "protein_homolog_key_check.cs", "commit": "35e15a1",
+      "snapshot": "local catalogue (BV-BRC), 2026-11-20", "script": "protein_homolog_key_check.cs", "commit": "35e15a1", "command": "git checkout 35e15a1; dotnet run scripts/platform-checks/protein_homolog_key_check.cs",
       "keyNumbers": [ { "label": "same PGfam first", "value": 0.642 }, { "label": "a homolog first", "value": 0.722 }, { "label": "homolog first, 60–80% identity", "value": 0.818 }, { "label": "homolog first, 80–95% identity", "value": 0.976 } ],
       "explain": {
         "asks": "When protein search misses the right family, is it really wrong? The family labels (PGfam) are assigned by BV-BRC and can be noisy. Here the top hits are checked by aligning them with the query: is the hit a real homolog?",
@@ -2280,7 +2280,7 @@
       "title": "Shifted same-family profiles", "question": "Are missed same-family genes the right profile at an offset?",
       "rule": "Flips ≥ 30% with most within 10 aa of the alignment's offset leads to a ranking test (protein-homolog-ranking). 47.8%, 82% within 10 aa: tested there.",
       "note": "341 misses with both proteins from BV-BRC. True pairs are distant homologs (median identity 48%, inner indels in 77%); a shift mostly repairs P1 and P2.",
-      "snapshot": "local catalogue (BV-BRC), 2026-11-20", "script": "protein_offset_check.cs", "commit": "35e15a1",
+      "snapshot": "local catalogue (BV-BRC), 2026-11-20", "script": "protein_offset_check.cs", "commit": "35e15a1", "command": "git checkout 35e15a1; dotnet run scripts/platform-checks/protein_offset_check.cs",
       "keyNumbers": [ { "label": "true beats wrong at offset 0", "value": 0.457 }, { "label": "true beats wrong at best offsets", "value": 0.478 } ],
       "explain": {
         "asks": "Some missed same-family genes might be the right profile, just shifted: if the two proteins differ by an insertion near the start, their windows no longer line up. Would comparing at the best shift rescue them?",
@@ -2462,7 +2462,7 @@
       "title": "p and E for protein hits", "question": "How often does a gene of another family score this high against a protein of this length?",
       "rule": "No E if, at 167–332 aa, the median protein's E at its best same-family hit is above 0.01 or the spread between proteins is over 100x. Weighted score: median E 0, spread 27x (unweighted 37x): build.",
       "note": "From 411 real proteins scored against genes of other families, weighted score (rerun 2026-11-20; the null itself rebuilt as version 2). The unweighted run is at commit 9f75afe.", "snapshot": "local catalogue (BV-BRC), 2026-11-20",
-      "script": "protein_null_check.cs", "commit": "a74d3f7",
+      "script": "protein_null_check.cs", "commit": "a74d3f7", "command": "git checkout a74d3f7; dotnet run scripts/platform-checks/protein_null_check.cs",
       "keyNumbers": [ { "label": "E < 0.01 at best same-family hit, 167–332 aa", "value": 0.637 }, { "label": "E < 0.01, 333–499 aa", "value": 0.463 }, { "label": "E < 0.01, 500+ aa", "value": 0.711 } ],
       "explain": {
         "asks": "A protein search always returns a best hit, related or not. To say how surprising a hit is (its p and E values), the platform needs to know how high genes of unrelated families score. Is that background steady enough to build such values?",
@@ -2804,7 +2804,7 @@
       "name": "search-breakdown", "method": "zcurve-gene", "article": "B", "verdict": "context", "runnable": false,
       "title": "Where a protein search spends its time", "question": "Reading, decoding or scoring: what dominates a protein search, and what cut it?",
       "note": "Pooled buffers and scoring in place cut the time above the transfer floor by 58%; PostgreSQL's transfer is now 74–92% of a query.",
-      "snapshot": "local catalogue (BV-BRC)", "script": "search_breakdown.cs", "commit": "04c3ca4",
+      "snapshot": "local catalogue (BV-BRC)", "script": "search_breakdown.cs", "commit": "04c3ca4", "command": "git checkout 04c3ca4; dotnet run scripts/platform-checks/search_breakdown.cs",
       "explain": {
         "asks": "Where does a protein search spend its time: getting gene profiles out of the database, unpacking them, or scoring them? And what did the changes made to speed it up actually gain?",
         "how": "Five protein queries (60 to 700 aa) and five fragment searches on the local catalogue, each stage timed separately (the median of repeated runs), before and after the changes: reading rows into reused buffers and scoring them where they lie (no unpacking), keeping each length band's rows together on disk, and two exact shortcuts that stop scoring early.",
