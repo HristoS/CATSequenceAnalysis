@@ -8,7 +8,8 @@ const sourceHelp = "Find similar scores a hit against the genome cells, localiza
   "with shuffled windows; it isn't used for p, only to check the method.";
 const thinCell = 1000;
 const fixed = v => v.toFixed(3);
-const pText = log10 => (log10 > -3 ? (10 ** log10).toPrecision(2) : `1e${log10.toFixed(1)}`);
+// A p as people write it: 0.0021 down to 0.001, then 3.2e-5 (not 10 to a fractional power).
+const pText = log10 => (log10 > -3 ? (10 ** log10).toPrecision(2) : (10 ** log10).toExponential(1).replace("e-", "e−"));
 const range = (lo, hi) => (lo >= hi ? `${lo}` : `${lo}–${hi}`);
 const keyOf = c => `${c.source}|${c.windowSize}|${c.windowsBucket}|${c.offsetsBucket}`;
 
@@ -58,7 +59,7 @@ export function NullPage() {
       <${HowTo}><p>A hit's p is the share of this cell's unrelated pairs that scored at least as high (with 1 added above and below, so it is
         never 0); its E is p times the number of records the search ranked. The curve shows that share for every score: far left, almost
         every pair scores higher; far right, almost none.</p>
-        <p>Right of the dashed line fewer than 10 null scores remain, so a p there is only an upper bound, shown with "<" in the results. A
+        <p>Right of the dashed line fewer than 10 null scores remain, so a p there is only an upper bound, shown with “${"<"}” in the results. A
         hit beyond the highest null score gets the cell's smallest p, 1 / (n + 1): a larger cell lowers that floor.</p><//>
     </section>`;
 
@@ -80,10 +81,10 @@ function CellView({ cell }) {
   if (error) return html`<${Message} error>${error}<//>`;
   if (!curve) return html`<${Message}>Loading the curve…<//>`;
   return html`<${Curve} points=${curve.points} cell=${cell} />
-    <p class="hint">${cell.sampleCount.toLocaleString()} scores of unrelated pairs. Half score below ${fixed(cell.median)}, 99% below
-      ${fixed(cell.p99)}, 99.9% below ${fixed(cell.p999)}; the highest ${fixed(cell.maxScore)}. A hit above ${fixed(cell.tenthHighest)} gets p as
-      a bound; the smallest p is ${pText(cell.minLog10P)}, so in a search ranking 10,000 records E can't go below
-      ${(10000 * 10 ** cell.minLog10P).toPrecision(2)}.</p>`;
+    <p class="hint">${cell.sampleCount.toLocaleString()} scores of unrelated pairs. Half score below ${fixed(cell.median)},
+      99% below ${fixed(cell.p99)}, 99.9% below ${fixed(cell.p999)}; the highest ${fixed(cell.maxScore)}.
+      A hit above ${fixed(cell.tenthHighest)} gets p as a bound; the smallest p is ${pText(cell.minLog10P)},
+      so in a search ranking 10,000 records E can't go below ${(10000 * 10 ** cell.minLog10P).toPrecision(2)}.</p>`;
 }
 
 // Score across, log10 p down: the share of null scores at or above each score.
