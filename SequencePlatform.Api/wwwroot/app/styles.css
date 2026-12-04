@@ -198,6 +198,13 @@ figure { margin: 0; }
 .card { color: inherit; text-decoration: none; display: grid; gap: 4px; align-content: start; }
 .card:hover { background: var(--hover); }
 .card h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+/* The score null page's survival curve: share of null scores at or above each score, log scale downward. */
+.nullcurve { margin: 0; }
+.nullcurve svg { width: 100%; height: auto; display: block; }
+.nullcurve text { font-size: 11px; fill: var(--muted); }
+.nullcurve .grid { stroke: var(--rule); stroke-width: 1; }
+.nullcurve .bound { stroke: var(--p2); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.nullcurve .curve { fill: none; stroke: var(--accent); stroke-width: 2; }
 /* A table's own heading inside a panel (the rerun panel's before-and-after table). */
 h3.subhead { font-size: 14px; font-weight: 600; margin: 4px 0 0; }
 .command { flex: 1 1 auto; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--hover); overflow-wrap: anywhere; }

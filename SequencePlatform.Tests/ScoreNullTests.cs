@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using SequenceAnalyses;
 using SequencePlatform.Core;
 
@@ -45,6 +46,44 @@ namespace SequencePlatform.Tests
             Assert.That((cell.WindowSize, cell.WindowsBucket, cell.OffsetsBucket, cell.SortedScores),
                 Is.EqualTo((2000, 7, 4, new[] { 0.8f, 0.9f })));
             Assert.That(await ScoreNullStore.LoadAsync(ThrowawayDatabase.DataSource, method, "store", ScoreNullStore.Permuted), Is.Null);
+        }
+
+        // The page's summary (migration 0028) is stored when the cell is saved, quantile q as element max(1, ceil(q n)); the curve's p is
+        // ScoreNullCell.PValue's: (scores at or above + 1) / (n + 1).
+        [Test]
+        public async Task SaveStoresEachCellsSummaryAndTheCurveFollowsItsScores()
+        {
+            var scores = Enumerable.Range(1, 100).Select(i => i / 100.0).ToArray();
+            await ScoreNullStore.SaveAsync(ThrowawayDatabase.DataSource, method, "summary", ScoreNullStore.Genome,
+                new[] { ScoreNullCell.FromScores(500, 9, 2, scores) });
+
+            var summary = (await ScoreNullStore.SummariesAsync(ThrowawayDatabase.DataSource, method, "summary")).Single();
+            Assert.That((summary.Source, summary.WindowSize, summary.WindowsBucket, summary.OffsetsBucket, summary.SampleCount),
+                Is.EqualTo((ScoreNullStore.Genome, 500, 9, 2, 100)));
+            Assert.That(new[] { summary.Median, summary.P90, summary.P99, summary.P999, summary.TenthHighest, summary.MaxScore },
+                Is.EqualTo(new[] { 0.50f, 0.90f, 0.99f, 1.00f, 0.91f, 1.00f }));
+
+            var (n, curve) = (await ScoreNullStore.CurveAsync(ThrowawayDatabase.DataSource, method, "summary", ScoreNullStore.Genome, 500, 9, 2, points: 20))!.Value;
+            Assert.That(n, Is.EqualTo(100));
+            Assert.That(curve.Select(p => p.Score), Is.Ordered.Ascending);
+            Assert.That(curve[0], Is.EqualTo((0.01f, 0.0)), "the lowest score: every score at or above it");
+            Assert.That(curve[^1].Score, Is.EqualTo(1.0f));
+            Assert.That(curve[^1].Log10P, Is.EqualTo(Math.Log10(2.0 / 101)).Within(1e-12), "the highest: itself and the + 1");
+            var cell = ScoreNullCell.FromScores(500, 9, 2, scores);
+            foreach (var (score, log10P) in curve) Assert.That(log10P, Is.EqualTo(cell.PValue(score).Log10).Within(1e-9), $"score {score}");
+            Assert.That(await ScoreNullStore.CurveAsync(ThrowawayDatabase.DataSource, method, "summary", ScoreNullStore.Genome, 500, 9, 3), Is.Null);
+        }
+
+        [Test]
+        public async Task TheNullPageReadsTheSummaryAndAnswers404ForAnUnknownCell()
+        {
+            await using var factory = ApiHost.Create();
+            var (_, client) = await factory.NewClientAsync("alice");
+            var summary = await client.GetFromJsonAsync<System.Text.Json.JsonElement>("/api/null");
+            Assert.That(summary.GetProperty("method").GetString(), Is.EqualTo(RecordStore.Method));
+            Assert.That(summary.GetProperty("cells").ValueKind, Is.EqualTo(System.Text.Json.JsonValueKind.Array));
+            var missing = await client.GetAsync("/api/null/cell?source=genome&windowSize=500&windowsBucket=99&offsetsBucket=99");
+            Assert.That(missing.StatusCode, Is.EqualTo(System.Net.HttpStatusCode.NotFound));
         }
 
         // Every record of a phylum is the same sequence, so any related pair scores 1. The genome and fragment

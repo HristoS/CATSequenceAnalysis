@@ -25,7 +25,7 @@ Every page uses exactly one:
 | Template | Body | Pages |
 |---|---|---|
 | List | filter bar, table, pager | Catalogue, Experiments |
-| Detail | summary panels in a grid (`.summarygrid`), then workspaces | Record, Compare, one experiment |
+| Detail | summary panels in a grid (`.summarygrid`), then workspaces | Record, Compare, one experiment, Score null |
 | Workspace | `PlotLayout`: a plot with a 320 px sidebar | Map, Tree |
 | Form | `FormLayout`: the form (600 px) with a guide column (what you get, what it accepts, what is kept) | Search, Upload |
 | Results | a summary, then the list; a `Workspace` when rows open into a plot | Search results |
@@ -90,6 +90,7 @@ Current workspaces:
 | Record | genes | one card: the Z-curve path and the picked gene, side by side |
 | Compare | families and per-record gene pickers | one card: the whole genomes and the picked genes side by side, heat strips beneath |
 | Protein search results | hits | the picked hit against the query |
+| Score null (`#/null`) | cells of one source and window size | the picked cell's survival curve and what it means for p and E |
 
 ## G6. Text
 

@@ -278,7 +278,8 @@ function Summary({ run }) {
   if (s.rankedTotal != null) parts.push(`${s.rankedTotal.toLocaleString()} ranked`);
   if (s.candidates != null) parts.push(`${s.candidates.toLocaleString()} ${run.kind === "Protein" ? "genes scored" : "scanned"}`);
   if (s.neighbourRanked) parts.push("top hits ordered by shared neighbours");
-  return html`<p class="hint">${parts.join(" · ")}</p>
+  // E comes from the score null for genome and fragment searches; protein search has its own.
+  return html`<p class="hint">${parts.join(" · ")}${run.kind !== "Protein" && html` · <a href="#/null">how E is computed</a>`}</p>
     ${s.weakSignal && html`<${Message}>This query is short, so the ranking reflects composition more than order. Treat it as a hint
       and check it with an aligner.<//>`}`;
 }

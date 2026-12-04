@@ -72,6 +72,7 @@ if (app.Environment.IsDevelopment()) app.MapOpenApi().AllowAnonymous();
 app.MapDefaultEndpoints();
 app.MapSequences();
 app.MapSearches();
+app.MapNull();
 app.MapOrganisms();
 app.MapGenes();
 app.MapChromosomes();

@@ -4,6 +4,7 @@ import { ComparePage } from "./compare.js";
 import { ExperimentPage, ExperimentsPage } from "./experiments.js";
 import { Message, html, useEffect, useState } from "./html.js";
 import { MapPage } from "./map.js";
+import { NullPage } from "./null.js";
 import { RecordPage } from "./record.js";
 import { SearchPage, SearchRunPage } from "./search.js";
 import { TreePage } from "./tree.js";
@@ -67,6 +68,7 @@ function Page({ route }) {
     case "compare": return html`<${ComparePage} params=${route.params} />`;
     case "search": return html`<${SearchPage} params=${route.params} />`;
     case "searches": return html`<${SearchRunPage} key=${id} id=${id} />`;
+    case "null": return html`<${NullPage} />`;
     case "upload": return html`<${UploadPage} />`;
     case "experiments": return id ? html`<${ExperimentPage} key=${id} name=${decodeURIComponent(id)} />` : html`<${ExperimentsPage} />`;
     default: return html`<${Message} error>There is no page here.<//>`;
