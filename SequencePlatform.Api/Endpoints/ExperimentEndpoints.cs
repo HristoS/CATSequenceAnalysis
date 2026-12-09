@@ -67,8 +67,15 @@ namespace SequencePlatform.Api
                 .ProducesProblem(StatusCodes.Status404NotFound);
         }
 
-        private static async Task<Ok<ExperimentListResponse>> ListAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken) =>
-            TypedResults.Ok(new ExperimentListResponse((await ExperimentStore.ListAsync(dataSource, cancellationToken: cancellationToken)).Select(ExperimentResponse.From).ToList()));
+        private static async Task<Ok<ExperimentListResponse>> ListAsync(NpgsqlDataSource dataSource, IEnumerable<IExperiment> experiments,
+            CancellationToken cancellationToken)
+        {
+            var lastReruns = (await ExperimentStore.ListAsync(dataSource, ExperimentStore.ServerOrigin, cancellationToken))
+                .GroupBy(r => r.Name).ToDictionary(g => g.Key, g => g.Max(r => r.PublishedAt));
+            return TypedResults.Ok(new ExperimentListResponse((await ExperimentStore.ListAsync(dataSource, cancellationToken: cancellationToken))
+                .Select(run => ExperimentResponse.From(run, Rerunnable(experiments, run), lastReruns.TryGetValue(run.Name, out var at) ? at : null))
+                .ToList()));
+        }
 
         private static string CheckOrigin(string origin) => origin is ExperimentStore.ArticleOrigin or ExperimentStore.ServerOrigin
             ? origin
@@ -84,25 +91,32 @@ namespace SequencePlatform.Api
             return TypedResults.File(content, contentType, fileDownloadName: file);
         }
 
-        private static async Task<Results<Ok<ExperimentPageResponse>, ProblemHttpResult>> GetAsync(NpgsqlDataSource dataSource, string name,
-            string? kind, string order = "score", int offset = 0, int limit = 100, string origin = ExperimentStore.ArticleOrigin,
-            CancellationToken cancellationToken = default)
+        private static async Task<Results<Ok<ExperimentPageResponse>, ProblemHttpResult>> GetAsync(NpgsqlDataSource dataSource,
+            IEnumerable<IExperiment> experiments, string name, string? kind, string order = "score", int offset = 0, int limit = 100,
+            string origin = ExperimentStore.ArticleOrigin, CancellationToken cancellationToken = default)
         {
             if (order is not ("score" or "-score")) throw new ArgumentException("order is score or -score.");
             if (offset < 0 || limit < 1 || limit > MaxPage) throw new ArgumentException($"offset must be 0 or more and limit 1 to {MaxPage}.");
             var run = await ExperimentStore.GetAsync(dataSource, name, CheckOrigin(origin), cancellationToken);
             if (run is null) return TypedResults.Problem($"No experiment '{name}'.", statusCode: StatusCodes.Status404NotFound);
+            var lastRerunAt = run.Details.Origin == ExperimentStore.ServerOrigin
+                ? run.PublishedAt
+                : (await ExperimentStore.GetAsync(dataSource, name, ExperimentStore.ServerOrigin, cancellationToken))?.PublishedAt;
 
             var (findings, total) = await ExperimentStore.FindingsAsync(dataSource, run.Id, kind, order == "-score", offset, limit, cancellationToken);
             var records = await Catalogue.ByIdsAsync(dataSource, findings.Select(f => f.SequenceId).Distinct().ToList(), cancellationToken);
-            return TypedResults.Ok(new ExperimentPageResponse(ExperimentResponse.From(run), total, offset, findings
+            return TypedResults.Ok(new ExperimentPageResponse(ExperimentResponse.From(run, Rerunnable(experiments, run), lastRerunAt), total, offset, findings
                 .Where(f => records.ContainsKey(f.SequenceId))
                 .Select(f => new ExperimentFindingResponse(SequenceSummaryResponse.From(records[f.SequenceId]), f.Kind, f.Score,
                     ExperimentResponse.Json(f.PayloadJson), $"/api/sequences/{f.SequenceId}"))
                 .ToList()));
         }
 
-        // Rerunnable: the article run says it needs only the database, and this build has the code to run it.
+        // Rerunnable: the article run says it needs only the database, and this build has the code to run it. The registry marks more
+        // experiments runnable than have ports (catalogue-localization and others need a stored query set or a port first).
+        private static bool Rerunnable(IEnumerable<IExperiment> experiments, ExperimentRun run) =>
+            run.Details.Runnable && ExperimentRunner.Find(experiments, run.Name) is not null;
+
         private static async Task<bool> RerunnableAsync(NpgsqlDataSource dataSource, IEnumerable<IExperiment> experiments, string name,
             CancellationToken cancellationToken) =>
             ExperimentRunner.Find(experiments, name) is not null

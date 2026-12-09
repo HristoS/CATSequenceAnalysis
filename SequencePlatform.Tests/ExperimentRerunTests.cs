@@ -102,6 +102,26 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
+        public async Task TheListMarksOnlyTheExperimentsThisBuildCanRerun()
+        {
+            var (_, member) = await factory.NewClientAsync("member");
+            var notRunnable = $"test-offline-{Guid.NewGuid():N}";
+            var noCode = $"test-no-port-{Guid.NewGuid():N}";
+            await PublishArticleRunAsync(notRunnable, runnable: false);
+            await PublishArticleRunAsync(noCode, runnable: true);
+
+            var items = (await member.GetFromJsonAsync<JsonElement>("/api/experiments")).GetProperty("items").EnumerateArray()
+                .ToDictionary(e => e.GetProperty("name").GetString()!);
+            Assert.That(items[explained.Name].GetProperty("rerunnable").GetBoolean(), Is.True);
+            Assert.That(items[notRunnable].GetProperty("rerunnable").GetBoolean(), Is.False);
+            Assert.That(items[noCode].GetProperty("runnable").GetBoolean(), Is.True, "the registry says it needs only the database");
+            Assert.That(items[noCode].GetProperty("rerunnable").GetBoolean(), Is.False, "but this build has no code to rerun it");
+            Assert.That(items[noCode].TryGetProperty("lastRerunAt", out _), Is.False, "no rerun yet: the field is left out, as every null");
+            var page = (await member.GetFromJsonAsync<JsonElement>($"/api/experiments/{noCode}")).GetProperty("experiment");
+            Assert.That(page.GetProperty("rerunnable").GetBoolean(), Is.False, "the experiment's own page says the same");
+        }
+
+        [Test]
         public async Task ARerunRunsOnceAtATimeAndIsPublishedBesideTheArticleRun()
         {
             var admin = await AdminAsync();
@@ -132,6 +152,13 @@ namespace SequencePlatform.Tests
             var reruns = await admin.GetFromJsonAsync<JsonElement>($"/api/experiments/{blocking.Name}/runs");
             Assert.That(reruns.GetProperty("canRun").GetBoolean(), Is.True);
             Assert.That(reruns.GetProperty("jobs")[0].GetProperty("id").GetString(), Is.EqualTo(job.GetProperty("id").GetString()));
+
+            var listed = (await admin.GetFromJsonAsync<JsonElement>("/api/experiments")).GetProperty("items").EnumerateArray()
+                .Single(e => e.GetProperty("name").GetString() == blocking.Name);
+            Assert.That(listed.GetProperty("rerunnable").GetBoolean(), Is.True);
+            Assert.That(listed.GetProperty("lastRerunAt").GetDateTime(), Is.EqualTo(server.GetProperty("publishedAt").GetDateTime()),
+                "the list dates the latest rerun");
+            Assert.That(article.GetProperty("lastRerunAt").GetDateTime(), Is.EqualTo(server.GetProperty("publishedAt").GetDateTime()));
         }
 
         [Test]

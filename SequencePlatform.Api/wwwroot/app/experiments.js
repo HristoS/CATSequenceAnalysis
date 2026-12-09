@@ -43,7 +43,17 @@ function MethodBadge({ method }) {
   return label ? html`<span class=${`methodbadge ${kind}`}>${label}</span>` : null;
 }
 const paragraphs = text => (Array.isArray(text) ? text : [text]).map((p, i) => html`<p key=${i}>${p}</p>`);
-const where = run => (run.runnable ? "Rerunnable from the database" : "Computed offline");
+// rerunnable, not runnable: the registry marks more experiments as needing only the database than this build has code to rerun.
+const where = run => (run.rerunnable ? "Rerunnable from the database" : "Computed offline");
+const rerunHelp = "Rerunnable: an admin can run it again on this database from its page (Rerun now), and its numbers sit beside the article's. " +
+  "The others need DNA or outside data, or have no code on the platform yet, so they are rerun offline only.";
+
+function RerunBadge({ run }) {
+  if (!run.rerunnable) return null;
+  return run.lastRerunAt
+    ? html`<span class="methodbadge rerun done" title=${`Last rerun published ${new Date(run.lastRerunAt).toLocaleString()}`}>Rerun on this database · ${new Date(run.lastRerunAt).toLocaleDateString()}</span>`
+    : html`<span class="methodbadge rerun">Rerunnable</span>`;
+}
 
 // Shares and scores (|x| < 1) keep three decimals, as the P9 pages always showed them; counts and timings read as written.
 const formatKey = value => (Math.abs(value) < 1 && value !== 0 ? value.toFixed(Math.abs(value) < 0.01 ? 5 : 3)
@@ -58,20 +68,26 @@ export function ExperimentsPage() {
   const [runs, setRuns] = useState(null);
   const [error, setError] = useState(null);
   const [shown, setShown] = useState("all");
+  const [rerunShown, setRerunShown] = useState("all");
   useEffect(() => { get("/api/experiments").then(r => setRuns(r.items)).catch(e => setError(e.message)); }, []);
 
   if (error) return html`<${Message} error>${error}<//>`;
   if (!runs) return html`<${Message}>Loading…<//>`;
   // Oldest first within a section: publish-experiments publishes in the registry's order.
   const ordered = [...runs].sort((a, b) => new Date(a.publishedAt) - new Date(b.publishedAt))
-    .filter(run => shown === "all" || (shown === "zcurve") === isZCurve(run));
+    .filter(run => shown === "all" || (shown === "zcurve") === isZCurve(run))
+    .filter(run => rerunShown === "all" || run.rerunnable);
   const zcurveCount = runs.filter(isZCurve).length;
+  const rerunnableCount = runs.filter(run => run.rerunnable).length;
   return html`<${PageHeader} title="Experiments"
       lede="Every experiment behind the method: what it asks, how it was tested, and what came out." />
     <p class="hint">Each was run offline, on a frozen copy of the catalogue or on the bundled genomes. ${verdictHelp}</p>
     <div class="toolbar"><${Segmented} label="Method" value=${shown} onChange=${setShown}
       help="Our Z-curve method: the platform's own profiles of genomes (windows along the genome) and of genes (windows from the start codon). Other: classic composition signatures, the earlier CAT method and the platform's infrastructure."
-      options=${[["all", `All (${runs.length})`], ["zcurve", `Our Z-curve method (${zcurveCount})`], ["other", `Other (${runs.length - zcurveCount})`]]} /></div>
+      options=${[["all", `All (${runs.length})`], ["zcurve", `Our Z-curve method (${zcurveCount})`], ["other", `Other (${runs.length - zcurveCount})`]]} />
+      ${rerunnableCount > 0 && html`<${Segmented} label="Show" value=${rerunShown} onChange=${setRerunShown} help=${rerunHelp}
+        options=${[["all", "All"], ["rerunnable", `Rerunnable on this database (${rerunnableCount})`]]} />`}</div>
+    ${runs.length > 0 && ordered.length === 0 && html`<${Message}>No experiment matches both choices.<//>`}
     ${runs.length === 0 && html`<${Message}>No experiment has been published yet.<//>`}
     ${sections.map(([article, heading]) => {
       const inSection = ordered.filter(run => (run.article ?? null) === article);
@@ -79,7 +95,7 @@ export function ExperimentsPage() {
         <h2>${heading} <span class="hint">${inSection.length}</span></h2>
         <div class="scores">${inSection.map(run => html`<a class="panel card" key=${run.name} href="#/experiments/${encodeURIComponent(run.name)}">
           <h3>${run.title}</h3>
-          <p class="badges"><${VerdictBadge} verdict=${run.verdict} /><${MethodBadge} method=${methodOf(run)} /></p>
+          <p class="badges"><${VerdictBadge} verdict=${run.verdict} /><${MethodBadge} method=${methodOf(run)} /><${RerunBadge} run=${run} /></p>
           <p class="hint">${run.question}</p>
           <p class="hint">${[coverage(run), run.files.length > 0 && `${run.files.length} file${run.files.length > 1 ? "s" : ""}`, where(run)].filter(Boolean).join(" · ")}</p>
         </a>`)}</div>
@@ -163,7 +179,9 @@ function ResultsPanel({ run, details = false }) {
   }
   return html`<section class="panel stack">
     <${PanelBar} title="Result tables" help=${"The tables behind the numbers above, exactly as the experiment wrote them. " +
-      (run.runnable ? "This experiment needs only the database, so it can be rerun on it." : "This experiment needs DNA or outside data, so it is rerun offline only.")} />
+      (run.rerunnable ? "This experiment needs only the database, so it can be rerun on it."
+        : run.runnable ? "This experiment needs only the database, but the platform has no code to rerun it yet, so it is rerun offline only."
+        : "This experiment needs DNA or outside data, so it is rerun offline only.")} />
     <${ResultTables} files=${run.files} />
     ${run.files.length > 0 && html`<div class="actions">${run.files.map(f => html`<${DownloadButton} key=${f.name} file=${f} />`)}</div>`}
     ${run.command && html`<p class="hint">Reproduce from the repository root (${where(run).toLowerCase()}):</p><${CopyCommand} command=${run.command} />`}

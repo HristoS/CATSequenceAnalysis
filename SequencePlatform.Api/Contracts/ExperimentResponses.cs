@@ -11,18 +11,21 @@ namespace SequencePlatform.Api
     /// <param name="Article">The article section it backs (A-genome, A-gene, B, P9), or null.</param>
     /// <param name="Origin">article (the run an article cites, computed offline) or server (a rerun on this database).</param>
     /// <param name="Command">How to reproduce it from the repository root.</param>
-    /// <param name="Runnable">Whether it can be rerun from the database alone; experiments that need DNA can't.</param>
+    /// <param name="Runnable">Whether it needs only the database (the registry's flag); experiments that need DNA don't.</param>
+    /// <param name="Rerunnable">Runnable, and this build has the code to rerun it: what an admin can queue here.</param>
+    /// <param name="LastRerunAt">When its latest rerun on this database was published; left out when it has none.</param>
     /// <param name="Files">Its result tables, for download.</param>
     public sealed record ExperimentResponse(string Name, string Title, string Question, string Verdict, string Snapshot, string Script,
         DateTime PublishedAt, int Findings, JsonElement Summary, string Href, string? Article, string Origin, string? Commit, string? Machine,
-        string? Command, bool Runnable, IReadOnlyList<ExperimentFileResponse> Files)
+        string? Command, bool Runnable, bool Rerunnable, DateTime? LastRerunAt, IReadOnlyList<ExperimentFileResponse> Files)
     {
-        internal static ExperimentResponse From(ExperimentRun run)
+        internal static ExperimentResponse From(ExperimentRun run, bool rerunnable, DateTime? lastRerunAt)
         {
             var href = $"/api/experiments/{Uri.EscapeDataString(run.Name)}";
             var query = run.Details.Origin == ExperimentStore.ArticleOrigin ? "" : $"?origin={run.Details.Origin}";
             return new(run.Name, run.Title, run.Question, run.Verdict, run.Snapshot, run.Script, run.PublishedAt, run.Findings, Json(run.SummaryJson),
                 href + query, run.Details.Article, run.Details.Origin, run.Details.Commit, run.Details.Machine, run.Details.Command, run.Details.Runnable,
+                rerunnable, lastRerunAt,
                 run.Files.Select(f => new ExperimentFileResponse(f.Name, f.ByteSize, $"{href}/files/{Uri.EscapeDataString(f.Name)}{query}")).ToList());
         }
 
