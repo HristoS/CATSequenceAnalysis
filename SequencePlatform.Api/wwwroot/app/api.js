@@ -42,7 +42,14 @@ export const getBytes = path => send(path, { bytes: true });
 
 // A file download needs the key too, so a plain link won't do: fetch it, then hand the browser the bytes under the file's name.
 export async function download(path, fileName, type = "text/csv") {
-  const url = URL.createObjectURL(new Blob([await getBytes(path)], { type }));
+  save(new Blob([await getBytes(path)], { type }), fileName);
+}
+
+// A table the page built itself (no request), saved under fileName.
+export const saveText = (text, fileName, type = "text/csv") => save(new Blob([text], { type }), fileName);
+
+function save(blob, fileName) {
+  const url = URL.createObjectURL(blob);
   const link = Object.assign(document.createElement("a"), { href: url, download: fileName });
   document.body.append(link);
   link.click();

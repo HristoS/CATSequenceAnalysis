@@ -7,7 +7,7 @@ using SequencePlatform.Core;
 
 namespace SequencePlatform.Api
 {
-    internal enum BodyFormat { Fasta, Profile, Unsupported }
+    internal enum BodyFormat { Fasta, Profile, GenBank, Unsupported }
 
     /// <summary>
     /// Request bodies that carry sequence data, for uploads and searches alike: the raw file, FASTA or ZCWP, never a multipart form
@@ -17,6 +17,8 @@ namespace SequencePlatform.Api
     {
         public const string FastaContentType = "text/x-fasta";
         public const string ProfileContentType = "application/x-zcwp";
+        /// <summary>A GenBank flat file, plain or gzip-compressed (told apart by its first bytes); uploads only (C4b).</summary>
+        public const string GenBankContentType = "application/x-genbank";
 
         // The ZCWP header (docs/database-decision.md section 4.3): magic, version at byte 4, reserved, window size, then the window
         // count at byte 12; x, y and z per window follow, 12 bytes as float32 (version 1) or 6 as float16 (version 2).
@@ -33,11 +35,13 @@ namespace SequencePlatform.Api
             var mediaType = MediaTypeHeaderValue.TryParse(request.ContentType, out var parsed) ? parsed.MediaType.Value : null;
             if (mediaType is null) return BodyFormat.Unsupported;
             if (fastaTypes.Contains(mediaType)) return BodyFormat.Fasta;
+            if (string.Equals(mediaType, GenBankContentType, StringComparison.OrdinalIgnoreCase)) return BodyFormat.GenBank;
             return string.Equals(mediaType, ProfileContentType, StringComparison.OrdinalIgnoreCase) ? BodyFormat.Profile : BodyFormat.Unsupported;
         }
 
-        public static ProblemHttpResult Unsupported() =>
-            TypedResults.Problem($"Send FASTA as {FastaContentType} or a profile as {ProfileContentType}.", statusCode: StatusCodes.Status415UnsupportedMediaType);
+        public static ProblemHttpResult Unsupported(bool genBank = false) =>
+            TypedResults.Problem($"Send FASTA as {FastaContentType}{(genBank ? $", GenBank as {GenBankContentType}" : "")} or a profile as {ProfileContentType}.",
+                statusCode: StatusCodes.Status415UnsupportedMediaType);
 
         /// <summary>FASTA text over the body. FromStream reads through a TextReader, which is synchronous; the request size limit bounds the read.</summary>
         public static StreamReader OpenFasta(HttpContext context, Stream body)

@@ -63,9 +63,10 @@ namespace SequencePlatform.Api
     /// <param name="Annotations">Free-form provider metadata (host, isolation source, assembly accession, ...).</param>
     /// <param name="OriginBp">Where the record's "1-origin" levels start in its own coordinates (its replication origin); absent when it
     /// has none.</param>
+    /// <param name="HasGenes">A gene layer is stored (/genes lists it).</param>
     public sealed record SequenceDetailResponse(SequenceSummaryResponse Sequence, string DataClass, string? SequenceSha256, bool Owned,
         ProvenanceResponse Provenance, NcbiTaxonResponse? Ncbi, GtdbTaxonResponse? Gtdb, IReadOnlyList<ProfileLevelResponse> Levels,
-        JsonElement Annotations, long? OriginBp = null)
+        JsonElement Annotations, long? OriginBp = null, bool HasGenes = false)
     {
         internal static SequenceDetailResponse From(CatalogueDetail d)
         {
@@ -85,7 +86,24 @@ namespace SequencePlatform.Api
     /// <param name="RecordId">Its FASTA header id, or the recordId given with a profile.</param>
     /// <param name="WindowCount">Its 500 bp windows; 0 for a record shorter than one window, which is stored but can't be searched.</param>
     /// <param name="Href">The record in the catalogue, visible to you only.</param>
-    public sealed record UploadedRecordResponse(long Id, string RecordId, long LengthBp, int WindowCount, string Href);
+    /// <param name="Genes">GenBank uploads only: what its CDS features gave.</param>
+    public sealed record UploadedRecordResponse(long Id, string RecordId, long LengthBp, int WindowCount, string Href, UploadedGenesResponse? Genes = null);
+
+    /// <summary>A record's gene layer from its GenBank CDS features.</summary>
+    /// <param name="CodingSequences">CDS features in the file.</param>
+    /// <param name="Kept">Those profiled: one part, whole codons, one translation table.</param>
+    /// <param name="Genes">Genes stored (50 aa and up).</param>
+    /// <param name="GeneticCode">The NCBI translation table used.</param>
+    /// <param name="LeftOut">CDS not profiled, by reason: pseudo, partial, join (more than one part), location, table, frame.</param>
+    public sealed record UploadedGenesResponse(int CodingSequences, int Kept, int Genes, int GeneticCode, IReadOnlyDictionary<string, int> LeftOut)
+    {
+        internal static UploadedGenesResponse From(GenBankGenes g) =>
+            new(g.CodingSequences, g.Kept, g.Layer?.Genes.Genes.Count ?? 0, g.GeneticCode, g.LeftOut);
+    }
+
+    /// <summary>The gene layer added to an upload from a GenBank file whose record has its sequence.</summary>
+    /// <param name="FileRecord">The id of the file's record that matched.</param>
+    public sealed record UploadGenesResponse(long Id, string FileRecord, UploadedGenesResponse Genes);
 
     /// <summary>The records an upload created, in file order.</summary>
     public sealed record UploadResponse(IReadOnlyList<UploadedRecordResponse> Records);

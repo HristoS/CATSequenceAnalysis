@@ -152,6 +152,17 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   against classic's 99.72% and 92.92%, with 1.6% and 2.6% more reciprocal pairs (9,023 / 18,039 against 8,879 / 17,588), scoring
   3–4× faster. Rule fixed before (≥ 70% and ≤ 1 point under classic in both pairs): pass, so `GeneMatching` scores on the codon
   layer when both records have it.
+  All genes at once (2026-12-10, scratch `rbh_timing.cs`, local, 8 cores; agrees with `Find` on 50 of 50 genes per pair): E. coli K-12
+  × O157 Sakai (4,274 × 5,305 genes) 1.03 s on one thread, 0.23 s on 8, 3,566 reciprocal pairs; K-12 × B. subtilis 0.73 / 0.15 s, 1,000
+  pairs; two Podospora (10,880 × 11,168) 4.48 / 2.01 s, 9,006 pairs. Served synchronously as `GET /genes/pairs` (Compare's "Gene pairs"),
+  refused past 200 M gene × gene (about 1.2 G for two 35,000-gene plants).
+- **A GenBank upload fits one request** (2026-12-10, C4b check 1, scratch `gbff_check.cs`, prototype reader, Release, local). E. coli K-12
+  RefSeq `.gbff` (GCF_000005845.2, 4.64 Mbp): 3.4 MB gzip, 11.5 MB unpacked (2.5 bytes a base, so a 13.7 Mbp genome is about 34 MB:
+  over the 32 MB limit unpacked, about 10 MB gzip). Parse 0.24–0.30 s, profile 0.46–0.68 s, gene layer as `GeneBackfill.Compute`
+  0.88–1.24 s: 1.6–2.2 s in all (stop: 10 s). Of 4,318 CDS, 4,297 kept; 18 pseudo and 3 `join` skipped. Stored: levels 148 KB, gene rows
+  563 KB, protein 4-mers 116 KB. The built reader (`GenBank` in Core, scratch `gbff_core.cs`) gives the same counts, 4,136 genes of 50 aa
+  and up, all named, in 1.4–1.6 s. Check 2, row-level security (migration 0029) against protein search's bucket read as `sequence_app`,
+  inside PostgreSQL, 8 alternating rounds: with it 598 / 704 ms (bucket 0 / buckets 10–12), without 627 / 728 ms; no cost (stop: 5%).
 - **The window metric: weighted Euclidean stays** (2026-11-22, three checks, no CSV kept). Is the weighted Euclidean distance the
   right way to compare the 9 window numbers, or should each moment get its own comparison and the results be combined?
   - *Each moment on its own* (`protein_family_diagnostic.cs --moments` at commit f7c796e, removed after; G4's tuning half, 576 proteins; family top-1 with the own genus
@@ -589,7 +600,7 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
 | E1b: the same on amino-acid CVTree, keys fixed (round 2) | **Pass, mostly thanks to the key.** GTDB family differs, minority families only (388 / 7,788): CVTree AUC 0.759 (0.730–0.785), log ρ\* 0.727, GC + length 0.667; top-1% precision 60% vs 19% vs 1% (enrichment 12.0 / 3.9 / 0.3). CheckM poor fails for all arms (0.536–0.553). Genus-isolated positives (102, context): 0.826 / 0.835 / 0.746, enrichment 37 / 7.9 / 0. 74 of the top 200 still have GC < 0.35 or > 0.65 | `p9_e1b_cvtree.cs` |
 | E2: a phage's host genus | **Weak pass.** Top-1 0.057 vs GC 0.024, but always guessing Escherichia gives 0.110. Shared-sequence localization: 0/200 | `P9_E2_*.csv` |
 | E2 follow-up: longer k-mers | 6-mers lift host top-1 from 0.150 to 0.256; 6-mer counts are now stored | `P9_KmerCheck.csv` |
-| E2b arm A6: host from 6-mer frequencies (round 2) | **Pass.** 7,461 phages, 228 host genera, 2,542 stored genera. Top-1 genus: 6-mers 0.212, log ρ\* 0.057, GC 0.023, always the commonest host 0.128, shuffled labels ≤ 0.024. Macro over 86 host genera with ≥ 5 phages: 0.192 / 0.060 / 0.009 / 0.012. 6-mers minus log ρ\* +0.155 (CI 0.146 to 0.165), macro +0.132 (0.114 to 0.154); 6-mers now also beat the commonest host (+0.084, CI 0.076 to 0.092). 2 min | `p9_e2b_phage_host.cs` |
+| E2b arm A6: host from 6-mer frequencies (round 2) | **Pass.** 7,461 phages, 228 host genera, 2,542 stored genera. Top-1 genus: 6-mers 0.212, log ρ\* 0.057, GC 0.023, always the commonest host 0.128, shuffled labels ≤ 0.024. Macro over 86 host genera with ≥ 5 phages: 0.192 / 0.060 / 0.009 / 0.012. 6-mers minus log ρ\* +0.155 (CI 0.146 to 0.165), macro +0.132 (0.114 to 0.154); 6-mers now also beat the commonest host (+0.084, CI 0.076 to 0.092). 2 min. Served on request since 2026-12-10 (C4a, `GET /api/sequences/{id}/host-guess`, for uploads): `PhageHostIndex` (Core), which the script now uses for folding and distance, gives the same five genera in the same order and the same distances for all 11,895 published findings; 14,490 host genomes in 124 MB, loaded in 33 s | `p9_e2b_phage_host.cs` |
 | E2b arm C: shared genes through gene profiles | **Dropped before the run** (`p9_e2b_check.cs`, 200 phages, one per host genus): 14.8% of phage genes have a protein family (stop under 20%), and scoring every phage gene against every cellular gene of its length would take about 16.5 h for 200 phages (limit 2 h). Context: shared families alone guess the host genus in 0.150 of the 200, log ρ\* 0.060 | — |
 | E3: genomic islands | **Fail.** Window detector F1 0.128 vs 0.153 for GC alone; x and y dilute GC | `P9_E3_Islands.csv` |
 | Inserts between two genomes | 72.5% of inserts ≥ 10 kbp at 2.27 false calls per Mbp; same-GC donors missed | `P9_InsertCheck.csv` |

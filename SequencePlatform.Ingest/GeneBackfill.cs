@@ -128,19 +128,13 @@ namespace SequencePlatform.Ingest
 
                 var code = GeneticCodeOf(record.TaxOrder);
                 var cds = onRecord.GetValueOrDefault(recordId) ?? new List<BvBrcCds>();
-                var usable = UsableCodingSequences(cds, sequence.Length);
-                var places = usable.Select(c => (c.Start, c.End, c.Reverse, ProteinFamilies.Parse(c.FamilyId))).ToList();
-                var genes = GeneProfiles.InStoredOrder(ZCurveCodonProfile.FromRecord(sequence, places, code));
-                var proteins = usable.Select(c => ZCurveGeneProfile.Translate(ZCurveGeneProfile.CodingSequence(sequence, c.Start, c.End, c.Reverse), code)).ToList();
-                var proteinAt = new Dictionary<(int, int, bool), string>();
-                for (int c = 0; c < usable.Count; c++) proteinAt.TryAdd((usable[c].Start, usable[c].End, usable[c].Reverse), proteins[c]);
-                var families = usable.Where(c => c.Product is not null && ProteinFamilies.Parse(c.FamilyId) != ZCurveGeneProfile.NoFamily)
-                    .Select(c => (ProteinFamilies.Parse(c.FamilyId), c.Product!)).ToList();
-                results.Add(new RecordGeneResult(record.SequenceId, usable.Count > 0 ? ProteinKmers.Done : ProteinKmers.NoCds, genes,
-                    usable.Count > 0 ? ProteinKmers.Ks.ToDictionary(k => k, k => AminoAcidKmers.Count(proteins, k)) : null,
-                    hexamers, cds.Count, proteins.Count(p => !p.Contains('*')), cds.Count - usable.Count,
-                    genes.Genes.Select(g => proteinAt[(g.Start, g.End, g.Reverse)]).ToList(), families,
-                    GeneNames.Match(genes.Genes, ProductsByPlace(usable)).Names));
+                var usable = RecordGeneLayer.Usable(cds.Select(Placed), sequence.Length);
+                var layer = RecordGeneLayer.FromRecord(sequence, usable, code);
+                var families = usable.Where(c => c.Product is not null && c.Family != ZCurveGeneProfile.NoFamily)
+                    .Select(c => (c.Family, c.Product!)).ToList();
+                results.Add(new RecordGeneResult(record.SequenceId, usable.Count > 0 ? ProteinKmers.Done : ProteinKmers.NoCds, layer.Genes,
+                    usable.Count > 0 ? layer.ProteinCounts : null, hexamers, cds.Count, layer.CleanTranslations, cds.Count - usable.Count,
+                    layer.Proteins, families, layer.Names));
             }
             results.AddRange(stored.Where(s => !seen.Contains(s.RecordId)).Select(s => Failed(s.SequenceId, ProteinKmers.Missing)));
             return results;
@@ -165,17 +159,11 @@ namespace SequencePlatform.Ingest
         internal static string GeneticCodeOf(string? taxOrder) =>
             taxOrder is not null && mycoplasmaOrders.Contains(taxOrder) ? ZCurveGeneProfile.mycoplasmaCode : ZCurveGeneProfile.standardCode;
 
-        /// <summary>The coding sequences a gene pass profiles: inside the record and a whole number of codons (the rest are skipped and counted).</summary>
-        internal static List<BvBrcCds> UsableCodingSequences(IEnumerable<BvBrcCds> codingSequences, int recordLength) =>
-            codingSequences.Where(c => c.Start >= 0 && c.End <= recordLength && c.End > c.Start && (c.End - c.Start) % 3 == 0).ToList();
+        internal static PlacedCds Placed(BvBrcCds c) => new(c.Start, c.End, c.Reverse, ProteinFamilies.Parse(c.FamilyId), c.Product);
 
         /// <summary>BV-BRC's product of each coding sequence of one record, by where it lies (the first where two share a place).</summary>
-        internal static Dictionary<(int Sequence, int Start, int End, bool Reverse), string?> ProductsByPlace(IEnumerable<BvBrcCds> codingSequences)
-        {
-            var byPlace = new Dictionary<(int, int, int, bool), string?>();
-            foreach (var c in codingSequences) byPlace.TryAdd((0, c.Start, c.End, c.Reverse), c.Product);
-            return byPlace;
-        }
+        internal static Dictionary<(int Sequence, int Start, int End, bool Reverse), string?> ProductsByPlace(IEnumerable<BvBrcCds> codingSequences) =>
+            RecordGeneLayer.ProductsByPlace(codingSequences.Select(Placed));
 
         private static RecordGeneResult Failed(long sequenceId, string status) =>
             new(sequenceId, status, null, null, null, 0, 0, 0, new List<string>(), new List<(int, string)>());

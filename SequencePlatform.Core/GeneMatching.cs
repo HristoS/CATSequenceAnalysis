@@ -18,6 +18,50 @@ namespace SequencePlatform.Core
         /// <param name="Reciprocal">A reciprocal best hit: the best match, and its own best match back in the first record is the queried gene.</param>
         public sealed record Match(int Gene, double Score, bool Reciprocal);
 
+        /// <param name="Gene">Its index in the first record's genes.</param>
+        /// <param name="Other">Its reciprocal best hit's index in the other record's genes.</param>
+        /// <param name="Score">The pair's score, gene against other (as <see cref="Find"/> gives it).</param>
+        public sealed record Pair(int Gene, int Other, double Score);
+
+        /// <summary>The most gene pairs one <see cref="ReciprocalPairs"/> call may compare: two 11,000-gene Podospora genomes are 121 M
+        /// (4.5 s on one thread, 2.0 s on 8; rbh_timing, 2026-12-10), two 35,000-gene plants about 1.2 G, which is left to a job.</summary>
+        public const long MaxGeneProduct = 200_000_000;
+
+        /// <summary>
+        /// Every reciprocal best hit between two records: gene a's best match in <paramref name="other"/> is b, and b's best match back in
+        /// <paramref name="profile"/> is a, by the same score, kinds and tie-break (lower index) as <see cref="Find"/>. Each direction's best
+        /// matches are computed once, so this is two passes over the comparable pairs, not one <see cref="Find"/> per gene.
+        /// </summary>
+        /// <returns>The pairs in the first record's gene order.</returns>
+        public static IReadOnlyList<Pair> ReciprocalPairs(ZCurveCodonProfile profile, ZCurveCodonProfile other, int maxDegreeOfParallelism = 1)
+        {
+            if ((long)profile.Genes.Count * other.Genes.Count > MaxGeneProduct)
+                throw new ArgumentException($"{profile.Genes.Count:N0} × {other.Genes.Count:N0} genes is more than one pairing compares at once.");
+            var forward = BestAll(profile, other, maxDegreeOfParallelism);
+            var backward = BestAll(other, profile, maxDegreeOfParallelism);
+            var pairs = new List<Pair>();
+            for (int a = 0; a < forward.Length; a++)
+                if (forward[a].Gene is var b and >= 0 && backward[b].Gene == a) pairs.Add(new Pair(a, b, forward[a].Score));
+            return pairs;
+        }
+
+        // Each gene's best match in `other` (-1 when no gene of its kind there), its query built once.
+        private static (int Gene, double Score)[] BestAll(ZCurveCodonProfile own, ZCurveCodonProfile other, int maxDegreeOfParallelism)
+        {
+            var best = new (int Gene, double Score)[own.Genes.Count];
+            Parallel.For(0, own.Genes.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, maxDegreeOfParallelism) }, a =>
+            {
+                var query = ZCurveCodonProfile.QueryFromFeatures(own.WindowsOf(a));
+                var candidate = Comparable(own.Genes[a].Residues);
+                int top = -1;
+                double topScore = double.NegativeInfinity;
+                for (int g = 0; g < other.Genes.Count; g++)
+                    if (candidate(other.Genes[g]) && other.Score(query, g) is var s && s > topScore) (topScore, top) = (s, g);
+                best[a] = (top, topScore);
+            });
+            return best;
+        }
+
         /// <summary>Each gene's stored 27 numbers per window are its query.</summary>
         /// <returns>The <paramref name="top"/> best matches, best first, and how many genes of <paramref name="other"/> were compared.</returns>
         public static (IReadOnlyList<Match> Matches, int Compared) Find(ZCurveCodonProfile profile, int gene, ZCurveCodonProfile other, int top,

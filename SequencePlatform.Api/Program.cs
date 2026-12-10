@@ -31,6 +31,7 @@ builder.Services.AddAuthorization(options =>
 });
 
 builder.Services.AddSingleton<SignatureIndex>();
+builder.Services.AddSingleton<PhageHostIndex>();
 builder.Services.AddSingleton<Landscape>();
 builder.Services.Configure<SearchWorkerOptions>(builder.Configuration.GetSection("SearchWorker"));
 builder.Services.AddHostedService<SearchWorker>();
@@ -56,7 +57,12 @@ builder.Services.ConfigureHttpJsonOptions(options =>
 var app = builder.Build();
 // Warm the relatives index without delaying startup; its CVTree vectors then build in the background (minutes, about 0.7 GB). The AppHost
 // turns this off in the worker and experiment processes, which never answer relatives.
-if (app.Configuration.GetValue("SignatureIndex:Warm", true)) _ = app.Services.GetRequiredService<SignatureIndex>().RefreshAsync();
+// The host guess's 6-mer table (about 120 MB) loads the same way.
+if (app.Configuration.GetValue("SignatureIndex:Warm", true))
+{
+    _ = app.Services.GetRequiredService<SignatureIndex>().RefreshAsync();
+    _ = app.Services.GetRequiredService<PhageHostIndex>().TableAsync();
+}
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();

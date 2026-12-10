@@ -149,7 +149,7 @@ namespace SequencePlatform.Api
             Action<QueryProfile>? checkQuery, CancellationToken cancellationToken)
         {
             var format = RequestBody.Format(request);
-            if (format == BodyFormat.Unsupported) return RequestBody.Unsupported();
+            if (format is BodyFormat.Unsupported or BodyFormat.GenBank) return RequestBody.Unsupported();
             var query = await RequestBody.ReadQueryAsync(request, format, lengthBp, cancellationToken);
             checkQuery?.Invoke(query);
 

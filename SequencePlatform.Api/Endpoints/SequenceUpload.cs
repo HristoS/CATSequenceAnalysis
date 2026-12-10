@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Npgsql;
 using SequenceAnalyses;
@@ -38,15 +40,26 @@ namespace SequencePlatform.Api
             if (name is { Length: > maxNameLength }) throw new ArgumentException($"name is longer than {maxNameLength} characters.");
 
             var format = RequestBody.Format(request);
-            if (format == BodyFormat.Unsupported) return RequestBody.Unsupported();
+            if (format == BodyFormat.Unsupported) return RequestBody.Unsupported(genBank: true);
             List<ProfiledRecord> records;
+            var genes = new List<GenBankGenes?>();
             byte[] rawSha256;
             long rawByteSize;
             await using (var body = new HashingReadStream(request.Body))
             {
-                records = format == BodyFormat.Fasta
-                    ? ProfileFasta(request.HttpContext, body)
-                    : [await ReadProfileAsync(body, lengthBp, recordId ?? "profile", cancellationToken)];
+                if (format == BodyFormat.GenBank)
+                {
+                    var profiled = ProfileGenBank(await ReadAllAsync(body, cancellationToken));
+                    records = profiled.Select(p => p.Record).ToList();
+                    genes.AddRange(profiled.Select(p => (GenBankGenes?)p.Genes));
+                }
+                else
+                {
+                    records = format == BodyFormat.Fasta
+                        ? ProfileFasta(request.HttpContext, body)
+                        : [await ReadProfileAsync(body, lengthBp, recordId ?? "profile", cancellationToken)];
+                    genes.AddRange(records.Select(_ => (GenBankGenes?)null));
+                }
                 rawSha256 = body.Sha256();
                 rawByteSize = body.BytesRead;
             }
@@ -59,17 +72,69 @@ namespace SequencePlatform.Api
             {
                 stored = await RecordStore.StoreAsync(connection, transaction,
                     new SourceRow("user upload", null, null, rawSha256, rawByteSize, null, user.UserId()), rows);
+                for (int r = 0; r < records.Count; r++)
+                    if (genes[r]?.Layer is { } layer)
+                        await RecordGeneLayer.WriteAsync(connection, transaction, stored.SequenceIds[r], layer, GeneNames.Upload);
                 await transaction.CommitAsync(cancellationToken);
             }
 
             // Hash and lengths only: the sequence never reaches a log (S4.4).
             loggers.CreateLogger(typeof(SequenceUpload).FullName!).LogInformation(
-                "User {UserId} uploaded source {SourceId} ({Bytes} bytes, sha256 {Sha256}): {Records} record(s), {Bases} bp",
-                user.UserId(), stored.SourceId, rawByteSize, Convert.ToHexStringLower(rawSha256), records.Count, records.Sum(r => r.LengthBp));
+                "User {UserId} uploaded source {SourceId} ({Bytes} bytes, sha256 {Sha256}): {Records} record(s), {Bases} bp, {Genes} genes",
+                user.UserId(), stored.SourceId, rawByteSize, Convert.ToHexStringLower(rawSha256), records.Count, records.Sum(r => r.LengthBp),
+                genes.Sum(g => g?.Layer?.Genes.Genes.Count ?? 0));
 
-            var uploaded = records.Zip(stored.SequenceIds, (r, id) => new UploadedRecordResponse(id, r.HeaderId, r.LengthBp,
-                r.Levels.Count == 0 ? 0 : r.Levels[0].Level.WindowCount, $"/api/sequences/{id}")).ToList();
+            var uploaded = records.Select((r, i) => new UploadedRecordResponse(stored.SequenceIds[i], r.HeaderId, r.LengthBp,
+                r.Levels.Count == 0 ? 0 : r.Levels[0].Level.WindowCount, $"/api/sequences/{stored.SequenceIds[i]}",
+                genes[i] is { } g ? UploadedGenesResponse.From(g) : null)).ToList();
             return TypedResults.Created(uploaded[0].Href, new UploadResponse(uploaded));
+        }
+
+        /// <summary>
+        /// POST /api/sequences/{id}/genes (C4b): a gene layer for one of the caller's FASTA uploads, from a GenBank file that holds its
+        /// sequence. The file's records are read one at a time; the one whose bases hash to the record's SHA-256 gives the genes, and a
+        /// file with none is refused, so an annotation can't be attached to a sequence it wasn't made on. A layer the record had is replaced.
+        /// </summary>
+        public static async Task<Results<Ok<UploadGenesResponse>, ProblemHttpResult>> AddGenesAsync(HttpRequest request, NpgsqlDataSource dataSource,
+            ClaimsPrincipal user, ILoggerFactory loggers, long id, CancellationToken cancellationToken)
+        {
+            var detail = await Catalogue.DetailAsync(dataSource, id, user.UserId(), cancellationToken);
+            if (detail is null || !detail.Owned) return TypedResults.Problem($"No upload {id} of yours.", statusCode: StatusCodes.Status404NotFound);
+            if (RequestBody.Format(request) != BodyFormat.GenBank)
+                return TypedResults.Problem($"Send the GenBank file as {RequestBody.GenBankContentType}.", statusCode: StatusCodes.Status415UnsupportedMediaType);
+            if (detail.SequenceSha256 is null)
+                throw new ArgumentException($"Sequence {id} was uploaded as a profile: with no hash of its bases, no file can be shown to match it.");
+
+            var file = await ReadAllAsync(request.Body, cancellationToken);
+            (GenBankRecord Record, GenBankGenes Genes)? match = null;
+            using (var text = GenBank.Open(file))
+                foreach (var record in GenBank.Read(text))
+                    if (SHA256.HashData(Encoding.ASCII.GetBytes(record.Sequence)).AsSpan().SequenceEqual(detail.SequenceSha256))
+                    {
+                        match = (record, GenBank.Genes(record));
+                        break;
+                    }
+            if (match is not { } found)
+                throw new ArgumentException($"No record of the file has the bases of sequence {id} (their SHA-256 differs), so its genes aren't this record's.");
+            if (found.Genes.Layer is null)
+                throw new ArgumentException($"Record {found.Record.Id} of the file has no usable CDS feature ({found.Genes.CodingSequences} in all).");
+
+            await using (var connection = await dataSource.OpenConnectionAsync(cancellationToken))
+            await using (var transaction = await connection.BeginTransactionAsync(cancellationToken))
+            {
+                await RecordGeneLayer.WriteAsync(connection, transaction, id, found.Genes.Layer, GeneNames.Upload);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            loggers.CreateLogger(typeof(SequenceUpload).FullName!).LogInformation("User {UserId} added {Genes} genes to upload {SequenceId}",
+                user.UserId(), found.Genes.Layer.Genes.Genes.Count, id);
+            return TypedResults.Ok(new UploadGenesResponse(id, found.Record.Id, UploadedGenesResponse.From(found.Genes)));
+        }
+
+        private static async Task<byte[]> ReadAllAsync(Stream body, CancellationToken cancellationToken)
+        {
+            using var bytes = new MemoryStream();
+            await body.CopyToAsync(bytes, cancellationToken);
+            return bytes.ToArray();
         }
 
         private static List<ProfiledRecord> ProfileFasta(HttpContext context, Stream body)
@@ -82,6 +147,20 @@ namespace SequencePlatform.Api
             if (records.GroupBy(r => r.HeaderId).FirstOrDefault(g => g.Count() > 1) is { } repeated)
                 throw new FormatException($"Record id {repeated.Key} appears more than once.");
             return records;
+        }
+
+        // Each record's bases are held only while it is profiled and its genes built, then dropped with the record.
+        private static List<(ProfiledRecord Record, GenBankGenes Genes)> ProfileGenBank(byte[] file)
+        {
+            var profiled = new List<(ProfiledRecord, GenBankGenes)>();
+            using (var text = GenBank.Open(file))
+                foreach (var record in GenBank.Read(text))
+                    profiled.Add((RecordStore.Profile(record.Id, record.Description, new StringReader(record.Sequence)), GenBank.Genes(record)));
+
+            if (profiled.Count == 0) throw new FormatException("The upload holds no GenBank record (no LOCUS line).");
+            if (profiled.GroupBy(p => p.Item1.HeaderId).FirstOrDefault(g => g.Count() > 1) is { } repeated)
+                throw new FormatException($"Record id {repeated.Key} appears more than once.");
+            return profiled;
         }
 
         private static async Task<ProfiledRecord> ReadProfileAsync(Stream body, long? lengthBp, string recordId, CancellationToken cancellationToken)

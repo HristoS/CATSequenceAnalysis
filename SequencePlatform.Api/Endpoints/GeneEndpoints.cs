@@ -22,8 +22,8 @@ namespace SequencePlatform.Api
                 .WithName("GetGenes")
                 .WithSummary("A record's stored genes and its mean gene window")
                 .WithDescription("Genes of at least 50 aa that BV-BRC annotates on the record, with family and product, or that NCBI annotates on " +
-                    "a eukaryote's nuclear sequences (no family), in order of sequence and start. Records without a gene layer (uploads, " +
-                    "unannotated eukaryotes) answer with no genes. Each gene carries its hydropathy, -(x + y) over its windows. For bacteria, " +
+                    "a eukaryote's nuclear sequences (no family), or that an upload's GenBank file gives (no family), in order of sequence and " +
+                    "start. Records without a gene layer (FASTA uploads, unannotated eukaryotes) answer with no genes. Each gene carries its hydropathy, -(x + y) over its windows. For bacteria, " +
                     "archaea, viruses and eukaryotes each gene also carries membraneScore, membrane-like from membraneLikeCut; membraneRule " +
                     "names the score: mean -(x + y) (bacteria, archaea), the most water-repelling window (viruses) or a model on the whole " +
                     "profile (eukaryotes) (results/README.md section 2).")
@@ -54,6 +54,16 @@ namespace SequencePlatform.Api
                     "match back is this gene) is how orthologs are usually paired; between same-genus eukaryotes 93–99.8% of them carry the same " +
                     "protein name (results/GeneMatch_Check.csv). For records without families, such as NCBI eukaryotes. With in=ID equal to " +
                     "the gene's own record, the gene itself is left out, so the matches are its closest paralogs.")
+                .ProducesValidationProblem()
+                .ProducesProblem(StatusCodes.Status404NotFound);
+
+            sequences.MapGet("/{id:long}/genes/pairs", PairsAsync)
+                .WithName("GetGenePairs")
+                .WithSummary("Every reciprocal best pair between this record's genes and another record's, by the Z-curve gene score")
+                .WithDescription("in=ID is the other record. A pair is a gene and the other record's gene that are each other's best match, by the " +
+                    "same score and length rule as /genes/{index}/matches: the usual way orthologs are paired, for records without shared families " +
+                    "too. About 1 s on one core for two E. coli genomes, 4.5 s for two 11,000-gene fungi (2026-12-10). Refused when the two gene " +
+                    "counts multiply past 200 million (large plant genomes): pick genes one at a time there.")
                 .ProducesValidationProblem()
                 .ProducesProblem(StatusCodes.Status404NotFound);
         }
@@ -150,6 +160,36 @@ namespace SequencePlatform.Api
             return TypedResults.Ok(new GeneMatchListResponse(id, Gene(profile.Genes[index], index, products, geneNames.GetValueOrDefault(id)), target, compared,
                 matches.Select(m => new GeneMatchResponse(Gene(searched.Genes[m.Gene], m.Gene, products, geneNames.GetValueOrDefault(target)),
                     Math.Round(m.Score, 6), m.Reciprocal)).ToList(), "codon"));
+        }
+
+        // Half the cores, as the CVTree index builds: a pairing shouldn't hold up the searches and pages the API serves meanwhile.
+        private static async Task<Results<Ok<GenePairListResponse>, ValidationProblem, ProblemHttpResult>> PairsAsync(NpgsqlDataSource dataSource,
+            ClaimsPrincipal user, long id, [FromQuery(Name = "in")] long? other, CancellationToken cancellationToken = default)
+        {
+            if (other is not { } target)
+                return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["in"] = ["Give the other record, as in=ID."] });
+            if (target == id)
+                return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["in"] = ["Give another record: a record's genes pair with themselves."] });
+            foreach (var record in new[] { id, target })
+                if (!await Catalogue.IsVisibleAsync(dataSource, record, user.UserId(), cancellationToken))
+                    return TypedResults.Problem($"No sequence {record}.", statusCode: StatusCodes.Status404NotFound);
+            var profiles = new ZCurveCodonProfile[2];
+            foreach (var (record, i) in new[] { (id, 0), (target, 1) })
+                if (await GeneProfiles.ReadAsync(dataSource, record) is { } read) profiles[i] = read;
+                else return TypedResults.Problem($"Sequence {record} has no stored genes.", statusCode: StatusCodes.Status404NotFound);
+            var (profile, searched) = (profiles[0], profiles[1]);
+            if ((long)profile.Genes.Count * searched.Genes.Count > GeneMatching.MaxGeneProduct)
+                return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["in"] = [$"{profile.Genes.Count:N0} × {searched.Genes.Count:N0} " +
+                    "genes is too many to pair at once; pick genes one at a time with /genes/{index}/matches."] });
+
+            var pairs = await Task.Run(() => GeneMatching.ReciprocalPairs(profile, searched, Math.Max(1, Environment.ProcessorCount / 2)), cancellationToken);
+            var families = pairs.SelectMany(p => new[] { profile.Genes[p.Gene].Family, searched.Genes[p.Other].Family })
+                .Where(f => f != ZCurveGeneProfile.NoFamily).Distinct().ToList();
+            var products = families.Count == 0 ? new Dictionary<int, string>() : await ProteinFamilies.ProductsAsync(dataSource, families, cancellationToken);
+            var geneNames = await GeneNames.ReadManyAsync(dataSource, [id, target], cancellationToken);
+            return TypedResults.Ok(new GenePairListResponse(id, target, profile.Genes.Count, searched.Genes.Count,
+                pairs.Select(p => new GenePairResponse(Gene(profile.Genes[p.Gene], p.Gene, products, geneNames.GetValueOrDefault(id)),
+                    Gene(searched.Genes[p.Other], p.Other, products, geneNames.GetValueOrDefault(target)), Math.Round(p.Score, 6))).ToList()));
         }
 
         private static GeneResponse Gene(ZCurveGeneProfile.Gene g, int index, Dictionary<int, string> products, string?[]? names = null) =>

@@ -58,13 +58,13 @@ namespace SequencePlatform.Tests
         [Test]
         public void LocationsGiveTheSpanStrandAndExonLength()
         {
-            Assert.That(NcbiGeneLayer.ParseLocation("complement(join(1001..1900,3001..3903))", out _), Is.EqualTo((1000, 3903, true, 1803L)));
-            Assert.That(NcbiGeneLayer.ParseLocation("join(complement(5..10),complement(1..2))", out _), Is.EqualTo((0, 10, true, 8L)));
-            Assert.That(NcbiGeneLayer.ParseLocation("501..1403", out _), Is.EqualTo((500, 1403, false, 903L)));
-            Assert.That(NcbiGeneLayer.ParseLocation("join(1..5,complement(8..9))", out _), Is.Null, "two strands");
-            Assert.That(NcbiGeneLayer.ParseLocation("join(NC_1.1:1..5,7..9)", out _), Is.Null, "another sequence");
-            Assert.That(NcbiGeneLayer.ParseLocation("123", out _), Is.Null);
-            Assert.That(NcbiGeneLayer.ParseLocation("<1..603", out bool partial), Is.Null);
+            Assert.That(GenBank.ParseLocation("complement(join(1001..1900,3001..3903))", out _), Is.EqualTo((1000, 3903, true, 1803L)));
+            Assert.That(GenBank.ParseLocation("join(complement(5..10),complement(1..2))", out _), Is.EqualTo((0, 10, true, 8L)));
+            Assert.That(GenBank.ParseLocation("501..1403", out _), Is.EqualTo((500, 1403, false, 903L)));
+            Assert.That(GenBank.ParseLocation("join(1..5,complement(8..9))", out _), Is.Null, "two strands");
+            Assert.That(GenBank.ParseLocation("join(NC_1.1:1..5,7..9)", out _), Is.Null, "another sequence");
+            Assert.That(GenBank.ParseLocation("123", out _), Is.Null);
+            Assert.That(GenBank.ParseLocation("<1..603", out bool partial), Is.Null);
             Assert.That(partial, Is.True);
         }
 

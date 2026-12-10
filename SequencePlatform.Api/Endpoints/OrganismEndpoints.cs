@@ -37,6 +37,16 @@ namespace SequencePlatform.Api
                 .ProducesProblem(StatusCodes.Status400BadRequest)
                 .ProducesProblem(StatusCodes.Status404NotFound);
 
+            sequences.MapGet("/{id:long}/host-guess", HostGuessAsync)
+                .WithName("GetHostGuess")
+                .WithSummary("A virus's likely bacterial or archaeal host genera, by 6-mer composition")
+                .WithDescription("The five stored genera whose nearest genome is closest to the virus by both-strand 6-mer frequencies, nearest first. " +
+                    "On phages with a recorded host the right genus came first for 21% and was among the five for 33%; for a virus of eukaryotes the " +
+                    "guess means nothing. Viruses uploaded as FASTA or from the catalogue; a profile-only upload has no 6-mers. The first request " +
+                    "after a start or an ingest waits while the genomes load (about half a minute).")
+                .ProducesProblem(StatusCodes.Status400BadRequest)
+                .ProducesProblem(StatusCodes.Status404NotFound);
+
             app.MapGroup("/api/trees").WithTags("Organisms").MapGet("/", TreeAsync)
                 .WithName("GetTree")
                 .WithSummary("A tree of genomes, by amino-acid CVTree when every leaf has a gene layer, else by dinucleotide signature")
@@ -82,6 +92,20 @@ namespace SequencePlatform.Api
             var values = SignatureIndex.Views(query.Value.Counts, view);
             return TypedResults.Ok(new SignatureResponse(id, view.ToLowerInvariant(), SignatureIndex.Description,
                 values.Select(SignatureValueResponse.From).ToList()));
+        }
+
+        private static async Task<Results<Ok<HostGuessesResponse>, ProblemHttpResult>> HostGuessAsync(NpgsqlDataSource dataSource,
+            PhageHostIndex index, ClaimsPrincipal user, long id, CancellationToken cancellationToken = default)
+        {
+            if (!await Catalogue.IsVisibleAsync(dataSource, id, user.UserId(), cancellationToken))
+                return TypedResults.Problem($"No sequence {id}.", statusCode: StatusCodes.Status404NotFound);
+            var (kind, _) = (await SignatureIndex.ReadCountsAsync(dataSource, [id], cancellationToken))[id];
+            if (kind != "virus") throw new ArgumentException($"Sequence {id} is a {kind}: hosts are guessed for viruses only.");
+            var counts = await RecordKmers.ReadAsync(dataSource, id)
+                ?? throw new ArgumentException($"Sequence {id} has no stored 6-mer counts (a profile-only upload has none).");
+            var table = await index.TableAsync(cancellationToken);
+            return TypedResults.Ok(new HostGuessesResponse(id, PhageHostIndex.Description, table.Hosts, table.Genera,
+                table.Guess(PhageHostIndex.Frequencies(counts)).Select(HostGuessResponse.From).ToList()));
         }
 
         // The record's group and counts; null when the caller may not see it. A plasmid or a profile-only upload is a 400.

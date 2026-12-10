@@ -59,7 +59,8 @@ namespace SequencePlatform.Core
                 yield return Profile(headerId, description, sequence);
         }
 
-        private static ProfiledRecord Profile(string headerId, string description, TextReader sequence)
+        /// <summary>One record whose bases come from elsewhere (a GenBank file's ORIGIN), profiled as a FASTA record is.</summary>
+        public static ProfiledRecord Profile(string headerId, string description, TextReader sequence)
         {
             using var features = new SequenceFeatureReader(sequence);
             var fine = ZCurveWindowedProfile.FromStream(features, FineWindowSize);

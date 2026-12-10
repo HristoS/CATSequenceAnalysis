@@ -10,6 +10,19 @@ namespace SequencePlatform.Api
     /// <param name="Signature">What was compared.</param>
     public sealed record RelativesResponse(long Id, string Group, string Signature, IReadOnlyList<RelativeResponse> Items);
 
+    /// <summary>One guessed host genus.</summary>
+    /// <param name="Family">The genus's commonest provider family among its stored genomes.</param>
+    /// <param name="Distance">From the virus's 6-mer frequencies to the genus's nearest stored genome's; smaller is closer.</param>
+    public sealed record HostGuessResponse(string Genus, string? Family, double Distance)
+    {
+        internal static HostGuessResponse From(HostGuess g) => new(g.Genus, g.Family, Math.Round(g.Distance, 6));
+    }
+
+    /// <summary>A virus's likely host genera by 6-mer composition, nearest first (P9 E2b's arm A6), computed on request.</summary>
+    /// <param name="Hosts">Stored bacterial and archaeal genomes compared.</param>
+    /// <param name="Genera">Their genera: the guesses come from these.</param>
+    public sealed record HostGuessesResponse(long Id, string Method, int Hosts, int Genera, IReadOnlyList<HostGuessResponse> Guesses);
+
     /// <summary>One value of a signature view.</summary>
     /// <param name="Ratio">Karlin view only: rho* itself, observed / expected (below 1: the pair is avoided).</param>
     public sealed record SignatureValueResponse(string Name, double Value, string Meaning, double? Ratio)

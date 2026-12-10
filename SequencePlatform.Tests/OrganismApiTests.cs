@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
+using SequencePlatform.Core;
 
 namespace SequencePlatform.Tests
 {
@@ -156,6 +157,70 @@ namespace SequencePlatform.Tests
             }
         }
 
+        // A public catalogue bacterium of one genus, profiled and stored as the Ingest stores one (its 6-mers included).
+        private static async Task StoreHostAsync(string accession, string genus, string family, string dna)
+        {
+            var profiled = RecordStore.Profile(new StringReader($">{accession}\n{dna}\n")).ToList();
+            await using var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await RecordStore.StoreAsync(connection, transaction, new SourceRow("host-guess-test", $"test://{accession}", accession,
+                    System.Security.Cryptography.SHA256.HashData(Encoding.ASCII.GetBytes(accession)), 0, null),
+                profiled.Select(p => (p, new RecordRow(accession, accession, "bacterium", null,
+                    new Lineage("Bacteria", null, null, null, null, null, family, genus, null), "{}"))).ToList());
+            await transaction.CommitAsync();
+        }
+
+        [Test]
+        public async Task AHostGuessPutsTheGenusOfAGenomeWithTheSameSixMersFirst()
+        {
+            var (_, alice) = await factory.NewClientAsync("alice");
+            var (_, bob) = await factory.NewClientAsync("bob");
+            // Uniform random DNA, so these public hosts stay apart from the planted groups the relatives tests upload.
+            var host = SequenceAnalyses.Generator.GetRandomDNA(genomeLength, 700);
+            await StoreHostAsync("HG000001", "Testhostus", "Testhostaceae", host);
+            await StoreHostAsync("HG000002", "Otherhostus", "Otherhostaceae", SequenceAnalyses.Generator.GetRandomDNA(genomeLength, 701));
+            var phage = (await (await alice.PostAsync("/api/sequences?kind=virus", Fasta([("phage", host)])))
+                .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0].GetProperty("id").GetInt64();
+
+            var body = await alice.GetFromJsonAsync<JsonElement>($"/api/sequences/{phage}/host-guess");
+            var guesses = body.GetProperty("guesses").EnumerateArray().ToList();
+            Assert.That(guesses.Count, Is.InRange(2, 5));
+            Assert.That((guesses[0].GetProperty("genus").GetString(), guesses[0].GetProperty("family").GetString(), guesses[0].GetProperty("distance").GetDouble()),
+                Is.EqualTo(("Testhostus", "Testhostaceae", 0.0)), "the same DNA has the same 6-mers");
+            Assert.That(guesses.Select(g => g.GetProperty("distance").GetDouble()), Is.Ordered);
+            Assert.That(guesses.Select(g => g.GetProperty("genus").GetString()), Is.Unique);
+            Assert.That(body.GetProperty("genera").GetInt32(), Is.GreaterThanOrEqualTo(2));
+            Assert.That((await bob.GetAsync($"/api/sequences/{phage}/host-guess")).StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+
+            // A host stored after the first guess is in the next one: the table reloads when the catalogue's bacteria change.
+            var laterHost = SequenceAnalyses.Generator.GetRandomDNA(genomeLength, 702);
+            await StoreHostAsync("HG000003", "Laterhostus", "Laterhostaceae", laterHost);
+            var later = (await (await alice.PostAsync("/api/sequences?kind=virus", Fasta([("later", laterHost)])))
+                .Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0].GetProperty("id").GetInt64();
+            var laterBody = await alice.GetFromJsonAsync<JsonElement>($"/api/sequences/{later}/host-guess");
+            Assert.That(laterBody.GetProperty("guesses")[0].GetProperty("genus").GetString(), Is.EqualTo("Laterhostus"));
+        }
+
+        [Test]
+        public void SixMerFrequenciesFoldEachWordWithItsReverseComplement()
+        {
+            // AAAAAA (word 0) and its reverse complement TTTTTT fall in one slot; so the two strands of a sequence give the same frequencies.
+            var dna = Markov("tpa", 800)[..5_000];
+            var reverse = new string(dna.Reverse().Select(c => c switch { 'A' => 'T', 'T' => 'A', 'C' => 'G', _ => 'C' }).ToArray());
+            float[] Of(string s)
+            {
+                using var reader = new SequenceFeatureReader(new StringReader(s));
+                reader.ReadToEnd();
+                reader.Finish();
+                return PhageHostIndex.Frequencies(reader.HexamerCounts);
+            }
+            var (forward, backward) = (Of(dna), Of(reverse));
+            Assert.That(forward.Length, Is.EqualTo(PhageHostIndex.CanonicalCount));
+            Assert.That(forward.Sum(), Is.EqualTo(1).Within(1e-5));
+            Assert.That(forward, Is.EqualTo(backward).Within(1e-7));
+            Assert.That(PhageHostIndex.SquaredDistance(forward, backward), Is.LessThan(1e-12));
+        }
+
         // The leaf set below every parenthesis of a Newick string.
         private static List<HashSet<string>> Clades(string newick)
         {
@@ -216,6 +281,9 @@ namespace SequencePlatform.Tests
                 ("/api/trees", HttpStatusCode.BadRequest),
                 ($"/api/trees?ids={ids}&method=parsimony", HttpStatusCode.BadRequest),
                 ("/api/trees?rank=tribe&taxon=x", HttpStatusCode.BadRequest),
+                ($"/api/sequences/{profileOnly}/host-guess", HttpStatusCode.BadRequest),
+                ($"/api/sequences/{mine[0].Id}/host-guess", HttpStatusCode.BadRequest),
+                ("/api/sequences/999999999/host-guess", HttpStatusCode.NotFound),
             };
             foreach (var (path, status) in cases)
             {

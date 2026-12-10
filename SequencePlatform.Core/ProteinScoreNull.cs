@@ -96,8 +96,10 @@ namespace SequencePlatform.Core
             long read = 0;
             try
             {
+                // Public records only: an upload's genes (C4b) carry no family, so they'd be skipped anyway, but the null is the catalogue's.
                 await using var command = dataSource.CreateCommand(
-                    $"select sequence_id, bucket, payload from {GeneProfiles.Table} where bucket = any($1) and window_count > 0");
+                    $"select g.sequence_id, g.bucket, g.payload from {GeneProfiles.Table} g join sequence_record r on r.id = g.sequence_id " +
+                    "join sequence_source s on s.id = r.source_id where g.bucket = any($1) and g.window_count > 0 and s.owner_id is null");
                 command.Parameters.AddWithValue(needed);
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))

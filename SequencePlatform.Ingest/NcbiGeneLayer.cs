@@ -223,7 +223,7 @@ namespace SequencePlatform.Ingest
                 tally.Exception++;
                 return null;
             }
-            var placed = fields.TryGetValue("location", out var location) ? ParseLocation(location, out _) : null;
+            var placed = fields.TryGetValue("location", out var location) ? GenBank.ParseLocation(location, out _) : null;
             if (placed is null || placed.Value.Bases != gene.Length)
             {
                 if (location is not null && location.IndexOfAny(['<', '>']) >= 0) tally.Partial++;
@@ -242,39 +242,6 @@ namespace SequencePlatform.Ingest
                 : fields.TryGetValue("protein_id", out var protein) ? "protein:" + protein : "id:" + id;
             var (start, end, reverse, _) = placed.Value;
             return new NcbiCds(name, key, start, end, reverse, gene, fields.GetValueOrDefault("protein"));
-        }
-
-        /// <summary>
-        /// A GenBank location of exons on one sequence and one strand: a..b, join(a..b,c..d), complement(...) around either, or
-        /// complement(a..b) parts inside a join. Null for a partial end (&lt;, &gt;), parts on other sequences or strands, or anything else.
-        /// </summary>
-        /// <returns>[Start, End) spanning every exon (0-based), the strand and the exons' total length.</returns>
-        internal static (int Start, int End, bool Reverse, long Bases)? ParseLocation(string location, out bool partial)
-        {
-            partial = location.IndexOfAny(['<', '>']) >= 0;
-            if (partial) return null;
-            bool outer = location.StartsWith("complement(", StringComparison.Ordinal) && location.EndsWith(')');
-            var body = outer ? location["complement(".Length..^1] : location;
-            if (body.StartsWith("join(", StringComparison.Ordinal) && body.EndsWith(')')) body = body["join(".Length..^1];
-
-            long min = long.MaxValue, max = -1, bases = 0;
-            bool? strand = null;
-            foreach (var raw in body.Split(','))
-            {
-                var part = raw.Trim();
-                bool reverse = outer;
-                if (part.StartsWith("complement(", StringComparison.Ordinal) && part.EndsWith(')'))
-                {
-                    if (outer) return null;
-                    (part, reverse) = (part["complement(".Length..^1], true);
-                }
-                if (strand is not null && strand != reverse) return null;
-                strand = reverse;
-                int dots = part.IndexOf("..", StringComparison.Ordinal);
-                if (dots < 0 || !long.TryParse(part[..dots], out var a) || !long.TryParse(part[(dots + 2)..], out var b) || a < 1 || b < a) return null;
-                (min, max, bases) = (Math.Min(min, a), Math.Max(max, b), bases + b - a + 1);
-            }
-            return strand is null || max > int.MaxValue ? null : ((int)(min - 1), (int)max, strand.Value, bases);
         }
 
         /// <summary>The profile over the kept coding sequences, their sequences numbered in assembly order among those that carry one.</summary>

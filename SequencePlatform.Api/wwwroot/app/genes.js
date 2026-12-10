@@ -78,6 +78,8 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
   const scoreTitle = g => rule === "model" ? `membrane score ${g.membraneScore.toFixed(2)}, membrane-like from ${cut}`
     : rule === "peak" ? `most water-repelling window −(x₂ + y₂) ${g.membraneScore.toFixed(3)}, cut ${cut.toFixed(3)}`
     : `−(x₂ + y₂) ${g.membraneScore.toFixed(3)}, cut ${cut.toFixed(3)}`;
+  // Every gene's mean hydropathy, read like Kyte–Doolittle's sign (positive: water-repelling), on hover of its Profile cell.
+  const hydropathyTitle = g => g.hydropathy == null ? "" : `hydropathy, mean −(x₂ + y₂) over its windows: ${g.hydropathy.toFixed(3)}`;
   const paged = usePaged(genes, { size: rowsPerPage,
     text: g => `${g.name ?? ""} ${g.product ?? ""} ${g.familyId ?? ""} ${sequences[g.sequence] ?? ""} ${marked(g) ? "membrane-like" : ""}` });
   useEffect(() => { paged.setNeedle(""); }, [id]);
@@ -101,12 +103,13 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
         <td class="strand">${g.strand === "Reverse" ? "−" : "+"}</td>
         <td class="num">${g.residues.toLocaleString()}</td>
         <td class="product" title=${g.familyId ?? ""}>${g.name ?? g.product ?? g.familyId ?? "–"}</td>
-        ${cut != null && html`<td>${marked(g) && html`<span class="genemark" title=${scoreTitle(g)}>membrane-like</span>`}</td>`}
+        ${cut != null && html`<td title=${hydropathyTitle(g)}>${marked(g) && html`<span class="genemark" title=${`${scoreTitle(g)}; ${hydropathyTitle(g)}`}>membrane-like</span>`}</td>`}
       </tr>`)}</tbody>
     </table></div>
     ${paged.filtered.length === 0 && html`<${Message}>No gene matches.<//>`}
     <${Pager} paged=${paged} noun="genes" />
-    ${cut != null && html`<p class="hint">${membraneHint(rule, cut)} A hint from the profile, not an annotation.</p>`}
+    ${cut != null && html`<p class="hint">${membraneHint(rule, cut)} A hint from the profile, not an annotation. Hover a gene's Profile
+      cell for its hydropathy.</p>`}
     ${selected != null && !onPage && html`<p class="showing">Drawn: gene #${selected + 1}, which isn't on this page.
       <button type="button" onClick=${() => paged.locate(g => g.index === selected)}>Show it in the table</button>
       <button type="button" class="quiet" onClick=${clear}>Clear</button></p>`}`;

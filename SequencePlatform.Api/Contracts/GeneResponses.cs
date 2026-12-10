@@ -68,6 +68,18 @@ namespace SequencePlatform.Api
     public sealed record GeneMatchListResponse(long Id, GeneResponse Gene, long In, int Compared, IReadOnlyList<GeneMatchResponse> Matches,
         string Layer = "classic");
 
+    /// <summary>One reciprocal best pair: a gene of record <c>Id</c> and its reciprocal best hit in record <c>In</c>.</summary>
+    /// <param name="Score">As <see cref="GeneMatchResponse.Score"/>, gene against other.</param>
+    public sealed record GenePairResponse(GeneResponse Gene, GeneResponse Other, double Score);
+
+    /// <summary>
+    /// Every reciprocal best pair between two records' genes (<see cref="GeneMatching.ReciprocalPairs"/>), in record <c>Id</c>'s gene order:
+    /// the genome-wide form of <see cref="GeneMatchListResponse"/>'s reciprocal flag.
+    /// </summary>
+    /// <param name="Genes">Record <c>Id</c>'s stored genes.</param>
+    /// <param name="OtherGenes">Record <c>In</c>'s stored genes.</param>
+    public sealed record GenePairListResponse(long Id, long In, int Genes, int OtherGenes, IReadOnlyList<GenePairResponse> Pairs);
+
     /// <summary>A protein search's query as the windows it was compared with: the protein's expected Z-curve, never its letters.</summary>
     /// <param name="Windows">Per window, the same 9 values as <see cref="GeneWindowsResponse.Windows"/> (rebuilt from the 27 for a codon search).</param>
     /// <param name="CodonWindows">For a search on the codon layer, the 27 values it was compared with, as

@@ -6,6 +6,8 @@ export const html = htm.bind(window.React.createElement);
 
 export const formatBp = bp => (bp >= 1e6 ? `${(bp / 1e6).toFixed(2)} Mbp` : bp >= 1e3 ? `${(bp / 1e3).toFixed(1)} kbp` : `${bp} bp`);
 export const formatGc = fraction => (fraction == null ? "–" : `${(fraction * 100).toFixed(1)} %`);
+// A p as people write it: 0.0021 down to 0.001, then 3.2e-5 (not 10 to a fractional power).
+export const pText = log10 => (log10 > -3 ? (10 ** log10).toPrecision(2) : (10 ** log10).toExponential(1).replace("e-", "e−"));
 
 // The page shell every page follows: a header (title, one line on what the page is for, actions on the right), then one of three
 // bodies: data panels stacked at full width, FormLayout (a form and its guide), or PlotLayout (a plot and its sidebar).

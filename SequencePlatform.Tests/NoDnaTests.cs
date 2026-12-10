@@ -174,6 +174,45 @@ namespace SequencePlatform.Tests
             AssertNoTempFiles();
         }
 
+        // C4b: a GenBank upload holds its bases in memory while its genes are built; none of them may be stored, logged or written out,
+        // nor the gene that covers the marker.
+        [Test]
+        public async Task AMarkedGenBankUploadLeavesNoTraceInTheDatabaseTheLogsOrTheTempDirectory()
+        {
+            var (_, client) = await factory.NewClientAsync("alice");
+            var marker = Generator.GetRandomDNA(markerLength, seed: 4406);
+            var genome = Generator.GetRandomDNA(60_000, seed: 4407) + marker + Generator.GetRandomDNA(60_000, seed: 4408);
+            var recordId = $"GBMARK{Guid.NewGuid():N}"[..20];
+            CdsFeature[] features = [new("59401..61599", "marked protein"), new("complement(1001..2500)", "other protein")];
+            var text = GenBankText.Write(recordId, "marked genome", genome, features);
+            static ByteArrayContent GenBankBody(byte[] bytes)
+            {
+                var content = new ByteArrayContent(bytes);
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/x-genbank");
+                return content;
+            }
+
+            var upload = await client.PostAsync("/api/sequences?kind=bacterium", GenBankBody(Encoding.ASCII.GetBytes(text)));
+            Assert.That(upload.StatusCode, Is.EqualTo(HttpStatusCode.Created), await upload.Content.ReadAsStringAsync());
+            var record = (await upload.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0];
+            Assert.That(record.GetProperty("genes").GetProperty("genes").GetInt32(), Is.EqualTo(2), "the marked gene was profiled");
+            var plain = await client.PostAsync("/api/sequences?kind=bacterium", Fasta($">plain\n{Wrap(genome, 70)}\n"));
+            var plainId = (await plain.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0].GetProperty("id").GetInt64();
+            var added = await client.PostAsync($"/api/sequences/{plainId}/genes", GenBankBody(GenBankText.Gzip(text)));
+            Assert.That(added.StatusCode, Is.EqualTo(HttpStatusCode.OK), await added.Content.ReadAsStringAsync());
+            // A rejected file whose error could echo what it carries: its bases match no record of hers.
+            var wrong = await client.PostAsync($"/api/sequences/{plainId}/genes",
+                GenBankBody(Encoding.ASCII.GetBytes(GenBankText.Write("OTHER", "other", marker + marker, []))));
+            Assert.That(wrong.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+
+            var pieces = Pieces(marker);
+            Assert.That(Holds(await wrong.Content.ReadAsStringAsync(), pieces), Is.False, "the error repeats the body");
+            Assert.That(await ColumnsHoldingAsync(pieces), Is.Empty, "columns holding a piece of the marker");
+            Assert.That(await ColumnsHoldingAsync(["marked protein"]), Does.Contain("gene_name_text.name"), "the scan finds what is stored");
+            Assert.That(logs.Entries.Where(e => Holds(e, pieces)), Is.Empty, "log entries holding a piece of the marker");
+            AssertNoTempFiles();
+        }
+
         [Test]
         public async Task AMarkedProteinLeavesNoTraceInTheDatabaseTheLogsOrTheTempDirectory()
         {

@@ -286,6 +286,26 @@ namespace SequencePlatform.Tests
             Assert.That((await client.GetAsync($"/api/sequences/{a}/genes/3/matches?in={b}")).StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
             Assert.That((await client.GetAsync($"/api/sequences/{a}/genes/0/matches?in={hidden}")).StatusCode, Is.EqualTo(HttpStatusCode.NotFound),
                 "someone else's upload");
+
+            // Genome-wide: every gene with its copy, the decoy unpaired, and each pair one that /matches flags as reciprocal.
+            var pairs = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{a}/genes/pairs?in={b}"))!;
+            var paired = pairs.GetProperty("pairs").EnumerateArray()
+                .Select(p => (p.GetProperty("gene").GetProperty("index").GetInt32(), p.GetProperty("other").GetProperty("index").GetInt32())).ToList();
+            Assert.That(paired, Is.EqualTo(new[] { (0, 1), (1, 2), (2, 3) }));
+            Assert.That((pairs.GetProperty("genes").GetInt32(), pairs.GetProperty("otherGenes").GetInt32()), Is.EqualTo((3, 4)));
+            foreach (var (gene, other) in paired)
+            {
+                var top = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{a}/genes/{gene}/matches?in={b}&top=1"))!.GetProperty("matches")[0];
+                Assert.That((top.GetProperty("gene").GetProperty("index").GetInt32(), top.GetProperty("reciprocal").GetBoolean()), Is.EqualTo((other, true)));
+            }
+            var back = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{b}/genes/pairs?in={a}"))!.GetProperty("pairs").EnumerateArray()
+                .Select(p => (p.GetProperty("other").GetProperty("index").GetInt32(), p.GetProperty("gene").GetProperty("index").GetInt32()));
+            Assert.That(back, Is.EquivalentTo(paired), "the same pairs from either side");
+
+            Assert.That((await client.GetAsync($"/api/sequences/{a}/genes/pairs")).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), "no in=");
+            Assert.That((await client.GetAsync($"/api/sequences/{a}/genes/pairs?in={a}")).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), "itself");
+            Assert.That((await client.GetAsync($"/api/sequences/{a}/genes/pairs?in={hidden}")).StatusCode, Is.EqualTo(HttpStatusCode.NotFound),
+                "someone else's upload");
         }
 
         [Test]

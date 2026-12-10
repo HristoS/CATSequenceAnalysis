@@ -1,7 +1,7 @@
 import { get, queryString, send } from "./api.js";
 import { CurveCanvas, compareHref, maxCompared } from "./compare.js";
 import { HeatStrip, genePath, loadGenes } from "./genes.js";
-import { FilterBox, FormLayout, Help, HowTo, Message, PageHeader, PanelBar, Pager, Segmented, Workspace, formatBp, helpText, html, useEffect, useMemo, usePaged, useState } from "./html.js";
+import { FilterBox, FormLayout, Help, HowTo, Message, PageHeader, PanelBar, Pager, Segmented, Workspace, formatBp, helpText, html, pText, useEffect, useMemo, usePaged, useState } from "./html.js";
 
 const pollMilliseconds = 500;
 const hitsPerPage = 50;
@@ -103,18 +103,27 @@ function SearchGuide({ mode }) {
 const guides = {
   similar: {
     get: html`<p>Records ranked by how alike their Z-curve profiles are, each with a score and an E value saying how likely so good a hit
-      is by chance. Two more lists hold records identical to the query and records that couldn't be compared.</p>`,
+      is by chance. Two more lists hold records identical to the query and records that couldn't be compared.</p>
+      <p>Circular genomes are compared as circles: a bacterial chromosome of 500 kbp or more is also laid out from its replication origin
+      (found from its GC skew), and a virus is scored wrapped around its end, so a different starting point doesn't hide a relative.
+      Same-genus hits come first more often than with the score alone because the top 100 are reordered by shared neighbours.</p>`,
     accepts: ["One genome or long fragment, as a FASTA file or pasted.", "Bacteria, archaea, viruses and plasmids are searched; eukaryotes aren't.",
       "Short queries rank by composition more than by order: treat their hits as hints."],
   },
   localize: {
-    get: html`<p>Where the fragment fits best: which records, at which offset and on which strand, best first.</p>`,
+    get: html`<p>Where the fragment fits best: which records, at which offset and on which strand, best first.</p>
+      <p>What to expect: from 10 kbp the source genome was among the top 100 in 30 of 30 trials, and from 20 kbp a genome of the same
+      genus came first; at 4 kbp the source was found about three times in four.</p>`,
     accepts: ["A fragment of 4 kbp or more is searched over every record at least as long.",
       "A shorter fragment needs a record to search inside: give its id."],
   },
   protein: {
     get: html`<p>The stored genes whose Z-curve matches what the protein's codons would draw, with each gene's protein family where known, a
-      score and an E value.</p>`,
+      score and an E value.</p>
+      <p>What to expect: a protein that is in the catalogue finds its own gene, or an identical copy in another genome, first almost
+      every time. With its own genus left out, the first hit is from the right protein family about 73 % of the time, and in the top 10
+      about 89 %. It finds close homologs, not distant ones: a homolog of 80 % amino-acid identity or more came first 98 % of the time,
+      one under 40 % only 13 %, so use an aligner for remote relatives.</p>`,
     accepts: ["One protein of at least 50 amino acids.", "From 500 aa it is compared with the other long genes; shorter ones with genes within ±10% of its length.",
       "Genes are stored for BV-BRC genomes and NCBI-annotated eukaryotes."],
   },
@@ -128,15 +137,21 @@ const questions = {
 
 const scoreHelp = "How alike the two profiles are, 1 being identical. Compare scores within one search: their scale depends on the window size used.";
 const eHelp = "How many hits this good a search this size would find by chance among unrelated records. Well under 1: very likely real; " +
-  "near 1 or above: treat as unconfirmed. “<” marks an upper bound.";
+  "near 1 or above: treat as unconfirmed. “<” marks an upper bound. Hover a value for its p, the chance for one unrelated record.";
 const geneEHelp = "How many genes of other protein families would score this high in a search this size, from real proteins scored against " +
   "the gene layer. Well under 1: the family is very likely right; near 1 or above: unconfirmed. “< E” is a bound: no more than a few " +
-  "proteins of that sample met another family's gene this high.";
+  "proteins of that sample met another family's gene this high. Hover a value for its p, the chance for one gene of another family.";
 
 const sharedHelp = "For the top hits: how many of the query's 20 best hits are also among this hit's own 20 nearest records. The top 100 " +
   "are ordered by it, which favours hits that sit among the query's other relatives.";
 const listHelp = "Ranked: the scored hits. Identical: records with exactly the query's sequence, on either strand (by hash, not by score). " +
   "Not comparable: records in the length range with no stored profile at the window size the query needs.";
+
+const rotatedHelp = "The best score came with the query or this record laid out from its replication origin (found from the GC skew), " +
+  "not from where the record's sequence happens to start.";
+// The E cell's tooltip: the hit's own p (the chance one unrelated candidate scores this high), and why it is a bound when it is one.
+const pTitle = (h, boundReason) => h.log10P == null ? ""
+  : `p ${h.pKind === "Bound" ? "< " : ""}${pText(h.log10P)}${h.pKind === "Bound" ? `: an upper bound, ${boundReason}` : ""}`;
 
 const expected = log10 => {
   if (log10 == null) return "–";
@@ -158,7 +173,7 @@ function GeneHits({ items, picked, setPicked }) {
       <td class="mono">${h.geneSequence ? `${h.geneSequence}: ` : ""}${(h.geneStartBp + 1).toLocaleString()}–${h.geneEndBp.toLocaleString()} ${h.strand === "Reverse" ? "(−)" : "(+)"}</td>
       <td>${h.geneName ?? h.product ?? "–"}${h.familyId && html` <span class="hint mono">${h.familyId}</span>`}</td>
       <td class="num mono">${h.score == null ? "–" : h.score.toFixed(3)}</td>
-      <td class="num mono" title=${h.pKind === "Bound" ? "An upper bound: fewer than 10 protein-gene pairs of the null sample scored this high" : ""}>${
+      <td class="num mono" title=${pTitle(h, "fewer than 10 protein-gene pairs of the null sample scored this high")}>${
         h.pKind === "Bound" ? `< ${expected(h.log10E)}` : expected(h.log10E)}</td>
     </tr>`)}</tbody>
   </table></div>`;
@@ -257,13 +272,14 @@ function Hits({ run, items, picked, setPicked }) {
       <th class="num">E<${Help}>${eHelp}<//></th></tr></thead>
     <tbody>${items.map(h => html`<tr key=${h.position}>
       <td class="num">${h.position}</td>
-      <td>${h.sequence ? html`<a href="#/sequences/${h.sequenceId}">${h.sequence.name || h.sequence.recordId}</a>` : `deleted record ${h.sequenceId}`}</td>
+      <td>${h.sequence ? html`<a href="#/sequences/${h.sequenceId}">${h.sequence.name || h.sequence.recordId}</a>` : `deleted record ${h.sequenceId}`}${
+        h.rotated && html` <span class="genemark" title=${rotatedHelp}>from origin</span>`}</td>
       <td class="num">${h.sequence ? formatBp(h.sequence.lengthBp) : "–"}</td>
       <td class="num mono">${h.score == null ? "–" : h.score.toFixed(3)}</td>
       ${isSimilar
         ? html`<td class="num">${h.sharedNeighbours ?? "–"}</td>`
         : html`<td class="num">${h.offsetBp == null ? "–" : h.offsetBp.toLocaleString()}</td><td>${h.strand ?? "–"}</td>`}
-      <td class="num mono" title=${h.pKind === "Bound" ? "An upper bound: the null sample has too few scores this high" : ""}>${
+      <td class="num mono" title=${pTitle(h, "the null sample has too few scores this high")}>${
         h.pKind === "Bound" ? `< ${expected(h.log10E)}` : expected(h.log10E)}</td>
     </tr>`)}</tbody>
   </table></div>`;

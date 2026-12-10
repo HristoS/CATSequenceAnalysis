@@ -1,5 +1,5 @@
 import { get, queryString } from "./api.js";
-import { HowTo, Message, PageHeader, PanelBar, PlotCaption, Segmented, Workspace, html, useEffect, useMemo, useState } from "./html.js";
+import { HowTo, Message, PageHeader, PanelBar, PlotCaption, Segmented, Workspace, html, pText, useEffect, useMemo, useState } from "./html.js";
 
 // The score null behind find-similar's and localization's p and E (GET /api/null): its cells as the list, one cell's survival curve as the
 // view (UI-LAYOUT.md G5). A cell with fewer than thinCell scores can't give p below 1/thinCell, so it is flagged.
@@ -8,8 +8,6 @@ const sourceHelp = "Find similar scores a hit against the genome cells, localiza
   "with shuffled windows; it isn't used for p, only to check the method.";
 const thinCell = 1000;
 const fixed = v => v.toFixed(3);
-// A p as people write it: 0.0021 down to 0.001, then 3.2e-5 (not 10 to a fractional power).
-const pText = log10 => (log10 > -3 ? (10 ** log10).toPrecision(2) : (10 ** log10).toExponential(1).replace("e-", "e−"));
 const range = (lo, hi) => (lo >= hi ? `${lo}` : `${lo}–${hi}`);
 const keyOf = c => `${c.source}|${c.windowSize}|${c.windowsBucket}|${c.offsetsBucket}`;
 

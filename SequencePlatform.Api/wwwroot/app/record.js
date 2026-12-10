@@ -1,4 +1,5 @@
-import { get } from "./api.js";
+import { get, send } from "./api.js";
+import { genBankAccept, genBankType, genesSummary } from "./upload.js";
 import { ZCurvePath } from "./zcurve3d.js";
 import { GeneLayerSignature, GeneView, GenesPanel } from "./genes.js";
 import { compareHref } from "./compare.js";
@@ -69,16 +70,37 @@ function Signature({ id }) {
       <p class="hint">The same 16 numbers in two coordinate systems: the complete second-order Z-curve is a rotation of log ρ*.</p>`}`;
 }
 
-// E2b's host guess for a phage, from the published findings (a panel only when there is one): the five nearest stored genera by 6-mer
-// composition, the recorded host beside them, and how often the same first guess was right among phages with a recorded host.
-function useHostGuess(id, kind) {
-  const [finding, setFinding] = useState(null);
+// What the published experiments say about this record (GET /findings), read once: E2b's host guess for a phage and E1b's misplaced-genome
+// hint for a bacterium or archaeon. Each panel shows only when its experiment lists the record.
+function useFindings(id) {
+  const [items, setItems] = useState([]);
   useEffect(() => {
-    setFinding(null);
-    if (kind !== "virus") return;
-    get(`/api/sequences/${id}/findings`).then(r => setFinding(r.items.find(f => f.experiment === "e2b-phage-host") ?? null)).catch(() => setFinding(null));
-  }, [id, kind]);
-  return finding;
+    setItems([]);
+    get(`/api/sequences/${id}/findings`).then(r => setItems(r.items)).catch(() => setItems([]));
+  }, [id]);
+  return items;
+}
+
+// Numbers from e1b on the live database (2026-12-10, 15,312 genomes): of the 200 listed with a GTDB family (153), GTDB disagrees with the
+// provider's family for 97 (63 %) and agrees with the neighbours' commonest family for 38 (25 %), so the hint names no "right" family.
+const MISPLACED_HELP = "This genome is among the 200 (of about 14,000 bacteria and archaea) whose 10 nearest genomes by protein content " +
+  "least share its recorded family. Of those with a GTDB family, GTDB files 63% under another family than the provider does, so a flag " +
+  "here often means the family label is wrong; but the neighbours' family is GTDB's only one time in four, so it isn't a correction.";
+
+// E1b: the record is among the genomes whose 10 nearest by amino-acid CVTree least share its provider family, against its family's
+// median (p9_e1b_cvtree.cs). The payload holds its family, that share and the median, the neighbours' commonest family and GTDB's.
+function MisplacedHint({ finding }) {
+  const p = finding.payload;
+  const gtdb = p.gtdbFamily == null ? null
+    : p.gtdbFamily === p.family ? html`GTDB files it under ${p.gtdbFamily} too, as the provider does.`
+    : p.gtdbFamily === p.majorityFamily ? html`GTDB files it under <b>${p.gtdbFamily}</b>, as its neighbours suggest.`
+    : html`GTDB files it under ${p.gtdbFamily}.`;
+  return html`<p>Filed under <b>${p.family}</b>, but ${Math.round(p.share * 10)} of its 10 nearest genomes by protein content are in that family
+      (${Math.round(p.familyMedianShare * 10)} for its family's typical genome)${p.majorityFamily && p.majorityFamily !== p.family
+        ? html`; ${p.majorityCount} are in <b>${p.majorityFamily}</b>` : ""}.</p>
+    ${gtdb && html`<p>${gtdb}</p>`}
+    <p class="hint">A hint, not a verdict: a mislabel, a contaminated assembly or an unusual lineage can each look like this.${" "}
+      <a href="#/experiments/${finding.experiment}">How often such flags are right</a>.</p>`;
 }
 
 function HostGuess({ finding }) {
@@ -96,15 +118,79 @@ function HostGuess({ finding }) {
       <a href="#/experiments/${finding.experiment}">How these guesses do overall</a>.</p>`;
 }
 
+const HOST_GUESS_HELP = "The five stored bacterial or archaeal genera whose genomes are closest to this phage by 6-mer composition (both " +
+  "strands), closest first; the number is the distance. Composition points to a host only loosely: on phages with a recorded host, the right " +
+  "genus comes first about one time in five.";
+
+// A virus with no published guess (an upload): the same guess (E2b's 6-mers), computed when asked, since it means nothing for a virus of
+// eukaryotes and the platform can't tell which kind an upload is.
+function HostGuessOnRequest({ id }) {
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  async function guess() {
+    setBusy(true);
+    setError(null);
+    try { setResult(await get(`/api/sequences/${id}/host-guess`)); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  if (!result) return html`<p>If this virus infects bacteria or archaea, its 6-mers can suggest which genus. For a virus of eukaryotes the
+      guess means nothing.</p>
+    <p class="actions"><button type="button" onClick=${guess} disabled=${busy}>${busy ? "Guessing…" : "Guess a bacterial host"}</button></p>
+    ${busy && html`<p class="hint">The first guess after a restart waits while the stored genomes load, about half a minute.</p>`}
+    ${error && html`<${Message} error>${error}<//>`}`;
+  return html`<ol class="relatives">${result.guesses.map(g => html`<li key=${g.genus}>
+      <span>${g.genus}${g.family && html` <span class="hint">${g.family}</span>`}</span>
+      <span class="mono">${g.distance.toFixed(4)}</span>
+    </li>`)}</ol>
+    <p class="hint">Nearest of ${result.genera.toLocaleString()} genera (${result.hosts.toLocaleString()} stored genomes). On phages with a recorded
+      host the first guess was right 21% of the time and the five held it 33% of the time.${" "}
+      <a href="#/experiments/e2b-phage-host">How these guesses do overall</a>.</p>`;
+}
+
+// An owned FASTA upload's genes from a GenBank file of the same sequence (POST /genes, C4b): the server keeps only the record of the file
+// whose bases hash to this record's SHA-256, so an annotation of another sequence is refused.
+function AddGenes({ id, onAdded }) {
+  const [file, setFile] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [result, setResult] = useState(null);
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const added = await send(`/api/sequences/${id}/genes`, { method: "POST", body: file, contentType: genBankType });
+      setResult(added);
+      onAdded();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+  if (result) return html`<p>Genes added from record ${result.fileRecord}: ${genesSummary(result.genes)}.</p>`;
+  return html`<form class="stack" onSubmit=${submit}>
+      <p>If you have this sequence's annotation as a GenBank file (.gb, .gbk, .gbff, gzip is fine), its CDS features can become this record's
+        genes. The file is accepted only if one of its records has exactly this sequence.</p>
+      <label class="field"><span>GenBank file</span>
+        <input type="file" accept=${genBankAccept} required onChange=${e => setFile(e.target.files[0] ?? null)} /></label>
+      <p class="actions"><button type="submit" disabled=${busy || !file}>${busy ? "Adding…" : "Add genes"}</button></p>
+      ${error && html`<${Message} error>${error}<//>`}
+    </form>`;
+}
+
 export function RecordPage({ id }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
   const [gene, setGene] = useState(null);   // picked in the genes panel, highlighted on the path
+  const [loaded, setLoaded] = useState(0);   // bumped to read the record again (genes added)
   const plots = usePlotSettings("removed");   // View and Drift, shared by the path and the gene plot
   useEffect(() => {
     get(`/api/sequences/${id}`).then(setDetail).catch(e => setError(e.message));
-  }, [id]);
-  const hostGuess = useHostGuess(id, detail?.sequence.kind);
+  }, [id, loaded]);
+  const findings = useFindings(id);
+  const kind = detail?.sequence.kind;
+  const hostGuess = kind === "virus" ? findings.find(f => f.experiment === "e2b-phage-host") : null;
+  const misplaced = kind === "bacterium" || kind === "archaeon" ? findings.find(f => f.experiment === "e1b-outliers-cvtree") : null;
 
   if (error) return html`<${Message} error>${error}<//>`;
   if (!detail) return html`<${Message}>Loading…<//>`;
@@ -112,7 +198,7 @@ export function RecordPage({ id }) {
   const hasSignature = s.kind !== "plasmid";
   const hasWindows = detail.levels.some(l => l.windowSize === 500 && l.methodVersion === "1");
   const geneLayer = detail.annotations?.ncbi?.gene_layer;
-  const hasGenes = s.provider === "BV-BRC" || geneLayer != null;
+  const hasGenes = detail.hasGenes || s.provider === "BV-BRC" || geneLayer != null;
   const eukaryote = s.kind === "eukaryote";
   const chromosomeLevels = detail.annotations?.ncbi?.chromosome_levels;
   const hasChromosomes = chromosomeLevels?.status === "stored" && chromosomeLevels.sequences > 0;
@@ -147,16 +233,20 @@ export function RecordPage({ id }) {
         ${hasSignature ? html`<${Relatives} id=${s.id} kind=${s.kind} />` : html`<${Message}>Plasmids aren't compared by genome signature.<//>`}
       </section>
       ${hasSignature && html`<section class="panel"><${PanelBar} title="Dinucleotide signature" /><${Signature} id=${s.id} /></section>`}
-      ${hostGuess && html`<section class="panel"><${PanelBar} title="Host guess" help=${"The five stored bacterial or archaeal genera whose genomes " +
-          "are closest to this phage by 6-mer composition (both strands), closest first; the number is the distance. Composition points to a " +
-          "host only loosely: on phages with a recorded host, the right genus comes first about one time in five."} />
+      ${hostGuess && html`<section class="panel"><${PanelBar} title="Host guess" help=${HOST_GUESS_HELP} />
         <${HostGuess} finding=${hostGuess} /></section>`}
+      ${!hostGuess && detail.owned && kind === "virus" && detail.sequenceSha256 && html`<section class="panel"><${PanelBar} title="Host guess"
+          help=${HOST_GUESS_HELP} /><${HostGuessOnRequest} key=${s.id} id=${s.id} /></section>`}
+      ${misplaced && html`<section class="panel"><${PanelBar} title="Possibly misplaced" help=${MISPLACED_HELP} />
+        <${MisplacedHint} finding=${misplaced} /></section>`}
     </div>
     ${hasGenes
       ? html`<${Workspace} list=${genesList} views=${html`<${PlotPair} toolbar=${plots.toolbar} left=${pathSlot || geneSlot} right=${pathSlot ? geneSlot : null} />`} />`
       : html`${pathSlot && html`<${PlotPair} title="Z-curve path" toolbar=${plots.toolbar} left=${pathSlot} />`}
-        ${eukaryote && html`<section class="panel"><${PanelBar} title="Genes" />
-          <${Message}>${detail.owned ? "No genes are stored for an upload: it carries no gene annotation, and the platform doesn't predict genes."
+        ${(eukaryote || detail.owned) && html`<section class="panel"><${PanelBar} title="Genes" />
+          ${detail.owned && detail.sequenceSha256 && html`<${AddGenes} id=${s.id} onAdded=${() => setLoaded(n => n + 1)} />`}
+          <${Message}>${detail.owned ? "No genes are stored for this upload: a FASTA file carries no gene annotation, and the platform doesn't " +
+              "predict genes. So it has no gene list, protein-search hits or gene pairs, and its relatives come from the dinucleotide signature."
             : "No genes are stored for this genome: NCBI publishes no gene annotation for this assembly, and the platform doesn't predict genes."}<//></section>`}`}
     <section class="panel"><${PanelBar} title="Stored profile levels" help=${"The Z-curve profiles kept for this record, one per window " +
           "size: what searches compare. The DNA itself isn't kept."} />
@@ -176,6 +266,9 @@ export function RecordPage({ id }) {
             <td class="num">${formatBp(l.windowSize)}</td><td class="num">${l.windowCount.toLocaleString()}</td><td class="mono">${l.methodVersion}</td>
           </tr>`)}</tbody>
         </table></div>`}
+        ${detail.originBp != null && html`<p class="hint">Replication origin, from the GC skew: at ${detail.originBp.toLocaleString()} bp
+          (${formatBp(detail.originBp)}). The 1-origin levels start there, and find-similar scores this chromosome from there too. Checked
+          against DoriC: within ±5 windows of 32 kbp of its origin for 96.5% of 3,797 chromosomes.</p>`}
         <p class="hint">Source ${detail.provenance.url ?? "upload"}, retrieved ${new Date(detail.provenance.retrievedAt).toLocaleDateString()}. The DNA itself was deleted after profiling.</p>
       </section>`;
 }

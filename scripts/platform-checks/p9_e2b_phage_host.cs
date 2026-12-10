@@ -3,7 +3,6 @@
 #:property PublishAot=false
 using System.Diagnostics;
 using System.Globalization;
-using System.Numerics;
 using System.Text.Json;
 using Npgsql;
 using SequencePlatform.Core;
@@ -24,7 +23,7 @@ using SequencePlatform.Core;
 // every phage with a recorded host (kind "recorded") and for viruses without a host_name whose provider class has >= 50 recorded hosts,
 // >= 90 % of them a stored cellular genus (kind "unrecorded"; the qualifying classes are printed first, and listed in <prefix>_Classes.csv).
 // Each finding carries how often A6's first guess of that genus was right among recorded phages, the phage itself left out.
-const int minHostPhages = 5, shuffles = 200, bootstraps = 1000, seed = 20261112, canonicalCount = 2080, guesses = 5, minClassRecorded = 50;
+const int minHostPhages = 5, shuffles = 200, bootstraps = 1000, seed = 20261112, guesses = 5, minClassRecorded = 50;
 const double minClassBacterial = 0.9;
 var prefix = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal)) ?? "P9_E2b";
 bool publish = args.Contains("--publish");
@@ -69,14 +68,14 @@ var unrecordedVectors = unrecorded.Select(u => frequencies[u.Id]).ToArray();
 Console.WriteLine($"6-mer frequencies read in {watch.Elapsed.TotalSeconds:F0} s.");
 
 watch.Restart();
-var a6 = GenusOrders(phages.Count, generaIndex.Count, genusOf, (i, g) => SquaredFloat(phageVectors[i], hostVectors[g]));
+var a6 = GenusOrders(phages.Count, generaIndex.Count, genusOf, (i, g) => PhageHostIndex.SquaredDistance(phageVectors[i], hostVectors[g]));
 var arms = new (string Name, int[][] Order)[]
 {
     ("a6", a6.Orders),
     ("signature", GenusOrders(phages.Count, generaIndex.Count, genusOf, (i, g) => Squared(phages[i].Signature, cellular[g].Signature)).Orders),
     ("gc", GenusOrders(phages.Count, generaIndex.Count, genusOf, (i, g) => Math.Abs(phages[i].Gc - cellular[g].Gc)).Orders),
 };
-var a6Unrecorded = GenusOrders(unrecorded.Count, generaIndex.Count, genusOf, (i, g) => SquaredFloat(unrecordedVectors[i], hostVectors[g]));
+var a6Unrecorded = GenusOrders(unrecorded.Count, generaIndex.Count, genusOf, (i, g) => PhageHostIndex.SquaredDistance(unrecordedVectors[i], hostVectors[g]));
 Console.WriteLine($"Rankings in {watch.Elapsed.TotalSeconds:F0} s.");
 var fingerprint = await fingerprinting;
 
@@ -211,34 +210,16 @@ string Row(string predictor, double top1, double? top5, double? macro1, double? 
 
 static string? HostGenus(CorpusGenome g) => g.Field("host_name")?.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
 
-// Both-strand 6-mer frequencies per record: each one-strand count added to its canonical word (the smaller of a word and its reverse
-// complement), then divided by the total.
+// Both-strand 6-mer frequencies per record, folded as the API's host guess folds them (PhageHostIndex.Frequencies, since C4a, 2026-12-10;
+// the same guesses for all 11,895 published findings).
 static async Task<Dictionary<long, float[]>> FrequenciesAsync(NpgsqlDataSource dataSource, long[] ids)
 {
-    var canonical = new int[4096];
-    var slot = new Dictionary<int, int>();
-    for (int word = 0; word < 4096; word++)
-    {
-        int reverse = 0;
-        for (int p = 0, w = word; p < 6; p++, w >>= 2) reverse = (reverse << 2) | (3 - (w & 3));
-        int key = Math.Min(word, reverse);
-        if (!slot.TryGetValue(key, out var s)) slot[key] = s = slot.Count;
-        canonical[word] = s;
-    }
-    if (slot.Count != canonicalCount) throw new InvalidOperationException($"{slot.Count} canonical 6-mers, expected {canonicalCount}.");
     var result = new Dictionary<long, float[]>();
     await using var command = dataSource.CreateCommand("select sequence_id, counts from record_kmer where k = 6 and status = 'done' and sequence_id = any($1)");
     command.Parameters.AddWithValue(ids);
     command.CommandTimeout = 3600;
     await using var reader = await command.ExecuteReaderAsync();
-    while (await reader.ReadAsync())
-    {
-        var counts = reader.GetFieldValue<int[]>(1);
-        var folded = new double[canonicalCount];
-        double total = 0;
-        for (int w = 0; w < counts.Length; w++) { folded[canonical[w]] += counts[w]; total += counts[w]; }
-        result[reader.GetInt64(0)] = folded.Select(c => (float)(c / total)).ToArray();
-    }
+    while (await reader.ReadAsync()) result[reader.GetInt64(0)] = PhageHostIndex.Frequencies(reader.GetFieldValue<int[]>(1));
     var missing = ids.Where(id => !result.ContainsKey(id)).ToList();
     if (missing.Count > 0) throw new InvalidOperationException($"{missing.Count} records without 6-mers, e.g. {missing[0]}.");
     return result;
@@ -270,20 +251,6 @@ static double Squared(double[] a, double[] b)
     double sum = 0;
     for (int f = 0; f < a.Length; f++) { double d = a[f] - b[f]; sum += d * d; }
     return sum;
-}
-
-static double SquaredFloat(float[] a, float[] b)
-{
-    var sum = Vector<float>.Zero;
-    int i = 0;
-    for (; i <= a.Length - Vector<float>.Count; i += Vector<float>.Count)
-    {
-        var d = new Vector<float>(a, i) - new Vector<float>(b, i);
-        sum += d * d;
-    }
-    float total = Vector.Sum(sum);
-    for (; i < a.Length; i++) { float d = a[i] - b[i]; total += d * d; }
-    return total;
 }
 
 // A minus B in top-1 accuracy, overall and macro, with a percentile bootstrap over phages. As E2.

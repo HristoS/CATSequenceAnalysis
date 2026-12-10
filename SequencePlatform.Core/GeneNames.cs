@@ -11,6 +11,8 @@ namespace SequencePlatform.Core
     {
         public const string BvBrc = "bvbrc";
         public const string Ncbi = "ncbi";
+        /// <summary>A GenBank upload's /product (migration 0029).</summary>
+        public const string Upload = "upload";
         public const int MaxLength = 1000;
 
         /// <summary>A provider's name as stored: trimmed, cut to <see cref="MaxLength"/>, null when empty.</summary>

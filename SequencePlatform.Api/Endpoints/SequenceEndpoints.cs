@@ -44,12 +44,24 @@ namespace SequencePlatform.Api
             sequences.MapPost("/", SequenceUpload.UploadAsync)
                 .WithName("UploadSequences")
                 .WithSummary("Upload FASTA or a ZCWP profile as your own private records")
-                .WithDescription("The body is the file: text/x-fasta (one or more records) or application/x-zcwp (the 500 bp level, with " +
-                    "lengthBp). Metadata goes in the query string. Each record is profiled as it streams in and only its profile, hashes and " +
-                    "metadata are stored, never the DNA. 201 with the new records; Location is the first one.")
-                .Accepts<Stream>(RequestBody.FastaContentType, RequestBody.ProfileContentType)
+                .WithDescription("The body is the file: text/x-fasta (one or more records), application/x-genbank (a GenBank flat file, plain " +
+                    "or gzip, one or more records: each record's CDS features become its gene layer) or application/x-zcwp (the 500 bp level, " +
+                    "with lengthBp). Metadata goes in the query string. Each record is profiled as it is read and only its profile, hashes, " +
+                    "counts, gene layer and metadata are stored, never the DNA. 201 with the new records; Location is the first one.")
+                .Accepts<Stream>(RequestBody.FastaContentType, RequestBody.GenBankContentType, RequestBody.ProfileContentType)
                 .ProducesProblem(StatusCodes.Status400BadRequest)
                 .ProducesProblem(StatusCodes.Status413PayloadTooLarge)
+                .ProducesProblem(StatusCodes.Status415UnsupportedMediaType);
+
+            sequences.MapPost("/{id:long}/genes", SequenceUpload.AddGenesAsync)
+                .WithName("AddUploadGenes")
+                .WithSummary("Add a gene layer to your FASTA upload from a GenBank file of the same sequence")
+                .WithDescription("The body is a GenBank flat file (application/x-genbank, plain or gzip). The record whose bases have the upload's " +
+                    "SHA-256 gives the genes, from its CDS features; a file without one is refused (400). A gene layer the upload had is replaced. " +
+                    "Someone else's upload, or a catalogue record, is a 404.")
+                .Accepts<Stream>(RequestBody.GenBankContentType)
+                .ProducesProblem(StatusCodes.Status400BadRequest)
+                .ProducesProblem(StatusCodes.Status404NotFound)
                 .ProducesProblem(StatusCodes.Status415UnsupportedMediaType);
         }
 
@@ -74,6 +86,7 @@ namespace SequencePlatform.Api
             return TypedResults.Ok(SequenceDetailResponse.From(detail) with
             {
                 OriginBp = await OriginRotation.OriginBpAsync(dataSource, id, detail.Record.LengthBp),
+                HasGenes = await GeneProfiles.ExistsAsync(dataSource, id, cancellationToken),
             });
         }
 

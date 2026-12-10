@@ -241,6 +241,14 @@ namespace SequencePlatform.Core
             if (await update.ExecuteNonQueryAsync() != 1) throw new InvalidOperationException($"No record {sequenceId}.");
         }
 
+        /// <summary>Whether the record has a stored gene layer.</summary>
+        public static async Task<bool> ExistsAsync(NpgsqlDataSource dataSource, long sequenceId, CancellationToken cancellationToken = default)
+        {
+            await using var command = dataSource.CreateCommand($"select exists (select 1 from {Table} where sequence_id = $1)");
+            command.Parameters.AddWithValue(sequenceId);
+            return (bool)(await command.ExecuteScalarAsync(cancellationToken))!;
+        }
+
         /// <summary>For each of these records that has them, the names of the sequences its genes lie on (see <see cref="AnnotateLayerAsync"/>).</summary>
         public static async Task<Dictionary<long, string[]>> SequenceNamesAsync(NpgsqlDataSource dataSource, IReadOnlyCollection<long> ids,
             CancellationToken cancellationToken = default)

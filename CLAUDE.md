@@ -140,13 +140,20 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
 - `SequencePlatform.Api/`: ASP.NET Core minimal API on localhost:5080 (P4; see its README). Per-user API keys (`Users` in Core,
   only the SHA-256 stored); `CatalogueFilter.ViewerId` makes an upload visible to its owner only, and no viewer means public records
   only. The neighbour graph and score null are built from public records only. Uploads (`POST /api/sequences`) take the raw
-  FASTA or ZCWP body, never multipart (`IFormFile` buffers to a temp file); FASTA streams through `FastaReader.ReadRecordStreams`.
+  FASTA, GenBank or ZCWP body, never multipart (`IFormFile` buffers to a temp file); FASTA streams through `FastaReader.ReadRecordStreams`.
+  A GenBank body (plain or gzip, `GenBank` in Core, since 2026-12-10, C4b) is read one record at a time, its bases held only in memory;
+  its CDS features become the record's gene layer through `RecordGeneLayer`, the code the BV-BRC gene pass uses too, and
+  `POST /api/sequences/{id}/genes` adds one to a FASTA upload from a GenBank record with the same SHA-256. Migration 0029 lets
+  `sequence_app` write gene rows, names and amino-acid k-mers for uploads only (row-level security, `sequence_is_upload`); protein
+  search already drops rows its viewer can't see, and the protein null reads public records only.
   Searches (`/api/searches/similar`, `/localize`, `/protein`) are `SearchLog` jobs: 202 + `Location`, then GET pages the hit lists.
   `SignatureIndex` (Core) serves `GET /api/sequences/{id}/relatives`, `/signature?view=zcurve|karlin` and `GET /api/trees`
   synchronously from an in-memory table of dinucleotide signatures (log ρ\* = complete second-order Z-curve; P5 S5.5) and, since
   2026-11-22, amino-acid CVTree vectors (`CvTreeSignature`: stored 4-mers hashed to 8,192, 16-bit, built in the background after
   startup), which relatives and trees use for bacteria, archaea and viruses with a gene layer (+13 to +16 points of same genus among
-  the 10 nearest); everything else, and everything until the vectors are built, uses log ρ\*.
+  the 10 nearest); everything else, and everything until the vectors are built, uses log ρ\*. `PhageHostIndex` (Core, 2026-12-10)
+  serves `GET /api/sequences/{id}/host-guess` from an in-memory table of the host genomes' 6-mer frequencies (E2b's arm A6, 124 MB), for
+  uploaded viruses; `p9_e2b_phage_host.cs` folds and measures with the same code.
   `SearchWorker` (a hosted service in the API) claims them with `for update skip locked`, wakes on `LISTEN search_queued`, runs
   one at a time, and requeues jobs left running at startup (single worker until P6). Tests run the API in process
   (`ApiTests`, `UploadTests`, `SearchApiTests` with the worker off; `WorkerTests` with it on). `NoDnaTests` runs it on Kestrel

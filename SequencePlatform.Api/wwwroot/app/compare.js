@@ -1,5 +1,5 @@
-import { get, getBytes, loadGenes } from "./api.js";
-import { Help, HowTo, Message, PageHeader, PanelBar, PlotCaption, PlotPair, Popover, Pager, Segmented, Workspace, usePlotSettings, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
+import { get, getBytes, loadGenes, saveText } from "./api.js";
+import { FilterBox, Help, HowTo, Message, PageHeader, PanelBar, PlotCaption, PlotPair, Popover, Pager, Segmented, Workspace, usePlotSettings, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
 import { HeatStrip, formatGc12, genePath, positionPaths, rememberPositions, rememberedPositions } from "./genes.js";
 import { drawCurves, genePathOf, lineFits, parse, path, useZoom, views, windowRanges } from "./zcurve3d.js";
 
@@ -233,7 +233,7 @@ function turnGenePath(gp, genes, alignment, size, n) {
 // by name (and moved to a picked gene's): its windows from that chromosome's own level, its gene path from the genes on it; never joined.
 function ComparePaths({ records, picked, viewSet, drift }) {
   const anyOrigin = records.some(r => r.detail.levels.some(l => l.methodVersion.endsWith("-origin")));
-  const withGenes = records.filter(r => r.detail.sequence.provider === "BV-BRC" || r.detail.annotations?.ncbi?.gene_layer != null);
+  const withGenes = records.filter(r => r.detail.hasGenes || r.detail.sequence.provider === "BV-BRC" || r.detail.annotations?.ncbi?.gene_layer != null);
   const withWindows = records.filter(r => r.detail.levels.some(l => l.windowSize === 500 && l.methodVersion === "1") || hasChromosomesOf(r));
   const [source, setSource] = useState(withWindows.length > 0 || withGenes.length === 0 ? "windows" : "genes");
   const [layout, setLayout] = useState(anyOrigin ? "origin" : "deposited");
@@ -591,7 +591,8 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
         ${matchNote(r) && html`<span class="hint">${matchNote(r)}</span>`}
       </div>`;
     })}</div>
-    </section>`;
+    </section>
+    <${GenePairs} records=${withGenes} picked=${picked} onPick=${(a, b) => { setPicked({ [withGenes[0].id]: a, [withGenes[1].id]: b }); setMatched({}); }} />`;
   // The picked genes: their curves beside the genome paths, and one heat strip per record in the row beneath both plots.
   const first = selected[0]?.gene.gene;
   const geneTitle = !first ? "Picked gene" : `Picked gene: ${first.name ?? first.product ?? first.familyId ?? "#" + (first.index + 1)}`;
@@ -621,3 +622,57 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
       <${HeatStrip} windows=${stripOf(s)} peak=${peak} /></div>`) : null;
   return html`<${Workspace} list=${list} views=${card(right)} />`;
 }
+
+// Every reciprocal best pair between two records' genes (GET /genes/pairs): the genome-wide form of "Find match", for two records only.
+// Asked for on a click (about 1 s for two bacteria, a few for two fungi); clicking a row picks both genes for the plots.
+function GenePairs({ records, picked, onPick }) {
+  const [result, setResult] = useState(null);   // null, { pending }, { error }, or the response
+  const key = records.map(r => r.id).join(",");
+  useEffect(() => { setResult(null); }, [key]);
+  const pairs = result?.pairs ?? [];
+  const label = g => g.name ?? g.product ?? g.familyId ?? "–";
+  const paged = usePaged(pairs, { size: pairsShown, text: p => `${label(p.gene)} ${label(p.other)} ${p.gene.familyId ?? ""} ${p.other.familyId ?? ""}` });
+  const bar = html`<${PanelBar} title="Gene pairs" help=${pairsHelp} />`;
+  if (records.length !== 2) return html`<section class="panel">${bar}<p class="hint">Pairing all genes works between two records: compare exactly two
+    with stored genes.</p></section>`;
+
+  const [a, b] = records;
+  const run = () => {
+    setResult({ pending: true });
+    get(`/api/sequences/${a.id}/genes/pairs?in=${b.id}`).then(setResult).catch(e => setResult({ error: e.message }));
+  };
+  const csv = () => saveText(["gene_a,name_a,family_a,aa_a,gene_b,name_b,family_b,aa_b,score"].concat(pairs.map(p =>
+    [p.gene.index + 1, label(p.gene), p.gene.familyId ?? "", p.gene.residues, p.other.index + 1, label(p.other), p.other.familyId ?? "",
+      p.other.residues, p.score].map(csvCell).join(","))).join("\n"), `gene-pairs-${a.id}-${b.id}.csv`);
+  const dot = r => html`<span class="dot" style=${{ "--swatch": `var(${r.colour})` }}></span>`;
+  const isPicked = p => picked[a.id] === p.gene.index && picked[b.id] === p.other.index;
+
+  if (!result || result.pending || result.error) return html`<section class="panel">${bar}
+    <p class="hint">Pair every gene of ${nameOf(a)} with its reciprocal best hit in ${nameOf(b)}: the usual way orthologs are paired.</p>
+    ${result?.error && html`<${Message}>${result.error}<//>`}
+    <button type="button" disabled=${result?.pending} onClick=${run}>${result?.pending ? "Pairing…" : "Pair all genes"}</button></section>`;
+
+  return html`<section class="panel">${bar}
+    <p class="hint">${pairs.length.toLocaleString()} pairs between ${result.genes.toLocaleString()} genes of ${nameOf(a)} and
+      ${result.otherGenes.toLocaleString()} of ${nameOf(b)}. Click a pair to draw both genes.</p>
+    <${FilterBox} paged=${paged} label="Filter the pairs" placeholder="product or family" />
+    <div class="tablewrap"><table>
+      <thead><tr><th class="num">${dot(a)} #</th><th>${dot(a)} gene</th><th class="num">${dot(b)} #</th><th>${dot(b)} gene</th>
+        <th class="num">Score<${Help}>As in “Find match”: 1 minus the mean per-window distance between the two genes' stored windows.<//></th></tr></thead>
+      <tbody>${paged.rows.map(p => html`<tr key=${p.gene.index} class=${isPicked(p) ? "row picked" : "row"} tabIndex="0"
+          onClick=${() => onPick(p.gene.index, p.other.index)} onKeyDown=${e => { if (e.key === "Enter") onPick(p.gene.index, p.other.index); }}>
+        <td class="num">${p.gene.index + 1}</td><td class="clip" title=${p.gene.familyId ?? ""}>${label(p.gene)}</td>
+        <td class="num">${p.other.index + 1}</td><td class="clip" title=${p.other.familyId ?? ""}>${label(p.other)}</td>
+        <td class="num mono">${p.score.toFixed(3)}</td>
+      </tr>`)}</tbody>
+    </table></div>
+    ${paged.filtered.length === 0 && html`<${Message}>No pair matches the filter.<//>`}
+    <${Pager} paged=${paged} noun="pairs" />
+    <button type="button" class="quiet" onClick=${csv}>Download all pairs (CSV)</button></section>`;
+}
+
+const pairsShown = 30;
+const pairsHelp = "A pair is two genes, one per record, that are each other's best match by the gene score (from 500 aa among the long " +
+  "genes, below that among genes within ±10% of the length). Between two genomes of one genus, 93–99.7% of such pairs carry the same " +
+  "protein name; between distant species it hasn't been measured, so read those pairs as candidates.";
+const csvCell = v => (typeof v === "string" && /[",\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : `${v}`);
