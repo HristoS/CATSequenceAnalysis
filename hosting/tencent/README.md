@@ -122,6 +122,8 @@ docker compose -p COMPOSE_PROJECT -f docker-compose.yaml --env-file .env.Product
 3. Re-run the deploy command from step 6. `migrate` applies the new migrations, which are append-only. The first deploy with migration
    0021 adds `SEQUENCE_APP_PASSWORD` to `.env.Production`: run the `chmod 600` from step 6 again.
 4. Run `sudo systemctl restart cat-platform`.
+5. Run `check`, then `catch-up` for whatever it lists as owed: [`docs/manual-deployment.md`](../../docs/manual-deployment.md), step 6.
+   If `cat-deploy.sh` changed, reinstall it first (same step).
 
 **Derived tables after a deploy that adds them:** migration 0019 (protein p and E) needs one run of
 `<command>` = `build-protein-null` (6 min on a 4-core workstation over the 2026-11 catalogue; expect several times that on 2 vCPU). It
@@ -154,8 +156,9 @@ New records created locally are a different matter: their ids can collide with u
 ingesting there, not by copying rows.
 
 **The restricted deploy key (since 2026-11-11).** Claude Code deploys through a separate key that can only run
-[`cat-deploy.sh`](cat-deploy.sh): `status`, `deploy <commit>`, `rollback`, `logs`, read-only `admin` queries, the maintenance
-`job`s, and `user add|rotate|disable` (API keys go to a mode-600 file and are never printed). Arguments are split on whitespace,
+[`cat-deploy.sh`](cat-deploy.sh): `status`, `check`, `deploy <commit>` (ends with `check`), `rollback`, `logs`, read-only `admin`
+queries, the maintenance `job`s (`job start catch-up` runs every owed step in order, with this machine's null sizes), and
+`user add|rotate|disable` (API keys go to a mode-600 file and are never printed). Arguments are split on whitespace,
 matched against fixed patterns and never evaluated. Every call is logged to `journalctl -t cat-deploy`. Locally, the
 `deploy-platform` skill drives it, and a Claude Code hook stops sessions from reading SSH keys, `docs/tencent` or transcripts.
 

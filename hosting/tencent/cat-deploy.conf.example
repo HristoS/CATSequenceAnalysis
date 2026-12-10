@@ -7,5 +7,10 @@ COMPOSE_PROJECT=COMPOSE_PROJECT
 KEY_DIR=/home/ubuntu/api-keys
 # Lock file and the previous commit for `rollback`.
 STATE_DIR=/home/ubuntu/.cat-deploy
-# Optional: contact address for BV-BRC/NCBI User-Agents in build-protein-null and load-taxonomy.
+# Optional: contact address for BV-BRC/NCBI User-Agents in catch-up, build-protein-null and load-taxonomy.
 CONTACT=
+# Optional: build-null's sizes for this machine, passed by `job start build-null` and `job start catch-up`. The default is the null
+# the 8 GB server can build (the Ingest's own default thrashed it on 2026-12-09).
+#NULL_SIZES="--per-cell 10000 --genome-draws 4000000 --fragment-draws 2000000"
+# Optional: downloads in parallel in catch-up's gene and chromosome backfills (default 2, for 2 vCPU).
+#PARALLEL=2

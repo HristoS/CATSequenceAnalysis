@@ -191,7 +191,8 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   chromosomes are never joined. `backfill-chromosomes` re-downloads older genomes and keeps levels only if length and dinucleotide counts match. Commands `migrate`, `ingest-bvbrc`, `ingest-ncbi`, `load-taxonomy`, `stats`, `list`,
   `profile`, `search-similar`, `localize`, `build-null`, `build-neighbours`, `build-origins`, `convert-levels-half`, `backfill-kmers`,
   `backfill-genes`, `backfill-genes-ncbi`, `backfill-gene-names`, `backfill-chromosomes`, `build-protein-null`, `verify-genes`, `cluster-genes`, `add-user`,
-  `disable-user`; see its README.
+  `disable-user`, and `check` / `catch-up` (every derived layer in dependency order: what's owed, then run it; on the server
+  `cat-deploy check` and `cat-deploy job start catch-up`); see its README.
   6-mer counts per record (`record_kmer`, migration 0013, D8 widened 2026-11-04) are stored at ingest; `backfill-kmers` re-downloads older
   records and stores counts only where the SHA-256 matches. Measurement scripts for the platform's
   `results/` rows: `scripts/platform-checks/` (run from the repo root with `SEQUENCE_PLATFORM_DB` set).

@@ -108,6 +108,13 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   where it lies; one the provider no longer lists keeps no name and is counted as unmatched. Each genome commits alone, so a stopped run
   resumes. Sampled 2026-11-22: an informative name (not empty, hypothetical, uncharacterized or unknown) for 18% of bacterial, 15% of
   plasmid-genome, 9% of archaeal and 22% of virus genes without a protein family, and for 55% of eukaryote genes (RefSeq 81%, others 31%).
+- `check` and `catch-up` (2026-12-10, `CatchUp.cs`) run the commands below in dependency order, so nobody has to remember them.
+  `check` is read-only: one line per derived layer, `ok` or `OWED` with a count, exit 3 when something is owed. A backfill's count is
+  its own pending list; a rebuild (origins, protein null, score null, neighbour graph) is owed when what it reads is newer than what it
+  built; `cluster-genes` when gene rows are out of bucket order. `catch-up [--dry-run] [--contact EMAIL] [--parallel P]
+  [--per-cell N --genome-draws N --fragment-draws N] [--new-species N] [--retry-ncbi] [--skip-chromosomes]` runs each owed step as its own
+  command (a child process: same output, its memory freed after), counts again, stops when a command fails (a provider step that left
+  items behind, exit 1 or 2, is reported and the run goes on), runs `verify-genes` after gene writes, and ends with `check`.
 - `backfill-chromosomes [--limit N] [--accession A] [--parallel P]` (migration 0022, 2026-11-11) stores each eukaryote's chromosome levels:
   every nuclear sequence of at least 100 kbp at 500 bp and 32 kbp windows (`chromosome_level`, ZCWP version 2), for drawing one
   chromosome's path. Since 0022 `ingest-ncbi` builds them in the same pass that counts dinucleotides; this re-downloads genomes stored

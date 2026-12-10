@@ -15,6 +15,9 @@ source "$CONF"
 KEY_DIR=${KEY_DIR:-$HOME/api-keys}
 STATE_DIR=${STATE_DIR:-$HOME/.cat-deploy}
 CONTACT=${CONTACT:-}
+# The score null this machine can build: the Ingest's default (50,000 / 40 M / 20 M) thrashed the 8 GB server on 2026-12-09.
+NULL_SIZES=${NULL_SIZES:-"--per-cell 10000 --genome-draws 4000000 --fragment-draws 2000000"}
+PARALLEL=${PARALLEL:-2}
 COMPOSE_DIR=$REPO/SequencePlatform.AppHost/deploy/compose
 HEALTH_URL=http://127.0.0.1:5080/health
 
@@ -47,10 +50,13 @@ usage() {
   cat <<'EOF'
 cat-deploy actions:
   status                          commit, containers, /health, disk and memory
-  deploy <commit>                 check out a pushed commit of the branch, publish the Compose stack, restart, check /health
+  check                           read-only: what each derived layer still owes (the Ingest's check); deploy runs it at the end
+  deploy <commit>                 check out a pushed commit of the branch, publish the Compose stack, restart, check /health, check
   rollback                        deploy the commit that ran before the last deploy (migrations are not undone)
   logs <api|worker|migrate|postgres> [lines]
   admin stats | users | list [--kind K] [--rank R] [--limit N] [--after ID]
+  job start catch-up [--dry-run] [--new-species N] [--retry-ncbi] [--skip-chromosomes]
+                                  every owed step in order, each checked after; this machine's null sizes and parallelism
   job start <build-null|build-neighbours|build-origins|build-protein-null|load-taxonomy|verify-genes|cluster-genes>
   job status | job log <name> [lines] | job clean <name>
   user add <name> | user rotate <name> | user disable <name>
@@ -93,7 +99,12 @@ do_deploy() {
   wait_healthy
   log "deployed $sha (previous $current)"
   echo "== deployed $(git log -1 --format='%h %cs %s')"
+  echo "== check (what the data still owes; 'job start catch-up' runs it)"
+  do_check
 }
+
+# The Ingest exits 3 when a step is owed: a result, not a failure.
+do_check() { ingest check || [[ $? -eq 3 ]]; }
 
 do_logs() {
   local service=${1:-} lines=${2:-200}
@@ -118,7 +129,7 @@ do_admin() {
   esac
 }
 
-job_name() { [[ ${1:-} =~ ^(build-null|build-neighbours|build-origins|build-protein-null|load-taxonomy|verify-genes|cluster-genes)$ ]] || refuse "job: unknown job '${1:-}'"; echo "cat-job-$1"; }
+job_name() { [[ ${1:-} =~ ^(catch-up|build-null|build-neighbours|build-origins|build-protein-null|load-taxonomy|verify-genes|cluster-genes)$ ]] || refuse "job: unknown job '${1:-}'"; echo "cat-job-$1"; }
 
 do_job() {
   case ${1:-} in
@@ -136,7 +147,20 @@ do_job() {
         echo "gene table: $(( need / 1024 / 1024 )) MB, free disk: $(( free / 1024 / 1024 )) MB"
         (( free > need * 12 / 10 )) || refuse "cluster-genes needs free disk of about the table's size plus 20%"
       fi
-      if [[ $job =~ ^(build-protein-null|load-taxonomy)$ && -n $CONTACT ]]; then extra=(--contact "$CONTACT"); fi
+      if [[ $job =~ ^(catch-up|build-protein-null|load-taxonomy)$ && -n $CONTACT ]]; then extra=(--contact "$CONTACT"); fi
+      # shellcheck disable=SC2206
+      if [[ $job =~ ^(catch-up|build-null)$ ]]; then extra+=($NULL_SIZES); fi
+      if [[ $job == catch-up ]]; then
+        extra+=(--parallel "$PARALLEL")
+        local rest=("${@:3}")
+        while (( ${#rest[@]} )); do
+          case ${rest[0]} in
+            --dry-run|--retry-ncbi|--skip-chromosomes) extra+=("${rest[0]}"); rest=("${rest[@]:1}") ;;
+            --new-species) [[ ${rest[1]:-} =~ ^[0-9]{1,5}$ ]] || refuse "--new-species needs a number"; extra+=(--new-species "${rest[1]}"); rest=("${rest[@]:2}") ;;
+            *) refuse "catch-up: allowed options are --dry-run --new-species N --retry-ncbi --skip-chromosomes" ;;
+          esac
+        done
+      elif (( $# > 2 )); then refuse "job start $job takes no options"; fi
       compose run -d --name "$name" --no-deps -T migrate "$job" "${extra[@]}"
       echo "started $name; follow with: job log $job" ;;
     status) docker ps -a --filter 'name=^cat-job-' --format 'table {{.Names}}\t{{.Status}}\t{{.RunningFor}}' ;;
@@ -175,6 +199,7 @@ do_user() {
 case $ACTION in
   help) usage ;;
   status) do_status ;;
+  check) do_check ;;
   deploy) do_deploy "${ARGS[1]:-}" ;;
   rollback) [[ -s $STATE_DIR/previous ]] || refuse "no previous commit recorded"; do_deploy "$(cat "$STATE_DIR/previous")" ;;
   logs) do_logs "${ARGS[1]:-}" "${ARGS[2]:-200}" ;;

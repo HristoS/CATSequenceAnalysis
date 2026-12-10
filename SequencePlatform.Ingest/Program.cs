@@ -13,6 +13,9 @@ using SequencePlatform.Ingest;
 //   ingest-ncbi --taxon fungi|plants|animals --limit N [--max-bp B] [--parallel P] [--retry-failed] [--registered-only] [--contact you@example.org]   the eukaryote pilot: reference genomes, dinucleotide counts only; --registered-only takes only the taxon's pending and failed crawl items, drawing nothing new
 //   load-taxonomy [--refresh] [--skip-gtdb]   NCBI's current lineage per referenced taxid, GTDB's per assembly (S2.4)
 //   stats                                     what's in the DB, including crawl state
+//   check                                     read-only: what each derived layer still owes, step by step; exit 3 when something is
+//   catch-up [--dry-run] [--contact EMAIL] [--parallel P] [--per-cell N --genome-draws N --fragment-draws N] [--new-species N] [--retry-ncbi] [--skip-chromosomes]
+//                                             runs every owed step in order (check's list), each as its own command, checking after each; see CatchUp
 //   list [--kind K] [--rank R --taxon T] [--min-length N] [--max-length N] [--provider P] [--name TEXT] [--after ID] [--limit N]
 //   build-null [--per-cell N] [--genome-draws N] [--fragment-draws N] [--pool N] [--seed S] [--csv PATH]   score_null from stored profiles (P3 S3.6)
 //   build-neighbours [--ratio R]             every record's own top 20 (other assemblies), for re-ranking by shared neighbours (P3 S3.4b)
@@ -39,7 +42,8 @@ using SequencePlatform.Ingest;
 const string usage =
     "usage: SequencePlatform.Ingest migrate | ingest-bvbrc --group bacteria|archaea|viruses --limit N [--offset K] [--contact EMAIL] [--retry-failed] [--per-species [--dry-run]]\n" +
     "       | ingest-ncbi --taxon fungi|plants|animals --limit N [--max-bp B] [--parallel P] [--retry-failed] [--registered-only] [--contact EMAIL]\n" +
-    "       | load-taxonomy [--refresh] [--skip-gtdb] | stats\n" +
+    "       | load-taxonomy [--refresh] [--skip-gtdb] | stats | check\n" +
+    "       | catch-up [--dry-run] [--contact EMAIL] [--parallel P] [--per-cell N --genome-draws N --fragment-draws N] [--new-species N] [--retry-ncbi] [--skip-chromosomes]\n" +
     "       | list [--kind K] [--rank R --taxon T] [--min-length N] [--max-length N] [--provider P] [--name TEXT] [--after ID] [--limit N]\n" +
     "       | build-null [--per-cell N] [--genome-draws N] [--fragment-draws N] [--pool N] [--seed S] [--csv PATH] | build-neighbours [--ratio R] | build-origins | convert-levels-half\n" +
     "       | backfill-kmers [--limit N] [--sample SEED] [--contact EMAIL] | backfill-genes [--limit N] [--sample SEED] [--contact EMAIL] [--check-search N] [--parallel P]\n" +
@@ -67,6 +71,13 @@ string? Option(string name)
 // Profiling a query needs no database, so it runs before the connection is opened.
 if (args[0] == "profile")
     return WriteQueryProfiles(Option("--fasta"), Option("--out"));
+
+// build-null's sizes pass through unchanged, so a small machine keeps the null it can build (the 8 GB server: 10,000 / 4 M / 2 M).
+CatchUpOptions CatchUpOptionsFromArgs() => new(
+    Option("--contact"), int.Parse(Option("--parallel") ?? "2"),
+    Option("--new-species") is { } perGroup ? int.Parse(perGroup) : null, args.Contains("--retry-ncbi"), args.Contains("--skip-chromosomes"),
+    new[] { "--per-cell", "--genome-draws", "--fragment-draws" }.Where(o => Option(o) is not null).SelectMany(o => new[] { o, Option(o)! }).ToArray(),
+    args.Contains("--dry-run"));
 
 CatalogueFilter Filter() => new(
     Option("--kind"), Option("--rank"), Option("--taxon"),
@@ -113,6 +124,12 @@ switch (args[0])
     case "stats":
         await PrintStatsAsync(dataSource);
         return 0;
+
+    case "check":
+        return await new CatchUp(dataSource, CatchUpOptionsFromArgs()).CheckAsync();
+
+    case "catch-up":
+        return await new CatchUp(dataSource, CatchUpOptionsFromArgs()).RunAsync();
 
     case "list":
         await PrintListAsync(dataSource, Filter(), long.Parse(Option("--after") ?? "0"), int.Parse(Option("--limit") ?? "50"));
