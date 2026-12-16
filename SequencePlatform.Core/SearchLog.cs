@@ -121,10 +121,20 @@ namespace SequencePlatform.Core
             return id;
         }
 
-        // search_run.gene_layer (0026); null, from jobs before it, reads as classic.
-        private static string LayerName(GeneLayer layer) => layer == GeneLayer.Codon ? "codon" : "classic";
+        // search_run.gene_layer (0026, 'residue' since 0030); null, from jobs before 0026, reads as classic.
+        private static string LayerName(GeneLayer layer) => layer switch
+        {
+            GeneLayer.Codon => "codon",
+            GeneLayer.Residue => "residue",
+            _ => "classic",
+        };
 
-        private static GeneLayer LayerOf(string? name) => name == "codon" ? GeneLayer.Codon : GeneLayer.Classic;
+        private static GeneLayer LayerOf(string? name) => name switch
+        {
+            "codon" => GeneLayer.Codon,
+            "residue" => GeneLayer.Residue,
+            _ => GeneLayer.Classic,
+        };
 
         private static async Task NotifyAsync(NpgsqlDataSource dataSource, Guid id, CancellationToken cancellationToken)
         {

@@ -34,6 +34,8 @@ builder.Services.AddSingleton<SignatureIndex>();
 builder.Services.AddSingleton<PhageHostIndex>();
 builder.Services.AddSingleton<Landscape>();
 builder.Services.Configure<SearchWorkerOptions>(builder.Configuration.GetSection("SearchWorker"));
+builder.Services.AddOptions<ProteinSearchOptions>().Bind(builder.Configuration.GetSection("ProteinSearch"))
+    .Validate(o => o.Layer is GeneLayer.Codon or GeneLayer.Residue, "ProteinSearch:Layer is Codon or Residue.").ValidateOnStart();
 builder.Services.AddHostedService<SearchWorker>();
 // The experiments that rerun from the database (migration 0024); the experiment worker runs them in its own process (the AppHost's "experiments").
 foreach (var experiment in ExperimentRunner.All) builder.Services.AddSingleton(experiment);

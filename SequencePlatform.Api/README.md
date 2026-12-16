@@ -237,6 +237,13 @@ every query, 2.8-7.8 s locally, so it holds the worker that long and other searc
 hashing them (`verify-genes` in the Ingest checks the hashes), so most of that time is PostgreSQL's transfer. Other
 settings in the `SearchWorker` section: `Enabled`, `PollInterval`, `StuckAfter`, `MaintenanceInterval`.
 
+`ProteinSearch:Layer` (L41, migration 0030) picks the gene layer new protein searches are built for and scored against: `Codon` (the
+default: `gene_profile_codon`, 27 numbers per window, protein null method version 3) or `Residue` (`gene_profile_residue`, 41 numbers
+at 4 bits, 21 bytes per window, method version 4). Any other value stops the API at startup. A job keeps the layer it was queued with,
+so changing the setting never changes a queued or finished job. Switch to `Residue` only once the residue pass has filled the layer,
+`build-protein-null --layer residue` has run, and the build card's checks pass (`docs/platform/README.md`). Until the residue null is
+built, residue hits carry no p or E.
+
 On the local catalogue (`results/S43_WorkerTiming.csv`, Release): warm find-similar takes 150-650 ms from POST to Done (the
 upper end is profiling a 4.6 Mbp FASTA query in the POST), localization 0.9-2.3 s; the first search after a start takes about
 3 s while the caches, null and graph load. The process used 451 MB.

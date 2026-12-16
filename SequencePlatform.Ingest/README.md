@@ -186,7 +186,8 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   `cluster-genes`, `build-protein-null` and `seed-experiment-queries` took `--codon` to act on it. Migration 0027 (2026-12-03) dropped the
   classic layer, so later builds have no such options: every gene command acts on the codon layer. A catalogue that still has only the
   classic layer (the server until its W3b deploy) runs the codon pass on the `df4e35f` build first; 0027 refuses to apply before that.
-- `build-protein-null [--per-bucket N] [--seed S]` (P7, migration 0019) builds p and E for protein hits: per query length bucket (the
+- `build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S]` (P7, migration 0019; `--layer residue` since 0030 builds the
+  residue layer's null, method version 4, beside the codon one) builds p and E for protein hits: per query length bucket (the
   26 gene buckets), N real BV-BRC proteins with a protein family (default 30, at most 2 per bucket from each stored genome, in a
   seeded order), each scored as a protein search scores it against the genes of other families; the cumulative counts go to
   `protein_score_null` under method version 3 (the codon layer's score). The proteins are fetched for the build and never stored. Rebuild after a large ingest. The check behind it:

@@ -20,6 +20,16 @@ namespace SequencePlatform.Core
         // "3" since W3b (2026-11-25): the codon layer's score (ZCurveCodonProfile). "1" was the unweighted classic score, "2" the weighted
         // one (2026-11-20); migration 0027 deleted their rows with gene_profile. Until build-protein-null runs, hits carry no p or E.
         public const string MethodVersion = "3";
+        // "4" (L41, migration 0030): the residue layer's score (ZCurveResidueProfile), built beside "3" by build-protein-null --layer residue.
+        public const string ResidueMethodVersion = "4";
+
+        /// <summary>The method version a layer's null is stored under.</summary>
+        public static string MethodVersionOf(GeneLayer layer) => layer switch
+        {
+            GeneLayer.Codon => MethodVersion,
+            GeneLayer.Residue => ResidueMethodVersion,
+            _ => throw new ArgumentException("Only the codon and residue layers have a protein null.", nameof(layer)),
+        };
         public const int Bins = 2000;   // score grid of 1 / Bins from 0 to 1
         private const int minEmpiricalExceedances = 10;
 
@@ -32,11 +42,15 @@ namespace SequencePlatform.Core
 
         public IReadOnlyCollection<Cell> Cells => cells.Values;
 
-        /// <summary>The stored null; null when none is built.</summary>
-        public static async Task<ProteinScoreNull?> LoadAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken = default)
+        /// <summary>The stored null of the codon layer; null when none is built.</summary>
+        public static Task<ProteinScoreNull?> LoadAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken = default) =>
+            LoadAsync(dataSource, GeneLayer.Codon, cancellationToken);
+
+        /// <summary>The stored null of a layer; null when none is built.</summary>
+        public static async Task<ProteinScoreNull?> LoadAsync(NpgsqlDataSource dataSource, GeneLayer layer, CancellationToken cancellationToken = default)
         {
             await using var command = dataSource.CreateCommand("select bucket, queries, pairs, exceed from protein_score_null where method_version = $1");
-            command.Parameters.AddWithValue(MethodVersion);
+            command.Parameters.AddWithValue(MethodVersionOf(layer));
             var cells = new Dictionary<int, Cell>();
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -58,14 +72,19 @@ namespace SequencePlatform.Core
         private static int Bin(double score) => Math.Clamp((int)Math.Floor(score * Bins), 0, Bins);
 
         /// <summary>
-        /// Scores every query against the genes a search would compare it with, in one pass over the gene rows, and replaces the stored
-        /// cells: one per bucket that has queries.
+        /// Scores every query against the genes a search would compare it with, in one pass over the gene rows of the queries' layer, and
+        /// replaces that layer's stored cells: one per bucket that has queries. The queries must all be built for one layer, codon or residue.
         /// </summary>
         public static async Task<IReadOnlyList<Cell>> BuildAsync(NpgsqlDataSource dataSource, IReadOnlyList<ProteinNullQuery> queries,
             Action<string>? log = null, CancellationToken cancellationToken = default)
         {
-            if (queries.Any(q => q.Query.Layer != GeneLayer.Codon)) throw new ArgumentException("The null is built from codon-layer queries.", nameof(queries));
-            var codonQueries = queries.Select(q => ZCurveCodonProfile.QueryFromFeatures(q.Query.Axes)).ToArray();
+            var layer = queries.Count == 0 ? GeneLayer.Codon : queries[0].Query.Layer;
+            if (layer is not (GeneLayer.Codon or GeneLayer.Residue) || queries.Any(q => q.Query.Layer != layer))
+                throw new ArgumentException("The null is built from queries of one layer, codon or residue.", nameof(queries));
+            var methodVersion = MethodVersionOf(layer);
+            bool residue = layer == GeneLayer.Residue;
+            var codonQueries = residue ? [] : queries.Select(q => ZCurveCodonProfile.QueryFromFeatures(q.Query.Axes)).ToArray();
+            var residueQueries = residue ? queries.Select(q => ZCurveResidueProfile.QueryFromFeatures(q.Query.Axes)).ToArray() : [];
             var rules = queries.Select(q => ProteinSearch.CandidateRule(q.Query)).ToArray();
             var buckets = queries.Select(q => GeneProfiles.BucketsFor(q.Query.LengthAa, ProteinSearch.LengthBand).ToHashSet()).ToArray();
             var rows = new BlockingCollection<(long Id, int Bucket, byte[] Payload)>(256);
@@ -74,8 +93,9 @@ namespace SequencePlatform.Core
                 var counts = queries.Select(_ => new long[Bins + 1]).ToArray();
                 foreach (var (id, bucket, payload) in rows.GetConsumingEnumerable(cancellationToken))
                 {
-                    var profile = ZCurveCodonProfile.FromBinary(payload);
-                    var genes = profile.Genes;
+                    var codonProfile = residue ? null : ZCurveCodonProfile.FromBinary(payload);
+                    var residueProfile = residue ? ZCurveResidueProfile.FromBinary(payload) : null;
+                    var genes = codonProfile?.Genes ?? residueProfile!.Genes;
                     for (int q = 0; q < queries.Count; q++)
                     {
                         if (!buckets[q].Contains(bucket)) continue;
@@ -85,7 +105,7 @@ namespace SequencePlatform.Core
                             var gene = genes[g];
                             if (gene.Family == ZCurveGeneProfile.NoFamily || gene.Family == query.Family || !rules[q](gene)) continue;
                             if (id == query.SequenceId && gene.Start == query.GeneStart && gene.End == query.GeneEnd && gene.Reverse == query.Reverse) continue;
-                            counts[q][Bin(profile.Score(codonQueries[q], g))]++;
+                            counts[q][Bin(residue ? residueProfile!.Score(residueQueries[q], g) : codonProfile!.Score(codonQueries[q], g))]++;
                         }
                     }
                 }
@@ -98,7 +118,7 @@ namespace SequencePlatform.Core
             {
                 // Public records only: an upload's genes (C4b) carry no family, so they'd be skipped anyway, but the null is the catalogue's.
                 await using var command = dataSource.CreateCommand(
-                    $"select g.sequence_id, g.bucket, g.payload from {GeneProfiles.Table} g join sequence_record r on r.id = g.sequence_id " +
+                    $"select g.sequence_id, g.bucket, g.payload from {GeneProfiles.TableOf(layer)} g join sequence_record r on r.id = g.sequence_id " +
                     "join sequence_source s on s.id = r.source_id where g.bucket = any($1) and g.window_count > 0 and s.owner_id is null");
                 command.Parameters.AddWithValue(needed);
                 await using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -127,14 +147,14 @@ namespace SequencePlatform.Core
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             await using (var delete = new NpgsqlCommand("delete from protein_score_null where method_version = $1", connection, transaction))
             {
-                delete.Parameters.AddWithValue(MethodVersion);
+                delete.Parameters.AddWithValue(methodVersion);
                 await delete.ExecuteNonQueryAsync(cancellationToken);
             }
             foreach (var cell in cells)
             {
                 await using var insert = new NpgsqlCommand(
                     "insert into protein_score_null (method_version, bucket, queries, pairs, exceed) values ($1, $2, $3, $4, $5)", connection, transaction);
-                insert.Parameters.AddWithValue(MethodVersion);
+                insert.Parameters.AddWithValue(methodVersion);
                 insert.Parameters.AddWithValue((short)cell.Bucket);
                 insert.Parameters.AddWithValue(cell.Queries);
                 insert.Parameters.AddWithValue(cell.Pairs);

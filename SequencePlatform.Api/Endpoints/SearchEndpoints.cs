@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using SequenceAnalyses;
 using SequencePlatform.Core;
@@ -114,14 +115,15 @@ namespace SequencePlatform.Api
         /// <param name="code">The genetic code the protein is read with: 11 (default) or 4 (Mycoplasma and relatives, TGA = Trp).</param>
         /// <param name="top">Genes kept, 1 to 1000; default 50.</param>
         private static async Task<Results<Accepted<SearchAcceptedResponse>, ProblemHttpResult>> ProteinAsync(HttpRequest request,
-            NpgsqlDataSource dataSource, ClaimsPrincipal user, ILoggerFactory loggers, string? kind, string? rank, string? taxon, long? minLength,
-            long? maxLength, string? provider, string? name, int code = ProteinQuery.StandardCode, int top = defaultSimilarTop,
-            CancellationToken cancellationToken = default)
+            NpgsqlDataSource dataSource, ClaimsPrincipal user, ILoggerFactory loggers, IOptions<ProteinSearchOptions> proteinSearch, string? kind,
+            string? rank, string? taxon, long? minLength, long? maxLength, string? provider, string? name, int code = ProteinQuery.StandardCode,
+            int top = defaultSimilarTop, CancellationToken cancellationToken = default)
         {
             var filter = Filter(user, kind, rank, taxon, minLength, maxLength, provider, name);
             var search = new SearchRequest(SearchKind.Protein, filter, CheckTop(top, MaxTop), GeneticCode: code);
             if (RequestBody.Format(request) != BodyFormat.Fasta) return RequestBody.Unsupported();
-            var query = ProteinQuery.FromProtein(await RequestBody.ReadProteinAsync(request, cancellationToken), code);
+            // Built for the configured layer (ProteinSearchOptions); the job keeps it, so the worker scores it against that layer.
+            var query = ProteinQuery.FromProtein(await RequestBody.ReadProteinAsync(request, cancellationToken), code, proteinSearch.Value.Layer);
 
             var id = await SearchLog.EnqueueAsync(dataSource, search, query, cancellationToken);
             // Hash and length only: the protein never reaches a log.
@@ -202,13 +204,13 @@ namespace SequencePlatform.Api
         {
             if (await OwnRunAsync(dataSource, user, id, cancellationToken) is null) return TypedResults.NotFound();
             if (await SearchLog.ProteinQueryAsync(dataSource, id, cancellationToken) is not { } query) return TypedResults.NotFound();
-            // A job keeps its 27 numbers per window; the 9 the curves are drawn from are rebuilt from them exactly (W3b phase 6). A job queued
-            // before migration 0027 kept the classic 9 themselves.
-            bool codon = query.Layer == GeneLayer.Codon;
-            var windows = codon ? ZCurveCodonProfile.MixedMoments(query.Axes, query.LengthAa) : query.Axes;
+            // A job keeps its 27 numbers per window (the residue layer's 41 begin with them); the 9 the curves are drawn from are rebuilt
+            // from them exactly (W3b phase 6). A job queued before migration 0027 kept the classic 9 themselves.
+            var codon = query.CodonAxes();
+            var windows = codon is not null ? ZCurveCodonProfile.MixedMoments(codon, query.LengthAa) : query.Axes;
             return TypedResults.Ok(new ProteinQueryWindowsResponse(id, query.LengthAa, ZCurveGeneProfile.WindowOf(query.LengthAa),
                 GeneEndpoints.Split(windows, ZCurveGeneProfile.FeatureCount),
-                codon ? GeneEndpoints.Split(query.Axes, ZCurveCodonProfile.FeatureCount) : null));
+                codon is not null ? GeneEndpoints.Split(codon, ZCurveCodonProfile.FeatureCount) : null));
         }
 
         private static async Task<Results<NoContent, NotFound>> DeleteAsync(NpgsqlDataSource dataSource, ClaimsPrincipal user, Guid id,

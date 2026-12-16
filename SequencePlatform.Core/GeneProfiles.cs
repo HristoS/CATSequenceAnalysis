@@ -7,13 +7,15 @@ namespace SequencePlatform.Core
 {
     /// <summary>
     /// The gene layer a protein query's windows were built for: <see cref="Codon"/>, <see cref="ZCurveCodonProfile"/>'s 27 numbers per
-    /// window in gene_profile_codon (0026, W3b), the only stored layer since migration 0027; <see cref="Classic"/>,
-    /// <see cref="ZCurveGeneProfile"/>'s 9, only for search jobs and query sets made before 0027 dropped gene_profile: readable, not runnable.
+    /// window in gene_profile_codon (0026, W3b); <see cref="Residue"/>, <see cref="ZCurveResidueProfile"/>'s 41 in gene_profile_residue
+    /// (0030, L41); <see cref="Classic"/>, <see cref="ZCurveGeneProfile"/>'s 9, only for search jobs and query sets made before 0027
+    /// dropped gene_profile: readable, not runnable.
     /// </summary>
     public enum GeneLayer
     {
         Classic,
         Codon,
+        Residue,
     }
 
     /// <summary>
@@ -34,6 +36,14 @@ namespace SequencePlatform.Core
         public const string ResidueTable = "gene_profile_residue";
         /// <summary>Both gene-row tables, for what checks or reorders every row (verify-genes, cluster-genes).</summary>
         public static readonly IReadOnlyList<string> Tables = [Table, ResidueTable];
+
+        /// <summary>The table a searchable layer's rows are in; the classic layer has none since migration 0027.</summary>
+        public static string TableOf(GeneLayer layer) => layer switch
+        {
+            GeneLayer.Codon => Table,
+            GeneLayer.Residue => ResidueTable,
+            _ => throw new InvalidOperationException("The classic gene layer was dropped by migration 0027; search the protein again."),
+        };
         private const string over = " over codon positions 1 and 2 in a window";
 
         /// <summary>The 9 window features in stored order (3 * order + axis), with what each measures.</summary>

@@ -102,6 +102,18 @@ namespace SequencePlatform.Ingest
                 "    and checked_at > (select min(built_at) from protein_score_null where method_version = $1)) end",
                 ProteinScoreNull.MethodVersion, (long)GeneProfiles.MaxBucket + 1, ProteinKmers.Done),
                 [WithContact("build-protein-null")], false));
+            // The residue layer's null (method version 4), owed once residue rows exist: all of them while it isn't built, then the records
+            // whose gene layer or residue pass is newer than it.
+            list.Add(new Step("protein-null-residue", "residue gene layers newer than their protein null", () => CountAsync(
+                $"select case when not exists (select 1 from {GeneProfiles.ResidueTable}) then 0 " +
+                "  when (select count(*) from protein_score_null where method_version = $1) < $2 " +
+                $"  then (select count(*) from {GeneProfiles.ResidueTable} where bucket = 0) " +
+                "  else (select count(*) from protein_kmer where status = $3 " +
+                "    and checked_at > (select min(built_at) from protein_score_null where method_version = $1)) " +
+                "  + (select count(*) from gene_residue_pass where status = $4 " +
+                "    and checked_at > (select min(built_at) from protein_score_null where method_version = $1)) end",
+                ProteinScoreNull.ResidueMethodVersion, (long)GeneProfiles.MaxBucket + 1, ProteinKmers.Done, GeneResiduePass.Done),
+                [WithContact("build-protein-null", "--layer", "residue")], false));
             list.Add(new Step("score-null", "records or origin levels newer than the score null", () => CountAsync(
                 "with built as (select min(built_at) as at from score_null) " +
                 "select (select count(*) from sequence_record r join sequence_source s on s.id = r.source_id where s.owner_id is null " +
