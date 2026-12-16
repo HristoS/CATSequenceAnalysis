@@ -157,7 +157,7 @@ namespace SequenceAnaliseTests
         }
 
         // The length rule of Corpus.Candidates without the genus filter: every gene a search for this protein would score.
-        private static IEnumerable<int> SameLengthRule(List<Gene> pool, Gene query)
+        private static IEnumerable<int> SameLengthRule(List<Gene> pool, Gene query, double band = 0.1)
         {
             int length = query.Protein.Length;
             bool longRule = length >= ZCurveGeneProfile.LongResidues;
@@ -165,7 +165,7 @@ namespace SequenceAnaliseTests
             {
                 int residues = pool[g].Protein.Length;
                 if (longRule ? residues >= ZCurveGeneProfile.LongResidues
-                    : residues < ZCurveGeneProfile.LongResidues && Math.Abs(residues - length) <= 0.1 * length) yield return g;
+                    : residues < ZCurveGeneProfile.LongResidues && Math.Abs(residues - length) <= band * length) yield return g;
             }
         }
 
@@ -257,8 +257,9 @@ namespace SequenceAnaliseTests
 
         // Windows of the positions-1-and-2 series exactly as ZCurveGeneProfile.Windows cuts it (WindowOf(residues) bases each, complete
         // windows only). Position p's base of residue r is base 2r + p; its P0-P2 use that base's t in the window, normalized by how many
-        // bases of that position the window holds. A residue's pair products belong to the window of its position-1 base.
-        private static double[] CodonWindows(int residues, Func<int, double[]> descriptorAt)
+        // bases of that position the window holds. A residue's pair products belong to the window of its position-1 base. A residue whose
+        // descriptor is null is left out of its window.
+        private static double[] CodonWindows(int residues, Func<int, double[]?> descriptorAt)
         {
             int window = ZCurveGeneProfile.WindowOf(residues);
             int count = window == 0 ? 0 : 2 * residues / window;
@@ -266,7 +267,7 @@ namespace SequenceAnaliseTests
             var bases = new int[count * 2];
             for (int r = 0; r < residues; r++)
             {
-                var descriptor = descriptorAt(r);
+                if (descriptorAt(r) is not { } descriptor) continue;
                 for (int p = 0; p < 2; p++)
                 {
                     int i = 2 * r + p, w = i / window;

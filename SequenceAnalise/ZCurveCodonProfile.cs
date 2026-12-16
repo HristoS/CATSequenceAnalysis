@@ -87,6 +87,10 @@ namespace SequenceAnalyses
             this.values = values;
         }
 
+        // Genes whose numbers are already computed (FeatureCount per window, unrounded), encoded with these constants
+        // (ZCurveResidueProfile.ToCodonProfile, from its 4-bit values).
+        internal static ZCurveCodonProfile FromFeatures(ZCurveGeneProfile.Gene[] genes, double[] features) => new(genes, Quantize(features, FeatureCount));
+
         /// <summary>As <see cref="ZCurveGeneProfile.FromRecord"/>: every coding sequence of one record of at least 50 aa, in order of start.</summary>
         public static ZCurveCodonProfile FromRecord(string record, IEnumerable<(int Start, int End, bool Reverse, int Family)> codingSequences,
             string geneticCode = ZCurveGeneProfile.standardCode) =>

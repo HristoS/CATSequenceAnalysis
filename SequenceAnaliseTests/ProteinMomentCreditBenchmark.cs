@@ -68,7 +68,7 @@ namespace SequenceAnaliseTests
             public List<int> TrainQueries => trainQueries;
             public List<int> TestQueries => testQueries;
 
-            public List<int> Candidates(Gene query)
+            public List<int> Candidates(Gene query, double band = 0.1)
             {
                 int length = query.Protein.Length;
                 bool longRule = length >= ZCurveGeneProfile.LongResidues;
@@ -79,7 +79,7 @@ namespace SequenceAnaliseTests
                     if (genusOf[gene.Genome] == genusOf[query.Genome]) continue;
                     int residues = gene.Protein.Length;
                     if (longRule ? residues >= ZCurveGeneProfile.LongResidues
-                        : residues < ZCurveGeneProfile.LongResidues && Math.Abs(residues - length) <= 0.1 * length) candidates.Add(g);
+                        : residues < ZCurveGeneProfile.LongResidues && Math.Abs(residues - length) <= band * length) candidates.Add(g);
                 }
                 return candidates;
             }

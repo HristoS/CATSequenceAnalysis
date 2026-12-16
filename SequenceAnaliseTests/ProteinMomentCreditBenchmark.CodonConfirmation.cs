@@ -8,8 +8,9 @@ namespace SequenceAnaliseTests
 
     // W3b confirmation, step 2 of 2 (2026-11-24): the 27-number codon gene windows (C: positions 1 and 2 apart with P0-P2, plus the 9
     // pair means; the author's choice after W3c) against today's 9, on genomes W3 never saw. scripts/platform-checks/codon_confirm_download.cs
-    // writes their CDS (50 bacteria, 10 archaea, 2 fungi, 2 plants, one per genus, bundled genera left out) to a directory outside the
-    // repository; set CODON_CONFIRM_DIR to it, and delete it after the run (it holds DNA).
+    // writes their CDS (50 bacteria, 10 archaea, 2 fungi, 2 plants, one per genus, bundled genera left out) to data/genomes/confirm64,
+    // git-ignored and kept on this machine for repeated checks since 2026-12-16 (the author's decision; the platform never stores it).
+    // CODON_CONFIRM_DIR overrides the directory.
     // Same scoring, homolog key, length rule and genus exclusion as CodonPairTerms. Genomes are split into halves within each group
     // (seeded): C's 1/variance weights come from the training half's DNA windows; queries (up to 4 per length band per test genome, from
     // the protein) from the test half. Rule fixed before the run (2026-11-24): C gains >= 5 points of homolog top-1 with the 95%
@@ -23,41 +24,7 @@ namespace SequenceAnaliseTests
         [Test]
         public void CodonConfirmation()
         {
-            var directory = Environment.GetEnvironmentVariable("CODON_CONFIRM_DIR");
-            Assume.That(directory is not null && File.Exists(Path.Combine(directory, "genomes.tsv")),
-                "set CODON_CONFIRM_DIR to the output of scripts/platform-checks/codon_confirm_download.cs");
-            var genomes = File.ReadAllLines(Path.Combine(directory!, "genomes.tsv")).Skip(1).Select(l => l.Split('\t'))
-                .Select(f => (File: f[0], Kind: f[3], Genus: f[4], Code: f[7] == "mycoplasma" ? P.mycoplasmaCode : P.standardCode)).ToList();
-
-            var perGenome = new List<Gene>[genomes.Count];
-            Parallel.For(0, genomes.Count, g =>
-            {
-                var genes = new List<Gene>();
-                using var reader = new StreamReader(new GZipStream(File.OpenRead(Path.Combine(directory!, genomes[g].File)), CompressionMode.Decompress));
-                foreach (var (_, _, stream) in FastaReader.ReadRecordStreams(reader))
-                {
-                    var dna = stream.ReadToEnd();
-                    var protein = ZCurveGeneProfile.Translate(dna, genomes[g].Code);
-                    if (protein.Length < minResidues || protein.IndexOfAny(['*', 'X']) >= 0) continue;
-                    var windows = ZCurveGeneProfile.QueryFromGene(dna, genomes[g].Code).Select(v => (double)(Half)v).ToArray();
-                    genes.Add(new Gene(g, protein, windows, [], G9.Trimers(protein), CodonFromGene(dna, protein.Length), []));
-                }
-                perGenome[g] = genes;
-            });
-            var pool = perGenome.SelectMany(genes => genes).ToList();
-            var codeOf = genomes.Select(g => g.Code).ToArray();
-            TestContext.Out.WriteLine($"{pool.Count:N0} genes in {genomes.Count} genomes (" +
-                string.Join(", ", genomes.GroupBy(g => g.Kind).Select(k => $"{k.Count()} {k.Key}")) + ")");
-
-            // Halves within each group, so every group is on both sides.
-            var random = new Random(seed);
-            var training = genomes.Select((g, i) => (g.Kind, i)).GroupBy(x => x.Kind)
-                .SelectMany(k => k.Select(x => x.i).OrderBy(_ => random.Next()).Where((_, n) => n % 2 == 0)).ToHashSet();
-            var codonWeights = InverseVariance(pool.Where(g => training.Contains(g.Genome)).Select(g => g.Codon), codonFeatures);
-            var queries = Enumerable.Range(0, pool.Count).Where(i => !training.Contains(pool[i].Genome))
-                .GroupBy(i => (pool[i].Genome, BandOf(pool[i].Protein.Length)))
-                .SelectMany(cell => cell.OrderBy(_ => random.Next()).Take(queriesPerBand)).ToList();
-            var corpus = new Corpus(pool, genomes.Select(g => g.Genus).ToArray(), [], queries);
+            var (genomes, pool, codeOf, codonWeights, queries, corpus, _, _) = LoadConfirmation();
 
             var outcomes = new CodonOutcome[queries.Count];
             Parallel.For(0, queries.Count, n =>
@@ -103,6 +70,56 @@ namespace SequenceAnaliseTests
             File.WriteAllLines("ProteinCodonConfirmation.csv", lines);
             foreach (var line in lines) TestContext.Out.WriteLine(line);
             Assert.That(all.Count(o => o.Reachable), Is.GreaterThan(100), "too few test queries with a homolog to judge");
+        }
+
+        // The confirmation corpus: genes of data/genomes/confirm64's genomes (or CODON_CONFIRM_DIR's), C's weights from the training half,
+        // the test half's queries.
+        // `extra`, if given, is computed for every gene from its DNA and protein while the DNA is read, in pool order.
+        private static (List<(string File, string Kind, string Genus, string Code)> Genomes, List<Gene> Pool, string[] CodeOf, double[] CodonWeights,
+            List<int> Queries, Corpus Corpus, HashSet<int> Training, List<double[]> Extra) LoadConfirmation(Func<string, string, double[]>? extra = null,
+            string? corpusDirectory = null)
+        {
+            var directory = corpusDirectory ?? Environment.GetEnvironmentVariable("CODON_CONFIRM_DIR") ?? Path.Combine(GenomeCatalog.DirectoryPath, "confirm64");
+            Assume.That(File.Exists(Path.Combine(directory, "genomes.tsv")),
+                "run scripts/platform-checks/codon_confirm_download.cs (it writes data/genomes/confirm64), or set CODON_CONFIRM_DIR to its output");
+            var genomes = File.ReadAllLines(Path.Combine(directory!, "genomes.tsv")).Skip(1).Select(l => l.Split('\t'))
+                .Select(f => (File: f[0], Kind: f[3], Genus: f[4], Code: f[7] == "mycoplasma" ? P.mycoplasmaCode : P.standardCode)).ToList();
+
+            var perGenome = new List<Gene>[genomes.Count];
+            var extraPerGenome = new List<double[]>[genomes.Count];
+            Parallel.For(0, genomes.Count, g =>
+            {
+                var genes = new List<Gene>();
+                var extras = new List<double[]>();
+                using var reader = new StreamReader(new GZipStream(File.OpenRead(Path.Combine(directory!, genomes[g].File)), CompressionMode.Decompress));
+                foreach (var (_, _, stream) in FastaReader.ReadRecordStreams(reader))
+                {
+                    var dna = stream.ReadToEnd();
+                    var protein = ZCurveGeneProfile.Translate(dna, genomes[g].Code);
+                    if (protein.Length < minResidues || protein.IndexOfAny(['*', 'X']) >= 0) continue;
+                    var windows = ZCurveGeneProfile.QueryFromGene(dna, genomes[g].Code).Select(v => (double)(Half)v).ToArray();
+                    genes.Add(new Gene(g, protein, windows, [], G9.Trimers(protein), CodonFromGene(dna, protein.Length), []));
+                    if (extra is not null) extras.Add(extra(dna, protein));
+                }
+                perGenome[g] = genes;
+                extraPerGenome[g] = extras;
+            });
+            var pool = perGenome.SelectMany(genes => genes).ToList();
+            var extraOf = extraPerGenome.SelectMany(e => e).ToList();
+            var codeOf = genomes.Select(g => g.Code).ToArray();
+            TestContext.Out.WriteLine($"{pool.Count:N0} genes in {genomes.Count} genomes (" +
+                string.Join(", ", genomes.GroupBy(g => g.Kind).Select(k => $"{k.Count()} {k.Key}")) + ")");
+
+            // Halves within each group, so every group is on both sides.
+            var random = new Random(seed);
+            var training = genomes.Select((g, i) => (g.Kind, i)).GroupBy(x => x.Kind)
+                .SelectMany(k => k.Select(x => x.i).OrderBy(_ => random.Next()).Where((_, n) => n % 2 == 0)).ToHashSet();
+            var codonWeights = InverseVariance(pool.Where(g => training.Contains(g.Genome)).Select(g => g.Codon), codonFeatures);
+            var queries = Enumerable.Range(0, pool.Count).Where(i => !training.Contains(pool[i].Genome))
+                .GroupBy(i => (pool[i].Genome, BandOf(pool[i].Protein.Length)))
+                .SelectMany(cell => cell.OrderBy(_ => random.Next()).Take(queriesPerBand)).ToList();
+            var corpus = new Corpus(pool, genomes.Select(g => g.Genus).ToArray(), [], queries);
+            return (genomes, pool, codeOf, codonWeights, queries, corpus, training, extraOf);
         }
     }
 }

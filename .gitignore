@@ -673,6 +673,10 @@ deploy/
 data/genomes/eukaryotes/*
 !data/genomes/eukaryotes/README.md
 
+# W3b's cross-genus confirmation corpus (64 genomes' CDS), kept for repeated protein-search checks: scripts/platform-checks/codon_confirm_download.cs
+data/genomes/confirm64*/*
+!data/genomes/confirm64*/README.md
+
 # Local Docker stack (hosting/local/): its .env holds the containers' database password; out/ is what Ingest commands write
 hosting/local/.env
 hosting/local/out/
