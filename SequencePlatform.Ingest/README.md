@@ -193,7 +193,19 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   `results/ProteinNull_Check.csv`.
 - Since migration 0030 (L41 phase 3, 2026-12-16) every gene pass and every GenBank upload also writes the residue layer
   (`ZCurveResidueProfile`, 4-bit, in `gene_profile_residue`): the same genes in the same order and buckets, from the same bases, in the
-  same transaction. Records stored before 0030 get it from the residue pass (phase 3b). `verify-genes` and `cluster-genes` act on both tables.
+  same transaction. Records stored before 0030 get it from the residue pass. `verify-genes` and `cluster-genes` act on both tables.
+- `backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]` and `backfill-residue-ncbi [--retry] [--limit N]
+  [--accession A] [--dry-run] [--contact EMAIL]` (L41 phase 3b) build the residue layer for records stored before 0030: those with codon
+  rows and no residue rows.
+  - BV-BRC genomes are downloaded again and must match what was profiled (SHA-256 and dinucleotide counts). Eukaryotes stream their
+    CDS file again, which must have the SHA-256 their gene layer recorded.
+  - The rebuilt genes must be the stored codon genes, gene for gene and in their order (`ResidueBackfill.InStoredOrder`); otherwise
+    nothing but the outcome is written.
+  - Outcomes go to `gene_residue_pass` (done, mismatch, missing, genes_differ, cds_changed). A rerun skips judged records, and
+    `--retry` takes those not done again.
+  - One transaction per genome or assembly; downloads are deleted as soon as they're read. `check` / `catch-up` count and run both
+    passes (steps `residue-bvbrc`, `residue-ncbi`).
+  - Modelled on W3b's codon pass (5.4 h for 43,727 genomes, commit `df4e35f`).
 - `verify-genes` checks every `gene_profile_codon` and `gene_profile_residue` row against its stored SHA-256 and lists the rows that don't match (exit 2 if any). Protein
   search stopped hashing the rows it reads on 2026-11-09, since that cost as much as decoding them (`results/SearchBreakdown_Before.csv`);
   rows are still hashed when written, and `GeneProfiles.ReadAsync` (a record's gene view) still checks what it reads. Run it after a

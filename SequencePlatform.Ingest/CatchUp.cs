@@ -57,6 +57,17 @@ namespace SequencePlatform.Ingest
                 using var client = new NcbiGenomeClient(null);
                 return (await new NcbiGeneLayer(dataSource, client).PendingAsync(noLimit)).Count;
             }, [WithContact("backfill-genes-ncbi", "--limit", noLimit.ToString())], true));
+            // Records stored before migration 0030 have codon rows only; the gene passes above write both layers for anything new.
+            list.Add(new Step("residue-bvbrc", "BV-BRC genomes with codon rows but no residue rows", async () =>
+            {
+                using var client = new BvBrcClient(null);
+                return (await new ResidueBackfill(dataSource, client, retry: false).PendingGenomesAsync(noLimit, null)).Count;
+            }, [WithContact("backfill-residue", "--limit", noLimit.ToString(), "--parallel", parallel)], true));
+            list.Add(new Step("residue-ncbi", "eukaryotes with codon rows but no residue rows", async () =>
+            {
+                using var client = new NcbiGenomeClient(null);
+                return (await new NcbiGeneLayer(dataSource, client).PendingResidueAsync(noLimit, null, retry: false)).Count;
+            }, [WithContact("backfill-residue-ncbi", "--limit", noLimit.ToString())], true));
             list.Add(new Step("gene-names", "records with genes but no names", async () =>
             {
                 var names = new GeneNameBackfill(dataSource);
@@ -182,7 +193,7 @@ namespace SequencePlatform.Ingest
                 Console.WriteLine();
                 Console.WriteLine($"== {step.Name}: {(before < 0 ? step.Unit : $"{before:N0} {step.Unit}")}");
                 var watch = Stopwatch.StartNew();
-                genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "cluster-genes" or "ingest-bvbrc" or "ingest-ncbi";
+                genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "residue-bvbrc" or "residue-ncbi" or "cluster-genes" or "ingest-bvbrc" or "ingest-ncbi";
                 foreach (var command in step.Commands)
                 {
                     Console.WriteLine($"   $ {Shown(command)}");

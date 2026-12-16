@@ -24,6 +24,8 @@ using SequencePlatform.Ingest;
 //   backfill-kmers [--limit N] [--sample SEED] [--contact you@example.org]   6-mer counts for BV-BRC records stored before migration 0013, by re-downloading
 //   backfill-genes [--limit N] [--sample SEED] [--contact EMAIL] [--check-search N] [--parallel P]   the gene layer (S7.R, S7.S; W3b): gene_profile_codon rows, names, amino-acid 4-mers, missing 6-mers
 //   backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck] [--contact EMAIL]   the gene layer for NCBI eukaryotes (S7.T), from each annotated assembly's CDS file; no genome download; --recheck retries those NCBI hadn't annotated
+//   backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]   the residue gene layer (0030) for BV-BRC records stored before it, by re-downloading; same genes or nothing written
+//   backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL]   the same for NCBI eukaryotes, from their CDS files again
 //   backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]   each stored gene's name (0025): BV-BRC from feature metadata, NCBI from the CDS file's headers
 //   backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]   500 bp and 32 kbp levels per eukaryote chromosome (0022), by re-downloading; smallest genomes first
 //   build-protein-null [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families
@@ -48,6 +50,8 @@ const string usage =
     "       | build-null [--per-cell N] [--genome-draws N] [--fragment-draws N] [--pool N] [--seed S] [--csv PATH] | build-neighbours [--ratio R] | build-origins | convert-levels-half\n" +
     "       | backfill-kmers [--limit N] [--sample SEED] [--contact EMAIL] | backfill-genes [--limit N] [--sample SEED] [--contact EMAIL] [--check-search N] [--parallel P]\n" +
     "       | backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck] [--contact EMAIL]\n" +
+    "       | backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]\n" +
+    "       | backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL]\n" +
     "       | backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]\n" +
     "       | backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]\n" +
     "       | build-protein-null [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
@@ -190,6 +194,20 @@ switch (args[0])
             return await NcbiGenePassAsync(dataSource, geneLayer,
                 await geneLayer.PendingAsync(int.Parse(Option("--limit") ?? "1000"), Option("--accession"), args.Contains("--recheck")),
                 args.Contains("--dry-run"), int.Parse(Option("--check-search") ?? "0"));
+        }
+
+    case "backfill-residue":
+        return await BackfillResidueAsync(dataSource, int.Parse(Option("--limit") ?? "100"),
+            Option("--sample") is { } residueSeed ? int.Parse(residueSeed) : null, Option("--contact"), int.Parse(Option("--parallel") ?? "1"),
+            args.Contains("--retry"));
+
+    case "backfill-residue-ncbi":
+        using (var ncbi = new NcbiGenomeClient(Option("--contact")))
+        {
+            var geneLayer = new NcbiGeneLayer(dataSource, ncbi);
+            return await NcbiResiduePassAsync(dataSource, geneLayer,
+                await geneLayer.PendingResidueAsync(int.Parse(Option("--limit") ?? "1000"), Option("--accession"), args.Contains("--retry")),
+                args.Contains("--dry-run"));
         }
 
     case "backfill-gene-names":
@@ -838,6 +856,81 @@ static async Task<int> BuildProteinNullAsync(NpgsqlDataSource dataSource, int pe
     }
     Console.WriteLine($"Protein score null: {cells.Count} buckets in {watch.Elapsed.TotalMinutes:F1} min.");
     return 0;
+}
+
+// The residue gene layer (L41 phase 3b, migration 0030) for BV-BRC records stored before it; see ResidueBackfill. Exit 1 if a genome failed
+// (nothing written for it, so the next run tries it again).
+static async Task<int> BackfillResidueAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, int parallel, bool retry)
+{
+    const int chunk = 10;
+    using var client = new BvBrcClient(contact);
+    var backfill = new ResidueBackfill(dataSource, client, retry);
+    var genomes = await backfill.PendingGenomesAsync(limit, seed);
+    Console.WriteLine($"{genomes.Count} genomes for the residue pass{(seed is null ? "" : $" (random sample, seed {seed})")}, {parallel} at a time" +
+        (retry ? ", retrying records not done" : "") + ".");
+    var statuses = new Dictionary<string, int>();
+    int failed = 0, done = 0;
+    long genes = 0;
+    var progress = new object();
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    for (int i = 0; i < genomes.Count; i += chunk)
+    {
+        var batch = genomes.Skip(i).Take(chunk).ToList();
+        Dictionary<string, List<BvBrcCds>> codingSequences;
+        try { codingSequences = await backfill.CodingSequencesAsync(batch); }
+        catch (Exception e)
+        {
+            failed += batch.Count;
+            Console.WriteLine($"  CDS listing for {batch[0]}..: {e.GetType().Name}: {e.Message}");
+            continue;
+        }
+        await Parallel.ForEachAsync(batch, new ParallelOptions { MaxDegreeOfParallelism = parallel }, async (genome, _) =>
+        {
+            List<RecordResidueResult>? results = null;
+            string? error = null;
+            try { results = await backfill.BackfillAsync(genome, codingSequences.GetValueOrDefault(genome) ?? new List<BvBrcCds>()); }
+            catch (Exception e) { error = $"  {genome}: {e.GetType().Name}: {e.Message}"; }
+            lock (progress)
+            {
+                if (error is not null)
+                {
+                    failed++;
+                    Console.WriteLine(error);
+                }
+                foreach (var result in results ?? new List<RecordResidueResult>())
+                {
+                    statuses[result.Status] = statuses.GetValueOrDefault(result.Status) + 1;
+                    if (result.Detail is not null) Console.WriteLine($"  {genome} record {result.SequenceId}: {result.Status}: {result.Detail}");
+                    genes += result.Residues?.Genes.Count ?? 0;
+                }
+                done++;
+                if (done % 25 == 0 || done == genomes.Count)
+                    Console.WriteLine($"  {done}/{genomes.Count} genomes, {watch.Elapsed.TotalMinutes:F1} min, {watch.Elapsed.TotalSeconds / done:F2} s each; " +
+                        string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")) + (failed > 0 ? $", failed {failed}" : "") +
+                        $"; {genes:N0} genes");
+            }
+        });
+    }
+    var counts = await GeneResiduePass.CountsAsync(dataSource);
+    Console.WriteLine("Residue pass so far: " + (counts.Count == 0 ? "nothing judged" : string.Join(", ", counts.Select(c => $"{c.Key} {c.Value:N0}"))));
+    return failed == 0 ? 0 : 1;
+}
+
+// The residue layer for NCBI eukaryotes stored before migration 0030, from their CDS files again (NcbiGeneLayer.RunResidueAsync).
+static async Task<int> NcbiResiduePassAsync(NpgsqlDataSource dataSource, NcbiGeneLayer layer, List<PendingResidueEukaryote> pending, bool dryRun)
+{
+    Console.WriteLine($"{pending.Count} NCBI eukaryote records for the residue pass{(dryRun ? " (dry run: nothing is written)" : "")}.");
+    var statuses = new Dictionary<string, int>();
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    foreach (var record in pending)
+    {
+        var (status, note, _) = await layer.RunResidueAsync(record, !dryRun);
+        statuses[status] = statuses.GetValueOrDefault(status) + 1;
+        Console.WriteLine($"  {record.Accession}: {status}: {note}");
+    }
+    Console.WriteLine($"Residue pass: {pending.Count} records in {watch.Elapsed.TotalMinutes:F1} min; " +
+        string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")));
+    return statuses.ContainsKey(CrawlState.Failed) ? 1 : 0;
 }
 
 static async Task<int> BackfillGenesAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, int checkSearch, int parallel)

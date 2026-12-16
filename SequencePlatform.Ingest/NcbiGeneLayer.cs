@@ -14,6 +14,9 @@ namespace SequencePlatform.Ingest
     /// </summary>
     internal sealed record PendingEukaryote(long SequenceId, string Accession, string FastaUrl, int? Taxid);
 
+    /// <summary>A stored NCBI eukaryote the residue pass (migration 0030) hasn't judged, with what its gene layer recorded of its CDS file.</summary>
+    internal sealed record PendingResidueEukaryote(long SequenceId, string Accession, string FastaUrl, string? CdsSha256, int? GeneticCode);
+
     /// <summary>One coding sequence of an assembly, spliced and in coding orientation, where it lies on its sequence, and its [protein=] name.</summary>
     internal sealed record NcbiCds(string SequenceName, string GeneKey, int Start, int End, bool Reverse, string Gene, string? Product = null);
 
@@ -135,6 +138,79 @@ namespace SequencePlatform.Ingest
             catch (Exception e) when (e is HttpRequestException or InvalidOperationException or InvalidDataException or IOException or ArgumentException)
             {
                 return new EukaryoteGeneResult(record, CrawlState.Failed, $"{e.GetType().Name}: {e.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Stored eukaryotes with codon rows and no residue rows that the residue pass hasn't judged, with what their gene layer recorded of
+        /// their CDS file. <paramref name="retry"/>: also those judged other than done.
+        /// </summary>
+        public async Task<List<PendingResidueEukaryote>> PendingResidueAsync(int limit, string? accession, bool retry)
+        {
+            await using var command = dataSource.CreateCommand(
+                "select r.id, s.accession, s.url, r.annotations #>> '{ncbi,gene_layer,cds_sha256}', (r.annotations #>> '{ncbi,gene_layer,genetic_code}')::int " +
+                "from sequence_record r join sequence_source s on s.id = r.source_id " +
+                "where s.provider = $1 and s.owner_id is null and r.kind = $2 and ($3::text is null or s.accession = $3) and " +
+                GeneResiduePass.PendingSql("$5") + " order by s.id limit $4");
+            command.Parameters.AddWithValue(NcbiIngestor.Provider);
+            command.Parameters.AddWithValue(NcbiIngestor.Kind);
+            command.Parameters.Add(new NpgsqlParameter { Value = (object?)accession ?? DBNull.Value, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
+            command.Parameters.AddWithValue(limit);
+            command.Parameters.AddWithValue(retry);
+            var pending = new List<PendingResidueEukaryote>();
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                pending.Add(new PendingResidueEukaryote(reader.GetInt64(0), reader.GetString(1), reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetInt32(4)));
+            return pending;
+        }
+
+        /// <summary>
+        /// One record's residue layer from its CDS file streamed again (never the genome): the file must be the one the gene layer read
+        /// (same SHA-256), and the rebuilt genes must be the stored codon ones in their order (<see cref="ResidueBackfill.InStoredOrder"/>).
+        /// Unless <paramref name="write"/> is false, the residue rows and the outcome are stored in one transaction. A download or parse error
+        /// writes nothing, so a rerun tries the record again.
+        /// </summary>
+        public async Task<(string Status, string Note, int Genes)> RunResidueAsync(PendingResidueEukaryote record, bool write)
+        {
+            try
+            {
+                if (CodeTable(record.GeneticCode) is not { } table)
+                    return (CrawlState.Failed, $"genetic code {record.GeneticCode?.ToString() ?? "unrecorded"} isn't supported", 0);
+                var codon = await GeneProfiles.ReadAsync(dataSource, record.SequenceId) ?? throw new InvalidOperationException("the codon gene layer is gone");
+
+                var nuclear = NuclearSequences(new StringReader(await client.ReadTextAsync(NcbiGenomeClient.SiblingUrl(record.FastaUrl, reportSuffix))));
+                using var response = await client.OpenFastaAsync(NcbiGenomeClient.SiblingUrl(record.FastaUrl, cdsSuffix));
+                await using var body = await response.Content.ReadAsStreamAsync();
+                var (kept, _, sha256) = await Task.Run(() => Read(body, nuclear));
+
+                string status, note;
+                ZCurveResidueProfile? residues = null;
+                if (!string.Equals(Convert.ToHexStringLower(sha256), record.CdsSha256, StringComparison.Ordinal))
+                    (status, note) = (GeneResiduePass.CdsChanged, $"CDS file SHA-256 {Convert.ToHexStringLower(sha256)[..12]}…, recorded {record.CdsSha256?[..Math.Min(12, record.CdsSha256.Length)] ?? "none"}…");
+                else
+                {
+                    var number = SequenceNumbers(kept, nuclear).Number;
+                    var (built, difference) = ResidueBackfill.InStoredOrder(codon.Genes,
+                        kept.Select(c => (number[c.SequenceName], c.Start, c.End, c.Reverse, c.Gene)).ToList(), table);
+                    residues = built;
+                    (status, note) = built is null ? (GeneResiduePass.GenesDiffer, difference!) : (GeneResiduePass.Done, $"{built.Genes.Count:N0} genes");
+                }
+
+                if (write)
+                {
+                    await using var connection = await dataSource.OpenConnectionAsync();
+                    await using var transaction = await connection.BeginTransactionAsync();
+                    if (status == GeneResiduePass.Done && !await GeneProfiles.WriteAsync(connection, transaction, record.SequenceId, residues!))
+                        throw new InvalidOperationException($"A residue gene profile bucket of record {record.SequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
+                    await GeneResiduePass.WriteAsync(connection, transaction, record.SequenceId, status, status == GeneResiduePass.Done ? null : note);
+                    await transaction.CommitAsync();
+                }
+                return (status, note, residues?.Genes.Count ?? 0);
+            }
+            catch (Exception e) when (e is HttpRequestException or InvalidOperationException or InvalidDataException or IOException or ArgumentException)
+            {
+                return (CrawlState.Failed, $"{e.GetType().Name}: {e.Message}", 0);
             }
         }
 
