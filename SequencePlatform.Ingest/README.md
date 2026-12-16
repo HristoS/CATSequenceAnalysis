@@ -191,11 +191,14 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   seeded order), each scored as a protein search scores it against the genes of other families; the cumulative counts go to
   `protein_score_null` under method version 3 (the codon layer's score). The proteins are fetched for the build and never stored. Rebuild after a large ingest. The check behind it:
   `results/ProteinNull_Check.csv`.
-- `verify-genes` checks every `gene_profile_codon` row against its stored SHA-256 and lists the rows that don't match (exit 2 if any). Protein
+- Since migration 0030 (L41 phase 3, 2026-12-16) every gene pass and every GenBank upload also writes the residue layer
+  (`ZCurveResidueProfile`, 4-bit, in `gene_profile_residue`): the same genes in the same order and buckets, from the same bases, in the
+  same transaction. Records stored before 0030 get it from the residue pass (phase 3b). `verify-genes` and `cluster-genes` act on both tables.
+- `verify-genes` checks every `gene_profile_codon` and `gene_profile_residue` row against its stored SHA-256 and lists the rows that don't match (exit 2 if any). Protein
   search stopped hashing the rows it reads on 2026-11-09, since that cost as much as decoding them (`results/SearchBreakdown_Before.csv`);
   rows are still hashed when written, and `GeneProfiles.ReadAsync` (a record's gene view) still checks what it reads. Run it after a
   restore or a disk problem, or before a measurement that must trust the layer.
-- `cluster-genes` rewrites `gene_profile_codon` (and its TOAST table) in bucket order (`CLUSTER ... USING gene_profile_codon_bucket`, then `VACUUM (ANALYZE)`).
+- `cluster-genes` rewrites `gene_profile_codon` and then `gene_profile_residue` (and their TOAST tables) in bucket order (`CLUSTER ... USING <table>_bucket`, then `VACUUM (ANALYZE)`).
   Rows are written record by record, so a bucket's rows end up spread over the whole table, and a protein search reading 2-3 buckets
   touches most of it; locally the read took 17-18% less afterwards (2026-11-10, `results/GeneProfileOrder_Check.csv`). It holds an
   exclusive lock for the rewrite (293 s locally for the classic table's 6.6 GB, plus 12 s of vacuum: no protein search or gene write meanwhile) and needs

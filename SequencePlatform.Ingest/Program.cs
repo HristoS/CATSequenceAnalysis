@@ -202,17 +202,27 @@ switch (args[0])
     case "verify-genes":
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var (checkedRows, mismatches) = await GeneProfiles.VerifyAsync(dataSource, rows => Console.WriteLine($"  {rows:N0} rows checked"));
-        foreach (var (sequenceId, bucket) in mismatches) Console.WriteLine($"  MISMATCH: record {sequenceId}, bucket {bucket}");
-        Console.WriteLine($"{checkedRows:N0} gene rows checked, {mismatches.Count} mismatches, {watch.Elapsed.TotalSeconds:F0} s.");
+        long checkedRows = 0;
+        var mismatches = new List<(string Table, long SequenceId, int Bucket)>();
+        foreach (var table in GeneProfiles.Tables)
+        {
+            var (rows, found) = await GeneProfiles.VerifyAsync(dataSource, n => Console.WriteLine($"  {table}: {n:N0} rows checked"), table: table);
+            checkedRows += rows;
+            mismatches.AddRange(found.Select(m => (table, m.SequenceId, m.Bucket)));
+        }
+        foreach (var (table, sequenceId, bucket) in mismatches) Console.WriteLine($"  MISMATCH: {table}, record {sequenceId}, bucket {bucket}");
+        Console.WriteLine($"{checkedRows:N0} gene rows checked in {string.Join(" and ", GeneProfiles.Tables)}, {mismatches.Count} mismatches, {watch.Elapsed.TotalSeconds:F0} s.");
         return mismatches.Count == 0 ? 0 : 2;
     }
     case "cluster-genes":
     {
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        Console.WriteLine($"Rewriting {GeneProfiles.Table} in bucket order (exclusive lock: no protein search or gene write until it's done)...");
-        await GeneProfiles.ClusterAsync(dataSource);
-        Console.WriteLine($"{GeneProfiles.Table} clustered by bucket, {watch.Elapsed.TotalSeconds:F0} s.");
+        foreach (var table in GeneProfiles.Tables)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Console.WriteLine($"Rewriting {table} in bucket order (exclusive lock: no protein search or gene write until it's done)...");
+            await GeneProfiles.ClusterAsync(dataSource, table: table);
+            Console.WriteLine($"{table} clustered by bucket, {watch.Elapsed.TotalSeconds:F0} s.");
+        }
         return 0;
     }
     case "build-protein-null":

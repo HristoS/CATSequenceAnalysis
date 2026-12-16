@@ -27,6 +27,13 @@ namespace SequencePlatform.Core
         public const int LongBucket = 0;
         /// <summary>The table the gene rows are in (migration 0026).</summary>
         public const string Table = "gene_profile_codon";
+        /// <summary>
+        /// The residue layer's rows (<see cref="ZCurveResidueProfile"/>, migration 0030, L41 phase 3): written beside <see cref="Table"/>'s
+        /// by every gene pass and upload, same genes in the same order, same buckets.
+        /// </summary>
+        public const string ResidueTable = "gene_profile_residue";
+        /// <summary>Both gene-row tables, for what checks or reorders every row (verify-genes, cluster-genes).</summary>
+        public static readonly IReadOnlyList<string> Tables = [Table, ResidueTable];
         private const string over = " over codon positions 1 and 2 in a window";
 
         /// <summary>The 9 window features in stored order (3 * order + axis), with what each measures.</summary>
@@ -172,8 +179,32 @@ namespace SequencePlatform.Core
         /// </summary>
         /// <returns>false, with nothing written, when a bucket's payload is over <see cref="MaxRowBytes"/>.</returns>
         public static Task<bool> WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, ZCurveCodonProfile profile) =>
-            WriteRowsAsync(connection, transaction, sequenceId, Rows(profile.Genes, indices => profile.Select(indices),
+            WriteRowsAsync(connection, transaction, sequenceId, Table, Rows(profile.Genes, indices => profile.Select(indices),
                 part => (part.BinaryFormatVersion, part.Genes.Count, part.WindowCount, part.ToBinary())));
+
+        /// <summary>
+        /// Writes both layers of a record in the caller's transaction: the codon rows (<see cref="Table"/>) and the residue rows
+        /// (<see cref="ResidueTable"/>), whose genes must be the codon profile's, in its order.
+        /// </summary>
+        /// <returns>false, with nothing written, when a bucket's payload in either layer is over <see cref="MaxRowBytes"/>.</returns>
+        public static async Task<bool> WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, ZCurveCodonProfile profile,
+            ZCurveResidueProfile residues)
+        {
+            if (!residues.Genes.SequenceEqual(profile.Genes))
+                throw new ArgumentException($"Record {sequenceId}'s residue profile doesn't hold the codon profile's genes in its order.", nameof(residues));
+            var codonRows = Rows(profile.Genes, indices => profile.Select(indices), part => (part.BinaryFormatVersion, part.Genes.Count, part.WindowCount, part.ToBinary()));
+            var residueRows = ResidueRows(residues);
+            if (codonRows.Concat(residueRows).Any(r => r.Payload.Length > MaxRowBytes)) return false;
+            return await WriteRowsAsync(connection, transaction, sequenceId, Table, codonRows)
+                && await WriteRowsAsync(connection, transaction, sequenceId, ResidueTable, residueRows);
+        }
+
+        /// <summary>Writes only a record's residue rows (the residue pass, for records whose codon rows are already stored).</summary>
+        public static Task<bool> WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, ZCurveResidueProfile residues) =>
+            WriteRowsAsync(connection, transaction, sequenceId, ResidueTable, ResidueRows(residues));
+
+        private static List<(int Bucket, int FormatVersion, int GeneCount, int WindowCount, byte[] Payload)> ResidueRows(ZCurveResidueProfile residues) =>
+            Rows(residues.Genes, indices => residues.Select(indices), part => (part.BinaryFormatVersion, part.Genes.Count, part.WindowCount, part.ToBinary()));
 
         /// <summary>The stored rows of a profile split by bucket (<see cref="BucketOf"/>), always with a <see cref="LongBucket"/> row.</summary>
         public static List<(int Bucket, int FormatVersion, int GeneCount, int WindowCount, byte[] Payload)> Rows<TProfile>(
@@ -198,11 +229,16 @@ namespace SequencePlatform.Core
             ZCurveCodonProfile.Combine(Enumerable.Range(0, profile.Genes.Count).GroupBy(g => BucketOf(profile.Genes[g].Residues))
                 .OrderBy(b => b.Key).Select(b => profile.Select(b)));
 
-        private static async Task<bool> WriteRowsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId,
+        /// <summary>As <see cref="InStoredOrder(ZCurveCodonProfile)"/>: the residue profile in the order its stored rows give it back.</summary>
+        public static ZCurveResidueProfile InStoredOrder(ZCurveResidueProfile profile) =>
+            ZCurveResidueProfile.Combine(Enumerable.Range(0, profile.Genes.Count).GroupBy(g => BucketOf(profile.Genes[g].Residues))
+                .OrderBy(b => b.Key).Select(b => profile.Select(b)));
+
+        private static async Task<bool> WriteRowsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, string table,
             List<(int Bucket, int FormatVersion, int GeneCount, int WindowCount, byte[] Payload)> rows)
         {
             if (rows.Any(r => r.Payload.Length > MaxRowBytes)) return false;
-            await using (var delete = new NpgsqlCommand($"delete from {Table} where sequence_id = $1", connection, transaction))
+            await using (var delete = new NpgsqlCommand($"delete from {table} where sequence_id = $1", connection, transaction))
             {
                 delete.Parameters.AddWithValue(sequenceId);
                 await delete.ExecuteNonQueryAsync();
@@ -210,7 +246,7 @@ namespace SequencePlatform.Core
             foreach (var row in rows)
             {
                 await using var insert = new NpgsqlCommand(
-                    $"insert into {Table} (sequence_id, bucket, format_version, gene_count, window_count, payload, byte_size, sha256) " +
+                    $"insert into {table} (sequence_id, bucket, format_version, gene_count, window_count, payload, byte_size, sha256) " +
                     "values ($1, $2, $3, $4, $5, $6, $7, $8)", connection, transaction);
                 var p = insert.Parameters;
                 p.AddWithValue(sequenceId);
@@ -270,12 +306,14 @@ namespace SequencePlatform.Core
         /// (it cost as much as decoding, results/SearchBreakdown_Before.csv). <see cref="ReadAsync"/> still checks the rows it reads.
         /// </summary>
         /// <returns>Rows checked, and the (record, bucket) of every row that doesn't match.</returns>
+        /// <param name="table">One of <see cref="Tables"/>; the codon rows by default.</param>
         public static async Task<(long Rows, List<(long SequenceId, int Bucket)> Mismatches)> VerifyAsync(NpgsqlDataSource dataSource,
-            Action<long>? progress = null, CancellationToken cancellationToken = default)
+            Action<long>? progress = null, CancellationToken cancellationToken = default, string table = Table)
         {
+            if (!Tables.Contains(table)) throw new ArgumentOutOfRangeException(nameof(table), table, "Not a gene-row table.");
             var mismatches = new List<(long, int)>();
             long rows = 0;
-            await using var command = dataSource.CreateCommand($"select sequence_id, bucket, sha256, payload from {Table}");
+            await using var command = dataSource.CreateCommand($"select sequence_id, bucket, sha256, payload from {table}");
             await using var reader = await command.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess, cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -294,11 +332,13 @@ namespace SequencePlatform.Core
         /// results/GeneProfileOrder_Check.csv). Takes an exclusive lock for the rewrite (minutes) and needs free disk about the table's
         /// size; new records are appended unsorted, so run it again after a large ingest. Order changes no result.
         /// </summary>
-        public static async Task ClusterAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken = default)
+        /// <param name="table">One of <see cref="Tables"/>; the codon rows by default.</param>
+        public static async Task ClusterAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken = default, string table = Table)
         {
+            if (!Tables.Contains(table)) throw new ArgumentOutOfRangeException(nameof(table), table, "Not a gene-row table.");
             // Then vacuum, which can't share a transaction with the cluster: it sets the rewritten pages' visibility hints once, which
             // the first searches would otherwise write while reading.
-            foreach (var sql in new[] { $"cluster {Table} using {Table}_bucket", $"vacuum (analyze) {Table}" })
+            foreach (var sql in new[] { $"cluster {table} using {table}_bucket", $"vacuum (analyze) {table}" })
             {
                 await using var command = dataSource.CreateCommand(sql);
                 command.CommandTimeout = 0;
@@ -321,9 +361,16 @@ namespace SequencePlatform.Core
         public static async Task<(ZCurveGeneProfile Profile, ZCurveCodonProfile Codon)?> ReadRebuiltAsync(NpgsqlDataSource dataSource, long sequenceId) =>
             await ReadAsync(dataSource, sequenceId) is { } codon ? (codon.ToGeneProfile(), codon) : null;
 
-        private static async Task<List<byte[]>> ReadPayloadsAsync(NpgsqlDataSource dataSource, long sequenceId)
+        /// <summary>The record's residue profile (<see cref="ResidueTable"/>), its buckets combined; null when it has none.</summary>
+        public static async Task<ZCurveResidueProfile?> ReadResidueAsync(NpgsqlDataSource dataSource, long sequenceId)
         {
-            await using var command = dataSource.CreateCommand($"select payload, sha256 from {Table} where sequence_id = $1 order by bucket");
+            var parts = await ReadPayloadsAsync(dataSource, sequenceId, ResidueTable);
+            return parts.Count == 0 ? null : ZCurveResidueProfile.Combine(parts.Select(p => ZCurveResidueProfile.FromBinary(p)));
+        }
+
+        private static async Task<List<byte[]>> ReadPayloadsAsync(NpgsqlDataSource dataSource, long sequenceId, string table = Table)
+        {
+            await using var command = dataSource.CreateCommand($"select payload, sha256 from {table} where sequence_id = $1 order by bucket");
             command.Parameters.AddWithValue(sequenceId);
             var parts = new List<byte[]>();
             await using var reader = await command.ExecuteReaderAsync();

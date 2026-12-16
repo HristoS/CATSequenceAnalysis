@@ -37,6 +37,9 @@ namespace SequencePlatform.Tests
             Assert.That(result.Names, Is.EqualTo(new[] { "Aspartokinase", null }), "BV-BRC's product per stored gene, in the profile's order");
             Assert.That(result.Genes.WindowsOf(1), Is.EqualTo(ZCurveCodonProfile.FromRecord(dna, [(2_000 + gene.Length, 2_000 + 2 * gene.Length, true,
                 ZCurveGeneProfile.NoFamily)]).WindowsOf(0)), "the codon layer's windows, the gene read in coding orientation");
+            Assert.That(result.Residues!.Genes, Is.EqualTo(result.Genes.Genes), "the residue layer holds the same genes in the same order");
+            Assert.That(result.Residues.WindowsOf(1), Is.EqualTo(ZCurveResidueProfile.FromRecord(dna, [(2_000 + gene.Length, 2_000 + 2 * gene.Length, true,
+                ZCurveGeneProfile.NoFamily)]).WindowsOf(0)), "the residue layer's windows, from the same bases");
         }
 
         // A frameshift product and its short form: one start, two buckets, BV-BRC listing the short one first. Names are read back by

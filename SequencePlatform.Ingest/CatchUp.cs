@@ -81,7 +81,8 @@ namespace SequencePlatform.Ingest
                 [["build-origins"]], false));
             // cluster-genes writes the table in bucket order; rows appended since are out of it (2.4 s over 991,234 rows locally).
             list.Add(new Step("cluster-genes", "gene rows out of bucket order", () => CountAsync(
-                $"select count(*) from (select bucket < lag(bucket) over (order by ctid) as back from {GeneProfiles.Table}) x where back"),
+                string.Join(" + ", GeneProfiles.Tables.Select(t =>
+                    $"(select count(*) from (select bucket < lag(bucket) over (order by ctid) as back from {t}) x where back)")).Insert(0, "select ")),
                 [["cluster-genes"]], false));
             list.Add(new Step("protein-null", "gene layers newer than the protein null", () => CountAsync(
                 "select case when (select count(*) from protein_score_null where method_version = $1) < $2 " +

@@ -34,8 +34,9 @@ namespace SequencePlatform.Ingest
     /// <param name="Proteins">One per gene of <paramref name="Genes"/>, in its order; kept in memory only.</param>
     /// <param name="AllProteins">Every kept coding sequence's protein, under 50 aa too, as the 4-mers count them.</param>
     /// <param name="Names">NCBI's protein name of each gene of <paramref name="Genes"/>, in its order (<see cref="GeneNames"/>).</param>
+    /// <param name="Residues">The residue gene profile (migration 0030) of <paramref name="Genes"/>'s genes, in its order.</param>
     internal sealed record EukaryoteGenes(ZCurveCodonProfile Genes, List<string> Proteins, List<string> AllProteins, List<string> SequenceNames,
-        CdsTally Tally, byte[] CdsSha256, string?[] Names);
+        CdsTally Tally, byte[] CdsSha256, string?[] Names, ZCurveResidueProfile Residues);
 
     /// <summary>What the pass did with one record.</summary>
     internal sealed record EukaryoteGeneResult(PendingEukaryote Record, string Status, string Note, EukaryoteGenes? Layer = null, int MaxBucketBytes = 0);
@@ -248,8 +249,10 @@ namespace SequencePlatform.Ingest
         internal static EukaryoteGenes Compute(List<NcbiCds> kept, IReadOnlyDictionary<string, int> nuclear, string table, CdsTally tally, byte[] sha256)
         {
             var (names, number) = SequenceNumbers(kept, nuclear);
-            var genes = GeneProfiles.InStoredOrder(ZCurveCodonProfile.FromCodingSequences(
-                kept.Select(c => (number[c.SequenceName], c.Start, c.End, c.Reverse, ZCurveGeneProfile.NoFamily, c.Gene)), table));
+            var coding = kept.Select(c => (number[c.SequenceName], c.Start, c.End, c.Reverse, ZCurveGeneProfile.NoFamily, c.Gene)).ToList();
+            var genes = GeneProfiles.InStoredOrder(ZCurveCodonProfile.FromCodingSequences(coding, table));
+            var residues = GeneProfiles.InStoredOrder(ZCurveResidueProfile.FromCodingSequences(coding, table));
+            if (!residues.Genes.SequenceEqual(genes.Genes)) throw new InvalidOperationException("The residue profile's genes differ from the codon profile's.");
             var proteinAt = new Dictionary<(int, int, int, bool), string>();
             var all = new List<string>(kept.Count);
             foreach (var c in kept)
@@ -259,7 +262,7 @@ namespace SequencePlatform.Ingest
                 proteinAt.TryAdd((number[c.SequenceName], c.Start, c.End, c.Reverse), protein);
             }
             var proteins = genes.Genes.Select(g => proteinAt[(g.Chromosome, g.Start, g.End, g.Reverse)]).ToList();
-            return new EukaryoteGenes(genes, proteins, all, names, tally, sha256, GeneNames.Match(genes.Genes, ProductsByPlace(kept, nuclear)).Names);
+            return new EukaryoteGenes(genes, proteins, all, names, tally, sha256, GeneNames.Match(genes.Genes, ProductsByPlace(kept, nuclear)).Names, residues);
         }
 
         /// <summary>The sequences that carry a kept gene, in assembly order, and each one's number in that order (the genes' Chromosome).</summary>
@@ -326,7 +329,7 @@ namespace SequencePlatform.Ingest
         {
             await using var connection = await dataSource.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
-            if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Genes))
+            if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Genes, layer.Residues))
                 throw new InvalidOperationException($"A gene profile bucket of record {sequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
             foreach (var k in ProteinKmers.Ks)
                 await ProteinKmers.WriteAsync(connection, transaction, sequenceId, k, ProteinKmers.Done, layer.Genes.Genes.Count,

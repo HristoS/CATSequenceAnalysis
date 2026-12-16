@@ -8,10 +8,11 @@ namespace SequencePlatform.Core
 
     /// <summary>
     /// A record's gene layer, built from its bases: the codon gene profile in stored order, each stored gene's protein and name in that
-    /// order, and the amino-acid k-mer counts of every usable coding sequence (short ones included, as CVTree reads them).
+    /// order, and the amino-acid k-mer counts of every usable coding sequence (short ones included, as CVTree reads them). Residues is the
+    /// residue gene profile (L41, migration 0030) of the same genes in the same order.
     /// </summary>
     public sealed record RecordGenes(ZCurveCodonProfile Genes, List<string> Proteins, Dictionary<int, int[]> ProteinCounts, string?[] Names,
-        int CleanTranslations);
+        int CleanTranslations, ZCurveResidueProfile Residues);
 
     /// <summary>
     /// The gene layer of one record whose coding sequences are given by place, shared by the BV-BRC gene pass (Ingest backfill-genes) and
@@ -27,13 +28,16 @@ namespace SequencePlatform.Core
         /// <param name="geneticCode">A 64-letter translation table, as <see cref="ZCurveGeneProfile.standardCode"/>.</param>
         public static RecordGenes FromRecord(string sequence, IReadOnlyList<PlacedCds> usable, string geneticCode)
         {
-            var genes = GeneProfiles.InStoredOrder(ZCurveCodonProfile.FromRecord(sequence, usable.Select(c => (c.Start, c.End, c.Reverse, c.Family)), geneticCode));
+            var places = usable.Select(c => (c.Start, c.End, c.Reverse, c.Family)).ToList();
+            var genes = GeneProfiles.InStoredOrder(ZCurveCodonProfile.FromRecord(sequence, places, geneticCode));
+            var residues = GeneProfiles.InStoredOrder(ZCurveResidueProfile.FromRecord(sequence, places, geneticCode));
+            if (!residues.Genes.SequenceEqual(genes.Genes)) throw new InvalidOperationException("The residue profile's genes differ from the codon profile's.");
             var proteins = usable.Select(c => ZCurveGeneProfile.Translate(ZCurveGeneProfile.CodingSequence(sequence, c.Start, c.End, c.Reverse), geneticCode)).ToList();
             var proteinAt = new Dictionary<(int, int, bool), string>();
             for (int c = 0; c < usable.Count; c++) proteinAt.TryAdd((usable[c].Start, usable[c].End, usable[c].Reverse), proteins[c]);
             return new RecordGenes(genes, genes.Genes.Select(g => proteinAt[(g.Start, g.End, g.Reverse)]).ToList(),
                 ProteinKmers.Ks.ToDictionary(k => k, k => AminoAcidKmers.Count(proteins, k)),
-                GeneNames.Match(genes.Genes, ProductsByPlace(usable)).Names, proteins.Count(p => !p.Contains('*')));
+                GeneNames.Match(genes.Genes, ProductsByPlace(usable)).Names, proteins.Count(p => !p.Contains('*')), residues);
         }
 
         /// <summary>Each coding sequence's name by where it lies (the first where two share a place), keyed as <see cref="GeneNames.Match"/> wants.</summary>
@@ -45,12 +49,12 @@ namespace SequencePlatform.Core
         }
 
         /// <summary>
-        /// Writes a finished layer in the caller's transaction, replacing any the record had: its gene profile rows, its names from
-        /// <paramref name="nameSource"/> and its amino-acid k-mer counts.
+        /// Writes a finished layer in the caller's transaction, replacing any the record had: its gene profile rows (codon and residue),
+        /// its names from <paramref name="nameSource"/> and its amino-acid k-mer counts.
         /// </summary>
         public static async Task WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, RecordGenes layer, string nameSource)
         {
-            if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Genes))
+            if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Genes, layer.Residues))
                 throw new InvalidOperationException($"A gene profile bucket of record {sequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
             await GeneNames.WriteAsync(connection, transaction, sequenceId, nameSource, layer.Names);
             foreach (var k in ProteinKmers.Ks)

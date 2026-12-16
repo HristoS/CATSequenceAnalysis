@@ -13,13 +13,14 @@ namespace SequencePlatform.Ingest
     /// </summary>
     internal sealed record RecordGeneResult(long SequenceId, string Status, ZCurveCodonProfile? Genes, Dictionary<int, int[]>? ProteinCounts,
         int[]? HexamerCounts, int CodingSequences, int CleanTranslations, int Skipped, List<string> Proteins, List<(int Id, string Product)> Families,
-        string?[]? Names = null);
+        string?[]? Names = null, ZCurveResidueProfile? Residues = null);
 
     /// <summary>
     /// The gene layer for records already stored (S7.R, decided 2026-11-04; S7.S, 2026-11-05): each BV-BRC genome is downloaded again,
     /// checked against what was profiled (same SHA-256 and dinucleotide counts, as <see cref="KmerBackfill"/>), and each record gets, in one
     /// transaction per genome, its gene profile (<see cref="GeneProfiles"/>: <see cref="ZCurveCodonProfile"/> rows by length bucket in
-    /// gene_profile_codon, since W3b the only gene layer) from BV-BRC's coding sequences, each gene's name (<see cref="GeneNames"/>), its
+    /// gene_profile_codon, and since migration 0030 the <see cref="ZCurveResidueProfile"/> rows of the same genes in gene_profile_residue)
+    /// from BV-BRC's coding sequences, each gene's name (<see cref="GeneNames"/>), its
     /// amino-acid k-mer counts (<see cref="ProteinKmers"/>) and, when it has none, its 6-mer counts. A record is pending when it has no k-mer
     /// row yet, or its k-mers are done but it has no gene_profile_codon row. The file is deleted as soon as it's read; no base, and no
     /// protein, is stored.
@@ -85,7 +86,7 @@ namespace SequencePlatform.Ingest
             {
                 if (result.Status == ProteinKmers.Done)
                 {
-                    if (!await GeneProfiles.WriteAsync(connection, transaction, result.SequenceId, result.Genes!))
+                    if (!await GeneProfiles.WriteAsync(connection, transaction, result.SequenceId, result.Genes!, result.Residues!))
                         throw new InvalidOperationException($"A gene profile bucket of record {result.SequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
                     await GeneNames.WriteAsync(connection, transaction, result.SequenceId, GeneNames.BvBrc, result.Names!);
                 }
@@ -134,7 +135,7 @@ namespace SequencePlatform.Ingest
                     .Select(c => (c.Family, c.Product!)).ToList();
                 results.Add(new RecordGeneResult(record.SequenceId, usable.Count > 0 ? ProteinKmers.Done : ProteinKmers.NoCds, layer.Genes,
                     usable.Count > 0 ? layer.ProteinCounts : null, hexamers, cds.Count, layer.CleanTranslations, cds.Count - usable.Count,
-                    layer.Proteins, families, layer.Names));
+                    layer.Proteins, families, layer.Names, layer.Residues));
             }
             results.AddRange(stored.Where(s => !seen.Contains(s.RecordId)).Select(s => Failed(s.SequenceId, ProteinKmers.Missing)));
             return results;

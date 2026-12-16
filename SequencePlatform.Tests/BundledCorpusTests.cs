@@ -9,10 +9,11 @@ namespace SequencePlatform.Tests
         [Test]
         public void EveryBundledFileHasTaxonomyAndAnAccession()
         {
-            // eukaryotes/ isn't bundled: it holds git-ignored local downloads (scripts/platform-checks/fetch_eukaryotes.cs).
+            // eukaryotes/ and confirm64*/ aren't bundled: they hold git-ignored local downloads (scripts/platform-checks/fetch_eukaryotes.cs,
+            // codon_confirm_download.cs).
             var onDisk = Directory.EnumerateFiles(GenomeCatalog.DirectoryPath, "*.fna.gz", SearchOption.AllDirectories)
                 .Select(f => Path.GetRelativePath(GenomeCatalog.DirectoryPath, f).Replace('\\', '/'))
-                .Where(f => !f.StartsWith("eukaryotes/", StringComparison.Ordinal))
+                .Where(f => !f.StartsWith("eukaryotes/", StringComparison.Ordinal) && !f.StartsWith("confirm64", StringComparison.Ordinal))
                 .ToList();
 
             Assert.That(BundledCorpus.Genomes.Select(g => g.FileName), Is.EquivalentTo(onDisk));
