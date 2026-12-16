@@ -717,6 +717,14 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       - ScoreRow 34.8 ns per gene-window against the codon layer's 25.6 (1.36×), on 21% fewer row bytes (6.0 against 7.6 MB, gene
         lists included);
       - with reading rows 74–92% of a search, fewer bytes should outweigh the slower scoring. The end-to-end time is phase 4's check.
+  - **The 14's constants fitted on the catalogue** (2026-12-16, build phase 2, `scripts/platform-checks/residue_constants_fit.cs`, in
+    memory only).
+    - The sample is the codon constants' own (seed 20261125): 300 BV-BRC sources (200 viruses, 94 bacteria, 5 archaea, 1 plasmid) and
+      1 NCBI eukaryote; 448,465 genes, 2,181,081 windows.
+    - They differ from the provisional confirm64 fit by at most 2.3% in scale and 0.045 sd in mean.
+    - At step 0.36, 3.06% of all 41 numbers' values sit at the top level (the 14: 2.4–3.5%; the 27: mean 3.03%).
+    - Acceptance rerun (`LibraryLayout`, confirm64c): the same hits as with the provisional constants, +7.5 over C int8 (CI +4.7 to
+      +10.5), −0.7 against double. Tests 24/24.
 - **The window metric: weighted Euclidean stays** (2026-11-22, three checks, no CSV kept). Is the weighted Euclidean distance the
   right way to compare the 9 window numbers, or should each moment get its own comparison and the results be combined?
   - *Each moment on its own* (`protein_family_diagnostic.cs --moments` at commit f7c796e, removed after; G4's tuning half, 576 proteins; family top-1 with the own genus

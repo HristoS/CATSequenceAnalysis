@@ -58,20 +58,23 @@ namespace SequenceAnalyses
 
         /// <summary>
         /// The whitening factor of each number, 1 / its standard deviation over gene windows: the codon profile's 27, then the 14.
-        /// The 14 are provisional, fitted on 2026-12-16 on data/genomes/confirm64's 1,480,391 windows (304,890 genes). A catalogue fit
-        /// replaces them before rows are stored; changing them afterwards means re-encoding the layer.
+        /// The 14 were fitted on 2026-12-16 (L41 phase 2, scripts/platform-checks/residue_constants_fit.cs) on the codon constants' own
+        /// catalogue sample (seed 20261125: 300 BV-BRC sources with a gene layer, 200 viruses, 94 bacteria, 5 archaea, 1 plasmid, and 1
+        /// NCBI eukaryote; 448,465 genes, 2,181,081 windows). They differ from the provisional fit on confirm64 by at most 2.3% in scale
+        /// and 0.045 sd in mean. At <see cref="Step"/> 3.06% of all 41 numbers' values sit at the top level. Changing them means
+        /// re-encoding the layer.
         /// </summary>
         public static readonly IReadOnlyList<double> Scale = Array.AsReadOnly<double>(
         [
             .. ZCurveCodonProfile.Scale,
-            12.3096, 9.9900, 19.6080, 12.7744, 14.6630, 13.1718, 23.4756, 16.1825, 14.8640, 13.6637, 23.9677, 16.7608, 5.2908, 4.6601,
+            12.3262, 9.7553, 19.5691, 12.9652, 14.5262, 13.0005, 23.4817, 16.2683, 14.6494, 13.4214, 23.9068, 16.7515, 5.2417, 4.6350,
         ]);
 
         /// <summary>The mean of each whitened number over the same windows (<see cref="Scale"/> times the raw mean).</summary>
         public static readonly IReadOnlyList<double> Mean = Array.AsReadOnly<double>(
         [
             .. ZCurveCodonProfile.Mean,
-            3.2552, 3.3398, 1.5617, 2.4211, -0.0971, 0.0149, 0.0239, 0.0427, 0.0835, -0.0410, -0.0274, -0.0313, 4.5696, 3.3217,
+            3.2556, 3.3673, 1.5166, 2.3769, -0.1057, 0.0240, 0.0215, 0.0424, 0.0798, -0.0428, -0.0275, -0.0317, 4.5281, 3.2975,
         ]);
 
         private static readonly double[] scale = Scale.ToArray();
