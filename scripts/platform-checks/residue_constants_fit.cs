@@ -153,7 +153,7 @@ foreach (var url in eukaryoteUrls)
 var scale = Enumerable.Range(0, features).Select(f => 1 / Math.Sqrt(squares[f] / windows - Math.Pow(sum[f] / windows, 2))).ToArray();
 var mean = Enumerable.Range(0, features).Select(f => scale[f] * sum[f] / windows).ToArray();
 var sampled = reservoir.Where(r => r is not null).ToArray();
-double topEdge = (ZCurveResidueProfile.Levels - 0.5) * ZCurveResidueProfile.Step;
+double topEdge = (ZCurveResidueProfile.ResidueLevels - 0.5) * ZCurveResidueProfile.ResidueStep;
 var residueTop = Enumerable.Range(0, features).Select(f => sampled.Count(r => Math.Abs(scale[f] * r[f] - mean[f]) >= topEdge) / (double)sampled.Length).ToArray();
 var codonTop = Enumerable.Range(0, codonFeatures).Select(f => sampled.Count(r => Math.Abs(r[features + f]) >= topEdge) / (double)sampled.Length).ToArray();
 

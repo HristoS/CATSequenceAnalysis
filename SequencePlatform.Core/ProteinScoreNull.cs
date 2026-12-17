@@ -20,8 +20,9 @@ namespace SequencePlatform.Core
         // "3" since W3b (2026-11-25): the codon layer's score (ZCurveCodonProfile). "1" was the unweighted classic score, "2" the weighted
         // one (2026-11-20); migration 0027 deleted their rows with gene_profile. Until build-protein-null runs, hits carry no p or E.
         public const string MethodVersion = "3";
-        // "4" (L41, migration 0030): the residue layer's score (ZCurveResidueProfile), built beside "3" by build-protein-null --layer residue.
-        public const string ResidueMethodVersion = "4";
+        // "5" since the mixed layout (2026-12-17): the residue layer's score (ZCurveResidueProfile, the 27 at int8 and the 14 at 4 bits), built
+        // beside "3" by build-protein-null --layer residue. "4" was the all-4-bit layout's (L41, migration 0030).
+        public const string ResidueMethodVersion = "5";
 
         /// <summary>The method version a layer's null is stored under.</summary>
         public static string MethodVersionOf(GeneLayer layer) => layer switch

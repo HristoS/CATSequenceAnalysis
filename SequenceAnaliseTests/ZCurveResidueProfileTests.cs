@@ -79,9 +79,9 @@ namespace SequenceAnaliseTests
             }
         }
 
-        // The 27 come first and unchanged as numbers. Stored at 4 bits, they give the codon profile back within the two roundings.
+        // The 27 come first and unchanged, as numbers and as stored bytes: the codon profile comes back byte for byte.
         [Test]
-        public void TheFirst27AreTheCodonProfilesNumbers()
+        public void TheFirst27AreTheCodonProfilesBytes()
         {
             var genes = new[] { RandomGene(700, 5), RandomGene(80, 6), RandomGene(1500, 7) };
             var record = string.Concat(genes);
@@ -94,25 +94,63 @@ namespace SequenceAnaliseTests
             for (int w = 0; w < codon.Length / codonFeatures; w++)
                 Assert.That(joined.AsSpan(w * features, codonFeatures).ToArray(), Is.EqualTo(codon.AsSpan(w * codonFeatures, codonFeatures).ToArray()), $"window {w}");
 
-            var residue = ZCurveResidueProfile.FromRecord(record, coordinates);
-            var direct = ZCurveCodonProfile.FromRecord(record, coordinates);
-            var rebuilt = ZCurveCodonProfile.FromBinary(residue.ToCodonProfile().ToBinary());
-            Assert.That(residue.Genes, Is.EqualTo(direct.Genes));
-            Assert.That(rebuilt.Genes, Is.EqualTo(direct.Genes));
             Assert.That(ZCurveResidueProfile.Scale.Take(codonFeatures), Is.EqualTo(ZCurveCodonProfile.Scale));
             Assert.That(ZCurveResidueProfile.Mean.Take(codonFeatures), Is.EqualTo(ZCurveCodonProfile.Mean));
+            Assert.That(ZCurveResidueProfile.CodonStep, Is.EqualTo(ZCurveCodonProfile.Step));
+            var residue = ZCurveResidueProfile.FromRecord(record, coordinates);
+            var direct = ZCurveCodonProfile.FromRecord(record, coordinates);
+            Assert.That(residue.ToCodonProfile().ToBinary(), Is.EqualTo(direct.ToBinary()));
             for (int g = 0; g < direct.Genes.Count; g++)
             {
-                double[] want = direct.WindowsOf(g), got = rebuilt.WindowsOf(g);
-                for (int i = 0; i < want.Length; i++)
-                {
-                    int f = i % codonFeatures;
-                    double whitened = ZCurveCodonProfile.Scale[f] * want[i] - ZCurveCodonProfile.Mean[f];
-                    if (Math.Abs(whitened) >= (ZCurveResidueProfile.Levels - 0.5) * ZCurveResidueProfile.Step) continue;
-                    double bound = (ZCurveResidueProfile.Step + 2 * ZCurveCodonProfile.Step) / 2 / ZCurveCodonProfile.Scale[f] + 1e-12;
-                    Assert.That(got[i], Is.EqualTo(want[i]).Within(bound), $"gene {g}, value {i}");
-                }
+                double[] want = direct.WindowsOf(g), got = residue.WindowsOf(g);
+                for (int w = 0; w < want.Length / codonFeatures; w++)
+                    Assert.That(got.AsSpan(w * features, codonFeatures).ToArray(), Is.EqualTo(want.AsSpan(w * codonFeatures, codonFeatures).ToArray()), $"gene {g}, window {w}");
             }
+        }
+
+        // A row of the 4-bit layout of 2026-12-16 (every number a nibble, 21 bytes a window), made from a mixed row: its gene list, and the
+        // 14's nibbles where they sat then. Numbers 0-26 get level 3, which the conversion must not read.
+        private static byte[] LegacyRow(ZCurveResidueProfile profile, ushort version)
+        {
+            var bytes = profile.ToBinary();
+            int windows = profile.WindowCount, header = bytes.Length - windows * ZCurveResidueProfile.WindowBytes;
+            var legacy = new byte[header + windows * 21];
+            bytes.AsSpan(0, header).CopyTo(legacy);
+            BitConverter.TryWriteBytes(legacy.AsSpan(4), version);
+            for (int w = 0; w < windows; w++)
+            {
+                var levels = new int[42];
+                Array.Fill(levels, 3);
+                levels[41] = 0;
+                for (int i = 0; i < residueFeatures; i++)
+                {
+                    byte b = bytes[header + w * ZCurveResidueProfile.WindowBytes + codonFeatures + i / 2];
+                    levels[codonFeatures + i] = (i % 2 == 0 ? b & 0x0F : b >> 4) - 8;
+                }
+                for (int k = 0; k < 21; k++) legacy[header + w * 21 + k] = (byte)((levels[2 * k] + 8) | (levels[2 * k + 1] + 8) << 4);
+            }
+            return legacy;
+        }
+
+        // The conversion of stored rows: the codon row's 27 and the 4-bit row's 14 give the mixed row of the same DNA, unspliced and spliced.
+        [Test]
+        public void CodonAndLegacyRowsGiveTheMixedRowOfTheSameDna()
+        {
+            var genes = new[] { RandomGene(700, 50), RandomGene(120, 51), RandomGene(1200, 52), RandomGene(60, 53) };
+            var unspliced = genes.Select((g, i) => (0, 10_000 * i, 10_000 * i + g.Length, i % 2 == 1, i, g)).ToArray();
+            var spliced = genes.Select((g, i) => (i % 3, 7_000 * i, 7_000 * i + g.Length + 100 * i, i % 2 == 0, i, g)).ToArray();
+            foreach (var (coding, legacyVersion) in new[] { (unspliced, (ushort)6), (spliced, (ushort)7) })
+            {
+                var mixed = ZCurveResidueProfile.FromCodingSequences(coding);
+                var codon = ZCurveCodonProfile.FromCodingSequences(coding);
+                var converted = ZCurveResidueProfile.FromCodonAndLegacy(codon, LegacyRow(mixed, legacyVersion));
+                Assert.That(converted.ToBinary(), Is.EqualTo(mixed.ToBinary()), $"version {legacyVersion}");
+            }
+            var other = ZCurveCodonProfile.FromCodingSequences(unspliced.Take(3));
+            var row = LegacyRow(ZCurveResidueProfile.FromCodingSequences(unspliced), 6);
+            Assert.Throws<InvalidDataException>(() => ZCurveResidueProfile.FromCodonAndLegacy(other, row), "different genes");
+            Assert.Throws<FormatException>(() => ZCurveResidueProfile.FromCodonAndLegacy(other, ZCurveResidueProfile.FromCodingSequences(unspliced).ToBinary()),
+                "a mixed row isn't a 4-bit one");
         }
 
         // The residue numbers need no expectation over codons: a gene and its protein give the same 14.
@@ -157,12 +195,14 @@ namespace SequenceAnaliseTests
             for (int i = 0; i < exact.Length; i++)
             {
                 int f = i % features;
+                double step = ZCurveResidueProfile.StepOf(f);
+                int levels = f < codonFeatures ? ZCurveResidueProfile.CodonLevels : ZCurveResidueProfile.ResidueLevels;
                 double whitened = ZCurveResidueProfile.Scale[f] * exact[i] - ZCurveResidueProfile.Mean[f];
-                if (Math.Abs(whitened) < (ZCurveResidueProfile.Levels + 0.5) * ZCurveResidueProfile.Step)
-                    Assert.That(stored[i], Is.EqualTo(exact[i]).Within(ZCurveResidueProfile.Step / 2 / ZCurveResidueProfile.Scale[f] + 1e-12), $"value {i}");
+                if (Math.Abs(whitened) < (levels + 0.5) * step)
+                    Assert.That(stored[i], Is.EqualTo(exact[i]).Within(step / 2 / ZCurveResidueProfile.Scale[f] + 1e-12), $"value {i}");
                 else
                     Assert.That(Math.Abs(ZCurveResidueProfile.Scale[f] * stored[i] - ZCurveResidueProfile.Mean[f]),
-                        Is.EqualTo(ZCurveResidueProfile.Levels * ZCurveResidueProfile.Step).Within(1e-9), $"value {i} clipped at the top level");
+                        Is.EqualTo(levels * step).Within(1e-9), $"value {i} clipped at the top level");
             }
         }
 
@@ -180,42 +220,53 @@ namespace SequenceAnaliseTests
             }
         }
 
-        // The score in whitened units, from the stored bytes unpacked by hand (number f: byte f / 2, low nibble first, minus 8) with plain
-        // integer arithmetic: what both the AVX2 and the scalar path must return to the last bit.
+        // The score in whitened units, from the stored bytes unpacked by hand (the 27: signed bytes 0-26; the 14: byte 27 + i / 2, low
+        // nibble first, minus 8) with plain integer sums: what both the AVX2 and the scalar path must return to the last bit.
         [Test]
         public void ScoresEqualAPlainIntegerComputationBitForBit()
         {
             var genes = new[] { RandomGene(1500, 11), RandomGene(60, 12), RandomGene(700, 13), RandomGene(130, 14) };
             var profile = ZCurveResidueProfile.FromCodingSequences(genes.Select((g, i) => (0, 10_000 * i, 10_000 * i + g.Length, false, i, g)));
             var bytes = profile.ToBinary();
-            var payload = bytes.AsSpan(bytes.Length - profile.WindowCount * ZCurveResidueProfile.WindowBytes).ToArray();
+            const int windowBytes = 34, stride = ZCurveResidueProfile.QueryStride, residueLane = 32;
+            var payload = bytes.AsSpan(bytes.Length - profile.WindowCount * windowBytes).ToArray();
             int Level(int window, int f)
             {
-                byte b = payload[window * ZCurveResidueProfile.WindowBytes + f / 2];
-                return (f % 2 == 0 ? b & 0x0F : b >> 4) - 8;
+                if (f < codonFeatures) return (sbyte)payload[window * windowBytes + f];
+                byte b = payload[window * windowBytes + codonFeatures + (f - codonFeatures) / 2];
+                return ((f - codonFeatures) % 2 == 0 ? b & 0x0F : b >> 4) - 8;
             }
-            Assert.That(ZCurveResidueProfile.WindowBytes, Is.EqualTo(21));
-            Assert.That(Enumerable.Range(0, profile.WindowCount).All(w => payload[w * 21 + 20] >> 4 == 8), "the spare nibble is level 0");
+            Assert.That(ZCurveResidueProfile.WindowBytes, Is.EqualTo(windowBytes));
             foreach (var query in new[] { ZCurveResidueProfile.QueryFromProtein(Translate(genes[0])), ZCurveResidueProfile.QueryFromGene(genes[1]) })
+            {
+                for (int w = 0; w < query.Length / stride; w++)
+                    Assert.That(query.Skip(w * stride + codonFeatures).Take(residueLane - codonFeatures).Concat(query.Skip(w * stride + residueLane + residueFeatures).Take(stride - residueLane - residueFeatures)),
+                        Is.All.EqualTo(0), "padding lanes are zero");
                 for (int g = 0; g < genes.Length; g++)
                 {
                     var gene = profile.Genes[g];
-                    int count = Math.Min(query.Length / ZCurveResidueProfile.QueryStride, gene.WindowCount);
+                    int count = Math.Min(query.Length / stride, gene.WindowCount);
                     if (count == 0) continue;
                     double sum = 0;
                     for (int w = 0; w < count; w++)
                     {
-                        int squared = 0;
-                        for (int f = 0; f < features; f++)
+                        int codonSquared = 0, residueSquared = 0;
+                        for (int f = 0; f < codonFeatures; f++)
                         {
-                            int d = query[w * ZCurveResidueProfile.QueryStride + f] - Level(gene.FirstWindow + w, f);
-                            squared += d * d;
+                            int d = query[w * stride + f] - Level(gene.FirstWindow + w, f);
+                            codonSquared += d * d;
                         }
-                        sum += Math.Sqrt(squared);
+                        for (int i = 0; i < residueFeatures; i++)
+                        {
+                            int d = query[w * stride + residueLane + i] - Level(gene.FirstWindow + w, codonFeatures + i);
+                            residueSquared += d * d;
+                        }
+                        sum += Math.Sqrt(ZCurveCodonProfile.Step * ZCurveCodonProfile.Step * codonSquared + 0.36 * 0.36 * residueSquared);
                     }
-                    double expected = 1 - ZCurveResidueProfile.Step * sum / count;
+                    double expected = 1 - sum / count;
                     Assert.That(BitConverter.DoubleToInt64Bits(profile.Score(query, g)), Is.EqualTo(BitConverter.DoubleToInt64Bits(expected)), $"gene {g}");
                 }
+            }
         }
 
         [Test]
@@ -245,8 +296,8 @@ namespace SequenceAnaliseTests
                     Assert.That(actual.Select(x => BitConverter.DoubleToInt64Bits(x.Item2)), Is.EqualTo(expected.Select(e => BitConverter.DoubleToInt64Bits(e.Item2))));
                 }
             }
-            Assert.That(BitConverter.ToUInt16(unspliced.ToBinary(), 4), Is.EqualTo(6));
-            Assert.That(BitConverter.ToUInt16(spliced.ToBinary(), 4), Is.EqualTo(7));
+            Assert.That(BitConverter.ToUInt16(unspliced.ToBinary(), 4), Is.EqualTo(8));
+            Assert.That(BitConverter.ToUInt16(spliced.ToBinary(), 4), Is.EqualTo(9));
         }
 
         [Test]

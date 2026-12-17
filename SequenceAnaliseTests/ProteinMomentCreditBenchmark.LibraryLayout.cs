@@ -51,7 +51,7 @@ namespace SequenceAnaliseTests
                     c => CodonScore(codonQuery, pool[c].Codon, codonFeatures, codonWeights),
                     c => PairScore(codonQuery, pool[c].Codon, codonWeights, extraQuery, extraOf[c], extraWeights),
                     c => LevelScore(codonInt8, codonRows[c], ZCurveCodonProfile.QueryStride, codonFeatures, ZCurveCodonProfile.Step),
-                    c => LevelScore(residueInt8, residueRows[c], ZCurveResidueProfile.QueryStride, ZCurveResidueProfile.FeatureCount, ZCurveResidueProfile.Step),
+                    c => MixedLevelScore(residueInt8, residueRows[c]),
                 ];
             });
 
@@ -97,6 +97,32 @@ namespace SequenceAnaliseTests
                 sum += Math.Sqrt(squared);
             }
             return 1 - step * sum / count;
+        }
+
+        // ZCurveResidueProfile's score on query-layout rows: the 27 in lanes 0-26 at the int8 step, the 14 from lane 32 at the 4-bit step.
+        private static double? MixedLevelScore(sbyte[] query, sbyte[] row)
+        {
+            const int stride = ZCurveResidueProfile.QueryStride, lane = ZCurveResidueProfile.ResidueLane;
+            int count = Math.Min(query.Length, row.Length) / stride;
+            if (count == 0) return null;
+            double sum = 0;
+            for (int w = 0; w < count; w++)
+            {
+                int codonSquared = 0, residueSquared = 0;
+                for (int f = 0; f < codonFeatures; f++)
+                {
+                    int d = query[w * stride + f] - row[w * stride + f];
+                    codonSquared += d * d;
+                }
+                for (int i = 0; i < ZCurveResidueProfile.ResidueCount; i++)
+                {
+                    int d = query[w * stride + lane + i] - row[w * stride + lane + i];
+                    residueSquared += d * d;
+                }
+                sum += Math.Sqrt(ZCurveResidueProfile.CodonStep * ZCurveResidueProfile.CodonStep * codonSquared
+                    + ZCurveResidueProfile.ResidueStep * ZCurveResidueProfile.ResidueStep * residueSquared);
+            }
+            return 1 - sum / count;
         }
     }
 }

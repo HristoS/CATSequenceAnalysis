@@ -18,7 +18,7 @@ namespace SequencePlatform.Tests
         {
             Assert.That(Make(newSpecies: 10, retryNcbi: true).StepNames, Is.EqualTo(new[]
             {
-                "ingest-bvbrc", "ingest-ncbi", "genes-bvbrc", "genes-ncbi", "residue-bvbrc", "residue-ncbi", "gene-names", "kmers", "taxonomy", "origins", "cluster-genes",
+                "ingest-bvbrc", "ingest-ncbi", "genes-bvbrc", "genes-ncbi", "residue-bvbrc", "residue-ncbi", "residue-mixed", "gene-names", "kmers", "taxonomy", "origins", "cluster-genes",
                 "protein-null", "protein-null-residue", "score-null", "neighbours", "chromosomes",
             }));
             Assert.That(Make().StepNames, Does.Not.Contain("ingest-bvbrc").And.Not.Contain("ingest-ncbi"), "ingest steps are opt-in");

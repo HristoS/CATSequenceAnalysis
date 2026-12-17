@@ -26,9 +26,10 @@ using SequencePlatform.Ingest;
 //   backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck] [--contact EMAIL]   the gene layer for NCBI eukaryotes (S7.T), from each annotated assembly's CDS file; no genome download; --recheck retries those NCBI hadn't annotated
 //   backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]   the residue gene layer (0030) for BV-BRC records stored before it, by re-downloading; same genes or nothing written
 //   backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL]   the same for NCBI eukaryotes, from their CDS files again
+//   convert-residue-mixed [--parallel P] [--limit N]   residue rows of the 4-bit layout (versions 6, 7) rewritten as the mixed one (8, 9) from the codon rows; no download
 //   backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]   each stored gene's name (0025): BV-BRC from feature metadata, NCBI from the CDS file's headers
 //   backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]   500 bp and 32 kbp levels per eukaryote chromosome (0022), by re-downloading; smallest genomes first
-//   build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 4 (0030)
+//   build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 5 (the mixed layout)
 //   verify-genes                              every gene row against its stored SHA-256 (protein search doesn't hash rows); exit 2 on a mismatch
 //   cluster-genes                             gene_profile_codon rewritten in bucket order, so protein search reads less scattered rows; rerun after a large ingest
 //   profile --fasta X --out X.zcwp            the query-side profile of each record, both strands (X.zcwp and X.rc.zcwp); no database
@@ -51,7 +52,7 @@ const string usage =
     "       | backfill-kmers [--limit N] [--sample SEED] [--contact EMAIL] | backfill-genes [--limit N] [--sample SEED] [--contact EMAIL] [--check-search N] [--parallel P]\n" +
     "       | backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck] [--contact EMAIL]\n" +
     "       | backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]\n" +
-    "       | backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL]\n" +
+    "       | backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL] | convert-residue-mixed [--parallel P] [--limit N]\n" +
     "       | backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]\n" +
     "       | backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]\n" +
     "       | build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
@@ -210,6 +211,17 @@ switch (args[0])
                 args.Contains("--dry-run"));
         }
 
+    case "convert-residue-mixed":
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var (converted, failed) = await ResidueConversion.ConvertAsync(dataSource, int.Parse(Option("--parallel") ?? "4"),
+            int.Parse(Option("--limit") ?? int.MaxValue.ToString(CultureInfo.InvariantCulture)),
+            n => Console.WriteLine($"  {watch.Elapsed.TotalSeconds,6:F0} s  {n:N0} records converted"));
+        foreach (var (sequenceId, reason) in failed) Console.WriteLine($"  FAILED: record {sequenceId}: {reason}");
+        Console.WriteLine($"{converted:N0} records' residue rows rewritten in the mixed layout, {failed.Count} failed, {watch.Elapsed.TotalSeconds:F0} s. " +
+            "Then cluster-genes, verify-genes and build-protein-null --layer residue.");
+        return failed.Count == 0 ? 0 : 2;
+    }
     case "backfill-gene-names":
         return await BackfillGeneNamesAsync(dataSource, Option("--provider"), Option("--kind"), int.Parse(Option("--limit") ?? "1000000"), Option("--contact"));
 

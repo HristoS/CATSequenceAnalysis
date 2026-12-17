@@ -71,6 +71,29 @@ Measured after the manuscript:
 - **Moments only where windows are anchored** (`GenomeMoments_*.csv`): Legendre moments on the 500 bp genome ladder leave retrieval
   unchanged (0.830 / 0.794) but drop arbitrary-phase localization from 94.5% to 63.7%. x and y alone cost retrieval (0.606 / 0.709).
   The genome ladder keeps means.
+- **Every axis earns its place: x, y, z all stay** (2026-12-16, `MultiResolutionBenchmark.AxisSubsets`, the author's question, 10 min;
+  `MultiResolution_AxisSubsets.csv` not kept).
+  - *Setup:* each subset of the three axes, the others zeroed on both sides, so the production `Compare` / `BestAlignment` score it.
+    - Retrieval: AUC on the 30 bundled bacteria (same genus / same phylum) and 31 viruses (same genus / same family).
+    - Localization: 200 random-start fragments per cell, in their own genome; a hit is within one window of the true start.
+  - x, y, z are the three yes/no splits of four bases, so together they describe a window's base composition exactly. Each one is
+    composition the other two can't give.
+
+  | Axes | Bacteria | Viruses | 2 kbp exact / 10% subst. | 10 kbp exact / 10% subst. |
+  |---|---|---|---|---|
+  | **x y z** | **0.835 / 0.789** | **0.881 / 0.594** | **60.0 / 40.5%** | **99.5 / 100%** |
+  | x z | 0.821 / 0.775 | 0.865 / 0.589 | 41.0 / 17.0% | 98.5 / 97.0% |
+  | y z | 0.810 / 0.762 | 0.817 / 0.564 | 37.5 / 22.0% | 99.0 / 94.5% |
+  | x y | 0.606 / 0.709 | 0.730 / 0.547 | 40.5 / 18.5% | 97.0 / 95.0% |
+  | z (GC) | 0.794 / 0.745 | 0.761 / 0.544 | 14.5 / 3.5% | 85.0 / 56.5% |
+  | x | 0.521 / 0.664 | 0.706 / 0.553 | 11.5 / 1.5% | 83.0 / 77.0% |
+  | y | 0.643 / 0.677 | 0.534 / 0.401 | 10.5 / 4.5% | 79.0 / 68.0% |
+
+  - Retrieval rests on z (GC), as `GcAxisWeight` showed. But one axis alone loses 0.04–0.12 AUC, and two axes lose 0.01–0.06.
+  - Localization needs all three. One axis finds 4–15% of 2 kbp fragments against 60%. The best pair finds 41% against 60%, and
+    under 10% substitution 17–22% against 40.5%.
+  - A single axis would make the comparison arithmetic 3× cheaper and the levels a third of the size, at a cost in every column.
+    Not adopted.
 - Triangle inequality: 0 of 12,180 violations on the 30 bacteria, but 2.1% of 41.4 M on 437 catalogue genomes.
 - **Soft window edges** (W1, 2026-11-24, `SoftEdgeWindowBenchmark`, 3 min; no CSV kept). Each window cross-faded with its neighbours
   over β·W on each side of a boundary: weight 1 → 0.5 at the boundary → 0, adjacent weights sum to 1, a neighbour never over half.
@@ -661,6 +684,46 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       curvatures) of position 2 and of the shares matter on long genes. The one-group-at-a-time drops couldn't show that.
     - L26 falls below today's 27. Groups that were each droppable alone stand in for one another; removing all five removes the
       shape information they share.
+- **A profile of the protein's physicochemical properties loses to the 27: L41 stands** (2026-12-16,
+  `ProteinMomentCreditBenchmark.AminoPropertyProfile`, the author's idea, 44 min on the kept `confirm64`, `confirm64b`, `confirm64c`
+  pooled; no CSV kept).
+  - *The profile:* the four forces that hold a fold, per residue:
+    - hydropathy (Kyte–Doolittle);
+    - side-chain hydrogen-bond roles, 0–2 (IMGT's classes, Pommié et al. 2004: donor RKW, acceptor DE, both NQHSTY);
+    - charge, +1 RHK / −1 DE (IMGT);
+    - Cys, for disulfide bridges.
+  - Per window P0–P2 of each, on the 27's windows (P12), plus L41's helix/strand moments (P14). Weights are 1 / variance on the
+    training half; a number left out gets weight 0.
+  - Rules fixed before the run: P14 replaces the 27 only if it reaches C (CI low ≥ −1 point, exact loss ≤ 0.5); C+P14 (41 numbers,
+    L41's size) replaces L41's shares only at ≥ +2 points over L41 with the CI above 0.
+
+  | Arm | Numbers | Homolog top-1 (1,229) | vs C | vs L41 | Exact top-1 (1,920) |
+  |---|---|---|---|---|---|
+  | C, the 27 | 27 | 65.1% | – | | 99.0% |
+  | L41 | 41 | 72.3% | +7.2 (+5.4 to +9.0) | – | 99.0% |
+  | C+P14 | 41 | 70.3% | +5.2 | **−2.0 (−3.7 to −0.2)** | 99.0% |
+  | P14 | 14 | 56.2% | **−8.9 (−11.4 to −6.5)** | −16.0 | 99.0% |
+  | P12 | 12 | 52.0% | −13.1 | −20.3 | 99.0% |
+
+  - **Both rules: no.** The property profile is smaller but loses 8.9 points of homolog top-1 to the 27, in every length band
+    (50–99 aa 63 against 72%, 500+ aa 61 against 67%). Beside the 27 it does 2.0 points worse than the hard groups.
+  - It finds the query's own gene as well as the 27 does (99.0%). What it loses is distant homologs: 4 numbers per residue can't
+    tell apart the amino acids a codon profile keeps apart.
+  - *Which properties matter* (leaving one out of P14 / that property alone, against P14):
+
+    | Property | Leave out | Alone (3 numbers) |
+    |---|---|---|
+    | charge | **−9.0** (−11.3 to −6.7) | 20.8% |
+    | hydropathy | **−6.4** (−8.1 to −4.9) | 26.4% |
+    | Cys | −1.7 (−3.5 to +0.1) | 10.4% (exact top-1 63%) |
+    | hydrogen bonds | −1.5 (−3.1 to +0.2) | 13.7% |
+
+    - Charge and hydropathy carry the profile. Cys and hydrogen bonds add little (CIs reach 0); hydrogen-bond roles mostly
+      repeat polarity, which hydropathy and charge already give.
+    - No single property works alone (10–26%). So the new profile would need at least charge and hydropathy, and still trails the 27.
+  - Fits the earlier results: translated windows changed nothing (+0.2), the 5 groups alone lost 6.6, and here continuous scales alone
+    lose 8.9. The 27's pair terms already separate most amino acids. Properties help only beside them, and hard groups help more.
+    Don't retry a property-only gene profile without a new idea.
   - **The library's int8 L41 keeps the gain** (2026-12-16, build phase 1, `LibraryLayout`, 9.4 min on confirm64c).
     - `ZCurveResidueProfile` stores the 27 exactly as the codon profile does (same constants, same bytes), then the 14 residue numbers.
       Their Scale and Mean are provisional, fitted on confirm64's 1,480,391 windows; at the shared Step 0.08–0.36% of them clip.
@@ -717,6 +780,10 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       - ScoreRow 34.8 ns per gene-window against the codon layer's 25.6 (1.36×), on 21% fewer row bytes (6.0 against 7.6 MB, gene
         lists included);
       - with reading rows 74–92% of a search, fewer bytes should outweigh the slower scoring. The end-to-end time is phase 4's check.
+      - *A 256-bit `DistanceSum`* (2026-12-17, scratch `distance256.cs`, 1 M random windows): one 32-byte load a window, the query
+        offset by 8 once per search, 8-bit differences squared with `maddubs`. Integer sums identical to the scalar path on every gene.
+        1.2–1.3× faster per window (best times; a noisy machine, rounds varied up to 4×). Square roots 4 at a time were slower
+        (0.75–0.94×). With scoring 8–26% of a search, that's 2–5% of a search: not adopted.
   - **The 14's constants fitted on the catalogue** (2026-12-16, build phase 2, `scripts/platform-checks/residue_constants_fit.cs`, in
     memory only).
     - The sample is the codon constants' own (seed 20261125): 300 BV-BRC sources (200 viruses, 94 bacteria, 5 archaea, 1 plasmid) and
@@ -740,6 +807,54 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       99.7%. Reported, not gated.
     - *Search time:* median 13.4 s on codon against 10.4 s on residue, **0.78×** (every band 0.61–0.88×). Rule: at most 1.6×. Fewer row
       bytes outweigh the slower scorer, as the phase 1 speed check predicted.
+  - **The 27's consumers on the residue layer: agreement fails, gene matching's accuracy holds** (2026-12-17, build phase 5, no CSV
+    kept). Can what reads the codon layer's 27 (membrane marks, gene matching, drawing) read them from the residue rows
+    (`ToCodonProfile()`, the 4-bit 27 as int8) instead?
+    - *Agreement* (`scripts/platform-checks/codon_from_residue_check.cs`, seed 20261217): 260 BV-BRC records and 6 NCBI eukaryotes,
+      stored int8 against residue-derived. The 27 move 0.099 sd on average (99th percentile 0.436), the classic 9 for drawing
+      0.08–0.11 sd; hydropathy r 0.995.
+      - Membrane-like flips: bacteria 1.14%, archaea 0.68%, viruses 1.74%, eukaryotes 1.29% (rule ≤ 1%); share moves −0.19 to +0.32
+        point (rule ≤ 0.5).
+      - Reciprocal pairs kept: 76–89% in BV-BRC kinds, 96.7% in eukaryotes (rule ≥ 98%); pair counts +0.4 to +5.5%.
+      - **Fails.** But it measures agreement with the int8 values, not accuracy, so it can't tell worse from different.
+    - *Gene matching accuracy* (`scripts/platform-checks/residue_match_check.cs`, `gene_match_check.cs`'s two eukaryote pairs): RBH
+      pairs whose NCBI protein names agree, int8 27 / residue 27 / residue 41 (all 41 numbers, the residue score).
+      - Podospora: **99.73% / 99.77% / 99.73%** (9,023 / 9,024 / 9,035 pairs).
+      - Nelumbo: **92.94% / 92.96% / 92.94%** (18,039 / 18,034 / 17,997 pairs). The int8 arm reproduces `GeneMatching`'s cited
+        99.7% and 92.9%.
+      - Rule (≥ 70% and at most 1 point under int8, in both pairs): both residue arms pass. The 41 add nothing to matching, so the
+        residue 27 is the one to use. The pairs that change swap right pairs for right pairs.
+    - *Membrane marks' accuracy* (`scripts/platform-checks/membrane_residue_check.cs`, 267 s, seed 20261217): the shipped rules and
+      cuts on the int8 27 and on the residue-derived 27, judged against each gene's own stored name (`gene_class_check.cs --live`'s
+      labels: membrane (b) against machinery + enzyme), 95% CI over 1,000 resamples of records.
+
+      | Kind (records; membrane / soluble genes) | Balanced accuracy int8 → residue | Marked that are membrane | AUC |
+      |---|---|---|---|
+      | bacteria (300; 37,502 / 174,702) | 0.929 → 0.929, +0.0001 (−0.0003 to +0.0005) | 0.769 → 0.772 | 0.951 = |
+      | archaea (150; 7,890 / 61,965) | 0.967 → 0.966, −0.0006 (−0.0015 to +0.0002) | 0.809 = | 0.984 = |
+      | viruses (3,000; 1,624 / 12,683) | **0.904 → 0.888, −0.016 (−0.021 to −0.011)** | **0.644 → 0.633** | 0.938 → 0.936 |
+      | eukaryotes (40; 11,709 / 81,634) | 0.907 → 0.904, −0.003 (−0.004 to −0.002) | 0.652 → 0.648 | 0.949 = |
+
+      - Rule (fixed before the run): balanced accuracy and marked-that-are-membrane each at most 1 point under int8 in every kind.
+        **Fails on viruses only**, so the marks keep reading `gene_profile_codon`. The flips the agreement check counted are
+        harmless in bacteria, archaea and eukaryotes.
+      - The viral rule is the peak window's −(x₂ + y₂), and its AUC barely moves (−0.002). So the ranking survives and the fixed cut
+        is what's off. Probable cause, not tested: the 4-bit clip at 2.52 sd lowers the most hydrophobic windows.
+    - *Virus cut refit on the residue values* (`membrane_residue_check.cs --virus-cut`, 286 s; arm (c) of the approved design, rule
+      fixed before the run: held-out balanced accuracy at most 1 point under the shipped int8 mark's). 9,627 viruses, halves by md5
+      order; half A 2,608 membrane / 20,782 soluble genes, half B 2,546 / 20,936. The refit cut is 0.3792, against 0.4181 shipped.
+
+      | Arm, on half B | Balanced accuracy | Marked that are membrane | Membrane marked | Soluble marked |
+      |---|---|---|---|---|
+      | (a) int8, shipped cut | 0.907 | 0.649 | 0.871 | 0.057 |
+      | (b) residue, shipped cut | 0.890 | 0.636 | 0.839 | 0.058 |
+      | (c) residue, refit cut | 0.906 | **0.563** | 0.896 | **0.084** |
+
+      - **(c) passes the rule:** −0.0012 against (a) (CI −0.0048 to +0.0023).
+      - It costs precision, which the rule doesn't gate: 8.6 points fewer marked genes are membrane, because 8.4% of soluble viral
+        genes get marked against 5.7%. The lower cut wins back sensitivity that the clip took.
+      - Not run: arm (d) (a logistic model on the 41), and the GC-third and kingdom gates for bacteria and eukaryotes. Their arm (b)
+        passed overall with the cuts unchanged.
 - **The window metric: weighted Euclidean stays** (2026-11-22, three checks, no CSV kept). Is the weighted Euclidean distance the
   right way to compare the 9 window numbers, or should each moment get its own comparison and the results be combined?
   - *Each moment on its own* (`protein_family_diagnostic.cs --moments` at commit f7c796e, removed after; G4's tuning half, 576 proteins; family top-1 with the own genus

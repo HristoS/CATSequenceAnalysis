@@ -68,6 +68,9 @@ namespace SequencePlatform.Ingest
                 using var client = new NcbiGenomeClient(null);
                 return (await new NcbiGeneLayer(dataSource, client).PendingResidueAsync(noLimit, null, retry: false)).Count;
             }, [WithContact("backfill-residue-ncbi", "--limit", noLimit.ToString())], true));
+            // Residue rows written in the 4-bit layout (2026-12-16) become the mixed one from the codon rows, before anything reads them.
+            list.Add(new Step("residue-mixed", "records with residue rows in the 4-bit layout", async () =>
+                (await ResidueConversion.PendingAsync(dataSource)).Count, [["convert-residue-mixed", "--parallel", parallel]], false));
             list.Add(new Step("gene-names", "records with genes but no names", async () =>
             {
                 var names = new GeneNameBackfill(dataSource);
@@ -102,7 +105,7 @@ namespace SequencePlatform.Ingest
                 "    and checked_at > (select min(built_at) from protein_score_null where method_version = $1)) end",
                 ProteinScoreNull.MethodVersion, (long)GeneProfiles.MaxBucket + 1, ProteinKmers.Done),
                 [WithContact("build-protein-null")], false));
-            // The residue layer's null (method version 4), owed once residue rows exist: all of them while it isn't built, then the records
+            // The residue layer's null (method version 5), owed once residue rows exist: all of them while it isn't built, then the records
             // whose gene layer or residue pass is newer than it.
             list.Add(new Step("protein-null-residue", "residue gene layers newer than their protein null", () => CountAsync(
                 $"select case when not exists (select 1 from {GeneProfiles.ResidueTable}) then 0 " +
@@ -205,7 +208,8 @@ namespace SequencePlatform.Ingest
                 Console.WriteLine();
                 Console.WriteLine($"== {step.Name}: {(before < 0 ? step.Unit : $"{before:N0} {step.Unit}")}");
                 var watch = Stopwatch.StartNew();
-                genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "residue-bvbrc" or "residue-ncbi" or "cluster-genes" or "ingest-bvbrc" or "ingest-ncbi";
+                genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "residue-bvbrc" or "residue-ncbi" or "residue-mixed" or "cluster-genes"
+                    or "ingest-bvbrc" or "ingest-ncbi";
                 foreach (var command in step.Commands)
                 {
                     Console.WriteLine($"   $ {Shown(command)}");

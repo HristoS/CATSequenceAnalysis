@@ -22,7 +22,7 @@ namespace SequenceAnaliseTests
         public void BitDepth()
         {
             const int width = ZCurveResidueProfile.FeatureCount, codonWidth = ZCurveResidueProfile.CodonCount;
-            double int8 = ZCurveResidueProfile.Step, sd = 127 * int8, tight = 0.36;
+            double int8 = ZCurveCodonProfile.Step, sd = 127 * int8, tight = ZCurveResidueProfile.ResidueStep;
             double[] Uniform(double step) => Enumerable.Repeat(step, width).ToArray();
             double[] Mixed(double first, double rest) => Enumerable.Range(0, width).Select(f => f < codonWidth ? first : rest).ToArray();
             (string Name, double Bytes, int Width, double[] Steps, int[] Top)[] arms =

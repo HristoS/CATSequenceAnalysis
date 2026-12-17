@@ -98,9 +98,9 @@ namespace SequencePlatform.Tests
             Assert.That(cells, Is.Not.Empty);
             var loaded = (await ProteinScoreNull.LoadAsync(ThrowawayDatabase.DataSource, GeneLayer.Residue))!;
             Assert.That(loaded.Cells.Select(c => c.Pairs), Is.EquivalentTo(cells.Select(c => c.Pairs)));
-            await using (var versions = ThrowawayDatabase.DataSource.CreateCommand("select count(*) from protein_score_null where method_version = '4'"))
+            await using (var versions = ThrowawayDatabase.DataSource.CreateCommand("select count(*) from protein_score_null where method_version = '5'"))
                 Assert.That(await versions.ExecuteScalarAsync(), Is.EqualTo((long)cells.Count));
-            Assert.That(ProteinScoreNull.MethodVersionOf(GeneLayer.Residue), Is.EqualTo("4"));
+            Assert.That(ProteinScoreNull.MethodVersionOf(GeneLayer.Residue), Is.EqualTo("5"), "the mixed layout's score");
             Assert.That(async () => await ProteinScoreNull.BuildAsync(ThrowawayDatabase.DataSource, [queries[0], Query(1, GeneLayer.Codon)]),
                 Throws.ArgumentException, "one layer per null");
         }

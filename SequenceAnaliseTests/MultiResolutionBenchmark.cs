@@ -753,5 +753,79 @@ namespace SequenceAnaliseTests
 
             Assert.Pass();
         }
+
+        // Does each Z-curve axis earn its place (the author's question, 2026-12-16)? Every non-empty subset of x, y, z: an axis left out is
+        // zeroed on both sides, which is the distance without it, so the production Compare and BestAlignment score each subset. Retrieval
+        // on the 30 bundled bacteria (same genus / same phylum) and the 31 bundled viruses (same genus / same family); localization of
+        // 200 fragments per length (2 and 10 kbp, random start, not window-aligned) in their own genome, exact and with 10% random
+        // substitutions, a hit being the offset within one window of the true start. Writes MultiResolution_AxisSubsets.csv.
+        [Test]
+        public void AxisSubsets()
+        {
+            (string Name, double X, double Y, double Z)[] subsets =
+                [("xyz", 1, 1, 1), ("xy", 1, 1, 0), ("xz", 1, 0, 1), ("yz", 0, 1, 1), ("x", 1, 0, 0), ("y", 0, 1, 0), ("z", 0, 0, 1)];
+            int[] lengths = [2_000, 10_000];
+            double[] substitutionRates = [0, 0.1];
+            const int trials = 200;
+            const string bases = "ATCG";
+
+            // The fragments are drawn once, so every subset localizes the same ones.
+            var fragments = new List<(int Length, double Rate, int Genome, int Start, string Sequence)>();
+            foreach (int length in lengths)
+                foreach (double rate in substitutionRates)
+                    for (int trial = 0; trial < trials; trial++)
+                    {
+                        var rng = new Random(BenchmarkTiming.Seed("axis-subsets", length, (int)(100 * rate), trial));
+                        int genome = rng.Next(Corpus.Count);
+                        int start = rng.Next(0, Corpus[genome].Sequence.Length - length);
+                        var chars = Corpus[genome].Sequence.Substring(start, length).ToCharArray();
+                        for (int i = 0; i < chars.Length; i++)
+                            if (rng.NextDouble() < rate) chars[i] = bases[rng.Next(4)];
+                        fragments.Add((length, rate, genome, start, new string(chars)));
+                    }
+
+            ZCurveWindowedProfile Scaled(ZCurveWindowedProfile profile, (string Name, double X, double Y, double Z) s) =>
+                ZCurveWindowedProfile.FromPrecomputedWindows(profile.WindowSize, profile.Windows.Select(w => (w.X * s.X, w.Y * s.Y, w.Z * s.Z)).ToList());
+
+            using var report = File.CreateText("MultiResolution_AxisSubsets.csv");
+            report.WriteLine("Axes, Bacteria AUC genus, Bacteria AUC phylum, Viruses AUC genus, Viruses AUC family, " +
+                string.Join(", ", lengths.SelectMany(l => substitutionRates.Select(r => $"Localized {l / 1000} kbp {100 * r:0}%"))));
+            foreach (var subset in subsets)
+            {
+                var bacteria = Corpus.Select(c => (c.Meta, Profile: Scaled(c.Profile, subset))).ToList();
+                var (aucGenus, aucPhylum) = Aucs(ScoreAllPairs(bacteria));
+
+                var viruses = ViralCorpus.Select(c => Scaled(c.Profile, subset)).ToList();
+                var viralRows = new List<(ViralRelationshipLevel Level, double Score)>();
+                for (int a = 0; a < viruses.Count; a++)
+                    for (int b = a + 1; b < viruses.Count; b++)
+                        viralRows.Add((ViralTaxonomy.Classify(ViralCorpus[a].Meta, ViralCorpus[b].Meta), ZCurveWindowedProfile.Compare(viruses[a], viruses[b])));
+                double ViralAuc(Func<ViralRelationshipLevel, bool> isPositive) => RetrievalClassificationBenchmark.ComputeAuc(
+                    viralRows.Where(r => isPositive(r.Level)).Select(r => r.Score).ToList(), viralRows.Where(r => !isPositive(r.Level)).Select(r => r.Score).ToList());
+
+                var localized = new List<double>();
+                foreach (int length in lengths)
+                    foreach (double rate in substitutionRates)
+                    {
+                        var cell = fragments.Where(f => f.Length == length && f.Rate == rate).ToList();
+                        int hits = 0;
+                        Parallel.ForEach(cell, f =>
+                        {
+                            var query = Scaled(new ZCurveWindowedProfile(f.Sequence, fineWindowSize), subset);
+                            var (_, offset) = ZCurveWindowedProfile.BestAlignment(query, bacteria[f.Genome].Profile);
+                            if (Math.Abs(offset * fineWindowSize - f.Start) < fineWindowSize) Interlocked.Increment(ref hits);
+                        });
+                        localized.Add(hits / (double)cell.Count);
+                    }
+
+                double viralGenus = ViralAuc(l => l is ViralRelationshipLevel.SameGenus), viralFamily = ViralAuc(l => l is not ViralRelationshipLevel.DifferentFamily);
+                report.WriteLine($"{subset.Name}, {aucGenus:F4}, {aucPhylum:F4}, {viralGenus:F4}, {viralFamily:F4}, " + string.Join(", ", localized.Select(v => v.ToString("F3"))));
+                report.Flush();
+                TestContext.Out.WriteLine($"{subset.Name,-3}  bacteria {aucGenus:F4} / {aucPhylum:F4}  viruses {viralGenus:F4} / {viralFamily:F4}  localized " +
+                    string.Join(" ", localized.Select(v => v.ToString("F3"))));
+            }
+
+            Assert.Pass();
+        }
     }
 }

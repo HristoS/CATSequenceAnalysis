@@ -22,13 +22,15 @@ namespace SequenceAnalyses
     /// Homolog top-1 across genera +8.3 points over the 27 alone on 64 genomes no choice was made on (results/README.md section 2,
     /// JointDrop), with exact top-1 unchanged. Leaving out any group, alone or together, lost on at least one corpus.
     ///
-    /// Stored in 4 bits a number (results/README.md section 2, BitDepth: within 0.5 point of int8 on two unseen corpora, 20.5 against 41
-    /// bytes a window). Each number is whitened (times <see cref="Scale"/>), centred (minus <see cref="Mean"/>), rounded to steps of
-    /// <see cref="Step"/> and clipped at +-<see cref="Levels"/> (2.52 sd; about 2.7% of values sit at the top level). The level + 8 is a
-    /// nibble, number f in byte f / 2, low nibble first; a window is <see cref="WindowBytes"/> bytes, the 42nd nibble level 0. A query
-    /// is the levels unpacked, <see cref="QueryStride"/> per window, the 7 past 41 zero. The AVX2 scorer unpacks 32 + 16 nibbles and
-    /// masks the lanes past 41; integer sums make it bit-identical to the scalar path. The 27 aren't the codon profile's int8 bytes, so
-    /// <see cref="ToCodonProfile"/> re-encodes them from the 4-bit levels.
+    /// Stored mixed (2026-12-17, the author's choice for phase 5): the 27 as <see cref="ZCurveCodonProfile"/> stores them, int8 at
+    /// <see cref="CodonStep"/>, byte for byte, so whatever reads the 27 reads them unchanged; the 14 at 4 bits, rounded to steps of
+    /// <see cref="ResidueStep"/> and clipped at +-<see cref="ResidueLevels"/> (2.52 sd). BitDepth (results/README.md section 2) measured this
+    /// layout +1.0 / +0.2 points of homolog top-1 against int8 throughout on two unseen corpora. Every number is first whitened (times
+    /// <see cref="Scale"/>) and centred (minus <see cref="Mean"/>). A window is <see cref="WindowBytes"/> bytes: the 27 int8, then the 14
+    /// levels + 8 as nibbles, number 27 + i in byte 27 + i / 2, low nibble first. A query is <see cref="QueryStride"/> levels per window:
+    /// the 27 in lanes 0-26, the 14 in lanes 32-45, the rest zero. The distance per window is the root of CodonStep^2 times the 27's integer
+    /// sum of squared differences plus ResidueStep^2 times the 14's, so the AVX2 and scalar paths agree to the last bit. The 4-bit layout
+    /// of 2026-12-16 (versions 6 and 7, every number at 4 bits) is read only by <see cref="FromCodonAndLegacy"/>, to convert its rows.
     /// </summary>
     public sealed class ZCurveResidueProfile
     {
@@ -36,17 +38,26 @@ namespace SequenceAnalyses
         public const int ShareCount = 4;
         public const int ResidueCount = 3 * ShareCount + 2;
         public const int FeatureCount = CodonCount + ResidueCount;
-        public const int WindowBytes = (FeatureCount + 1) / 2;
+        public const int WindowBytes = CodonCount + ResidueCount / 2;
         public const int QueryStride = 48;
+        public const int ResidueLane = 32;
         public const int HelixOffset = CodonCount + 3 * ShareCount;
-        public const int Levels = 7;
-        /// <summary>One level in whitened units, near the best 16-level uniform quantizer for a normal number (BitDepth, fixed before the run).</summary>
-        public const double Step = 0.36;
+        public const double CodonStep = ZCurveCodonProfile.Step;
+        public const int CodonLevels = 127;
+        /// <summary>One 4-bit level of the 14 in whitened units, near the best 16-level uniform quantizer for a normal number (BitDepth).</summary>
+        public const double ResidueStep = 0.36;
+        public const int ResidueLevels = 7;
 
-        private const ushort singleSequenceVersion = 6;
-        private const ushort splicedVersion = 7;
-        private const int headLanes = 32;
+        private const ushort singleSequenceVersion = 8;
+        private const ushort splicedVersion = 9;
+        private const ushort legacySingleSequenceVersion = 6;
+        private const ushort legacySplicedVersion = 7;
+        private const int legacyWindowBytes = (FeatureCount + 1) / 2;
         private const int nibbleOffset = 8;
+        // The 14 nibble bytes sit at 27-33; a 16-byte load from 18 ends at the window's last byte, and a 9-byte shift brings them to lane 0.
+        private const int nibbleLoad = WindowBytes - 16;
+        private const double codonWeight = CodonStep * CodonStep;
+        private const double residueWeight = ResidueStep * ResidueStep;
         private const int segmentHalf = 5;
         private const string hydropathyOrder = "ARNDCQEGHILKMFPSTWYV";
 
@@ -61,8 +72,8 @@ namespace SequenceAnalyses
         /// The 14 were fitted on 2026-12-16 (L41 phase 2, scripts/platform-checks/residue_constants_fit.cs) on the codon constants' own
         /// catalogue sample (seed 20261125: 300 BV-BRC sources with a gene layer, 200 viruses, 94 bacteria, 5 archaea, 1 plasmid, and 1
         /// NCBI eukaryote; 448,465 genes, 2,181,081 windows). They differ from the provisional fit on confirm64 by at most 2.3% in scale
-        /// and 0.045 sd in mean. At <see cref="Step"/> 3.06% of all 41 numbers' values sit at the top level. Changing them means
-        /// re-encoding the layer.
+        /// and 0.045 sd in mean. At <see cref="ResidueStep"/> 3.06% of all 41 numbers' values sat at the top level. Changing them means
+        /// re-encoding the layer; the first 27 are the codon profile's and must stay equal to them.
         /// </summary>
         public static readonly IReadOnlyList<double> Scale = Array.AsReadOnly<double>(
         [
@@ -79,19 +90,20 @@ namespace SequenceAnalyses
 
         private static readonly double[] scale = Scale.ToArray();
         private static readonly double[] mean = Mean.ToArray();
-        private static readonly Vector128<sbyte> tailLanes =
-            Vector128.Create(Enumerable.Range(0, QueryStride - headLanes).Select(i => headLanes + i < FeatureCount ? (sbyte)-1 : (sbyte)0).ToArray());
+        // The 27 int8 lanes of a 32-byte load (the 5 after them are nibble bytes) and the 14 unpacked nibble lanes of 16.
+        private static readonly Vector256<sbyte> codonLanes = Vector256.Create(Enumerable.Range(0, 32).Select(i => i < CodonCount ? (sbyte)-1 : (sbyte)0).ToArray());
+        private static readonly Vector128<sbyte> residueLanes = Vector128.Create(Enumerable.Range(0, 16).Select(i => i < ResidueCount ? (sbyte)-1 : (sbyte)0).ToArray());
         private static readonly int[] groupOfLetter = Enumerable.Range(0, 26).Select(l => Array.FindIndex(groups, g => g.Contains((char)('A' + l)))).ToArray();
 
         private readonly ZCurveGeneProfile.Gene[] genes;
-        // Window-major, WindowBytes per window (packed levels), every gene's windows in gene order.
+        // Window-major, WindowBytes per window (27 int8, then 14 packed nibbles), every gene's windows in gene order.
         private readonly byte[] values;
 
         public IReadOnlyList<ZCurveGeneProfile.Gene> Genes => genes;
 
         public int WindowCount => values.Length / WindowBytes;
 
-        /// <summary>The ZCGP version <see cref="ToBinary"/> writes: 6 while every gene is one unspliced stretch of the record, else 7.</summary>
+        /// <summary>The ZCGP version <see cref="ToBinary"/> writes: 8 while every gene is one unspliced stretch of the record, else 9.</summary>
         public int BinaryFormatVersion => genes.Any(g => g.Chromosome != 0 || g.Introns != 0) ? splicedVersion : singleSequenceVersion;
 
         private ZCurveResidueProfile(ZCurveGeneProfile.Gene[] genes, byte[] values)
@@ -124,23 +136,59 @@ namespace SequenceAnalyses
             return Build(parts);
         }
 
-        // Levels (FeatureCount per window) as nibbles, WindowBytes per window.
+        /// <summary>
+        /// The mixed rows of a record from what the two older layers store, with no DNA: the 27 int8 bytes of <paramref name="codon"/> and
+        /// the 14 4-bit levels of <paramref name="legacy"/>, a row of the 4-bit layout of 2026-12-16 (ZCGP version 6 or 7) with the same
+        /// genes in the same order. The result equals <see cref="FromCodingSequences"/> on the genes' DNA byte for byte, since both layers
+        /// were encoded from it with these constants.
+        /// </summary>
+        public static ZCurveResidueProfile FromCodonAndLegacy(ZCurveCodonProfile codon, ReadOnlySpan<byte> legacy)
+        {
+            var version = BinaryPrimitives.ReadUInt16LittleEndian(legacy[4..]);
+            if (version != legacySingleSequenceVersion && version != legacySplicedVersion)
+                throw new FormatException($"Not a 4-bit residue row: ZCGP version {version}.");
+            var genes = new ZCurveGeneProfile.Gene[ZCurveGeneProfile.GeneCountOf(legacy)];
+            var (offset, n) = ZCurveGeneProfile.ReadGeneList(legacy, genes, version == legacySplicedVersion);
+            if (legacy.Length != offset + (long)legacyWindowBytes * n) throw new FormatException("ZCGP header does not match the payload length.");
+            if (!genes.AsSpan().SequenceEqual(codon.Genes.ToArray())) throw new InvalidDataException("The 4-bit row's genes aren't the codon row's.");
+            var codonBytes = codon.StoredBytes();
+            var values = new byte[n * WindowBytes];
+            for (int w = 0; w < n; w++)
+            {
+                codonBytes.Slice(w * CodonCount, CodonCount).CopyTo(values.AsSpan(w * WindowBytes));
+                var old = legacy.Slice(offset + w * legacyWindowBytes, legacyWindowBytes);
+                for (int i = 0; i < ResidueCount; i++)
+                {
+                    int f = CodonCount + i;
+                    int nibble = (f & 1) == 0 ? old[f >> 1] & 0x0F : old[f >> 1] >> 4;
+                    values[w * WindowBytes + CodonCount + i / 2] |= (byte)(nibble << 4 * (i & 1));
+                }
+            }
+            return new ZCurveResidueProfile(genes, values);
+        }
+
+        // Levels (FeatureCount per window) as WindowBytes per window: the 27 as int8 bytes, then the 14 as nibbles.
         private static byte[] Pack(sbyte[] levels)
         {
             int count = levels.Length / FeatureCount;
             var packed = new byte[count * WindowBytes];
             for (int w = 0; w < count; w++)
-                for (int b = 0; b < WindowBytes; b++)
-                {
-                    int low = levels[w * FeatureCount + 2 * b] + nibbleOffset;
-                    int high = 2 * b + 1 < FeatureCount ? levels[w * FeatureCount + 2 * b + 1] + nibbleOffset : nibbleOffset;
-                    packed[w * WindowBytes + b] = (byte)(low | high << 4);
-                }
+            {
+                for (int f = 0; f < CodonCount; f++) packed[w * WindowBytes + f] = (byte)levels[w * FeatureCount + f];
+                for (int i = 0; i < ResidueCount; i++)
+                    packed[w * WindowBytes + CodonCount + i / 2] |= (byte)((levels[w * FeatureCount + CodonCount + i] + nibbleOffset) << 4 * (i & 1));
+            }
             return packed;
         }
 
-        // Number f's level in a packed window.
-        private static int LevelAt(ReadOnlySpan<byte> window, int f) => ((f & 1) == 0 ? window[f >> 1] & 0x0F : window[f >> 1] >> 4) - nibbleOffset;
+        // Number f's level in a stored window: an int8 byte for the 27, a nibble for the 14.
+        private static int LevelAt(ReadOnlySpan<byte> window, int f)
+        {
+            if (f < CodonCount) return (sbyte)window[f];
+            int i = f - CodonCount;
+            byte b = window[CodonCount + i / 2];
+            return ((i & 1) == 0 ? b & 0x0F : b >> 4) - nibbleOffset;
+        }
 
         /// <summary>The genes at <paramref name="indices"/> (a storage bucket), with their windows, kept in order of start.</summary>
         public ZCurveResidueProfile Select(IEnumerable<int> indices) =>
@@ -169,19 +217,15 @@ namespace SequenceAnalyses
             values.AsSpan(genes[gene].FirstWindow * WindowBytes, genes[gene].WindowCount * WindowBytes).ToArray();
 
         /// <summary>
-        /// The same genes as a <see cref="ZCurveCodonProfile"/>, its int8 bytes encoded from this profile's 4-bit levels of the 27. That is
-        /// within half a 4-bit step of the numbers where they weren't clipped, not the bytes the codon profile would store from the DNA.
+        /// The same genes as a <see cref="ZCurveCodonProfile"/>: its int8 bytes are this profile's 27, copied, so it equals the codon
+        /// profile built from the same DNA byte for byte.
         /// </summary>
         public ZCurveCodonProfile ToCodonProfile()
         {
-            var codon = new double[WindowCount * CodonCount];
-            for (int g = 0; g < genes.Length; g++)
-            {
-                var windows = WindowsOf(g);
-                for (int w = 0; w < genes[g].WindowCount; w++)
-                    Array.Copy(windows, w * FeatureCount, codon, (genes[g].FirstWindow + w) * CodonCount, CodonCount);
-            }
-            return ZCurveCodonProfile.FromFeatures(genes.ToArray(), codon);
+            var codon = new sbyte[WindowCount * CodonCount];
+            for (int w = 0; w < WindowCount; w++)
+                for (int f = 0; f < CodonCount; f++) codon[w * CodonCount + f] = (sbyte)values[w * WindowBytes + f];
+            return ZCurveCodonProfile.FromStored(genes.ToArray(), codon);
         }
 
         /// <summary>A gene's 41 numbers per window before whitening and rounding, from its DNA in coding orientation.</summary>
@@ -285,8 +329,8 @@ namespace SequenceAnalyses
         }
 
         /// <summary>
-        /// Gene <paramref name="gene"/>'s windows as stored, back in feature units: within half a step of the unrounded numbers, except
-        /// where a number was clipped at +-<see cref="Levels"/>.
+        /// Gene <paramref name="gene"/>'s windows as stored, back in feature units: within half a step of the unrounded numbers (an int8
+        /// step for the 27, a 4-bit one for the 14), except where a number was clipped.
         /// </summary>
         public double[] WindowsOf(int gene)
         {
@@ -296,22 +340,25 @@ namespace SequenceAnalyses
             {
                 var window = values.AsSpan((first + w) * WindowBytes, WindowBytes);
                 for (int f = 0; f < FeatureCount; f++)
-                    windows[w * FeatureCount + f] = (LevelAt(window, f) * Step + mean[f]) / scale[f];
+                    windows[w * FeatureCount + f] = (LevelAt(window, f) * StepOf(f) + mean[f]) / scale[f];
             }
             return windows;
         }
+
+        /// <summary>The whitened step of number <paramref name="f"/>: <see cref="CodonStep"/> for the 27, <see cref="ResidueStep"/> for the 14.</summary>
+        public static double StepOf(int f) => f < CodonCount ? CodonStep : ResidueStep;
 
         /// <summary>1 - the mean over the common windows of the Euclidean distance, in whitened units, between a query and gene <paramref name="gene"/>.</summary>
         public double Score(sbyte[] query, int gene)
         {
             int count = Math.Min(query.Length / QueryStride, genes[gene].WindowCount);
             if (count == 0) return double.NaN;
-            return 1 - Step * DistanceSum(query, values.AsSpan(genes[gene].FirstWindow * WindowBytes), count) / count;
+            return 1 - DistanceSum(query, values.AsSpan(genes[gene].FirstWindow * WindowBytes), count) / count;
         }
 
         /// <summary>
-        /// Version 6: version 2's header and gene list (<see cref="ZCurveGeneProfile.ToBinary"/>), then windowCount * 21 bytes of packed
-        /// 4-bit levels, window-major. Version 7: version 3's spliced gene list, the same payload. Never any bases.
+        /// Version 8: version 2's header and gene list (<see cref="ZCurveGeneProfile.ToBinary"/>), then windowCount * 34 bytes (27 int8, 7
+        /// bytes of 4-bit levels), window-major. Version 9: version 3's spliced gene list, the same payload. Never any bases.
         /// </summary>
         public byte[] ToBinary()
         {
@@ -353,14 +400,14 @@ namespace SequenceAnalyses
                 var gene = genes[g];
                 if (!candidate(gene)) continue;
                 int count = Math.Min(queryWindows, gene.WindowCount);
-                hit(gene, count == 0 ? double.NaN : 1 - Step * DistanceSum(query, payload[(gene.FirstWindow * WindowBytes)..], count) / count);
+                hit(gene, count == 0 ? double.NaN : 1 - DistanceSum(query, payload[(gene.FirstWindow * WindowBytes)..], count) / count);
             }
         }
 
-        // The sum over `count` windows of the Euclidean distance in steps: per window the integer sum of squared level differences, so the
-        // AVX2 path and the scalar one agree exactly. AVX2: 16 packed bytes give numbers 0-31 (low and high nibbles interleaved), the next
-        // 16 give 32-47, of which the lanes past 40 are masked to level 0 (the query's are 0); sign-extend to 16 bits, MultiplyAddAdjacent.
-        // A window less than 32 bytes from the end of `stored` (the row's last one or two) is read scalar, so nothing past the row is touched.
+        // The sum over `count` windows of the Euclidean distance in whitened units. Per window two integer sums of squared level
+        // differences, the 27's and the 14's, weighted by their steps squared in one double expression, so the AVX2 path and the scalar one
+        // agree exactly. AVX2: the 27 from one 32-byte load with the 5 nibble bytes after them masked, sign-extended to 16 bits; the 14 from
+        // a 16-byte load ending at the window's last byte, shifted down 9 bytes and unpacked. Neither load reaches past the window.
         private static double DistanceSum(sbyte[] query, ReadOnlySpan<byte> stored, int count)
         {
             var nibble = Vector128.Create((byte)0x0F);
@@ -368,28 +415,36 @@ namespace SequenceAnalyses
             double sum = 0;
             for (int w = 0; w < count; w++)
             {
-                var window = stored[(w * WindowBytes)..];
+                var window = stored.Slice(w * WindowBytes, WindowBytes);
                 var q = query.AsSpan(w * QueryStride, QueryStride);
-                int squared = 0;
-                if (Avx2.IsSupported && window.Length >= 2 * Vector128<byte>.Count)
+                int codonSquared = 0, residueSquared = 0;
+                if (Avx2.IsSupported)
                 {
-                    var first = Vector128.Create(window[..16]);
-                    var second = Vector128.Create(window[16..32]);
-                    var levels0 = Sse2.UnpackLow(first & nibble, Vector128.ShiftRightLogical(first, 4) & nibble).AsSByte() - offset;
-                    var levels1 = Sse2.UnpackHigh(first & nibble, Vector128.ShiftRightLogical(first, 4) & nibble).AsSByte() - offset;
-                    var levels2 = (Sse2.UnpackLow(second & nibble, Vector128.ShiftRightLogical(second, 4) & nibble).AsSByte() - offset) & tailLanes;
-                    var d0 = Avx2.ConvertToVector256Int16(Vector128.Create((ReadOnlySpan<sbyte>)q[..16])) - Avx2.ConvertToVector256Int16(levels0);
-                    var d1 = Avx2.ConvertToVector256Int16(Vector128.Create((ReadOnlySpan<sbyte>)q[16..32])) - Avx2.ConvertToVector256Int16(levels1);
-                    var d2 = Avx2.ConvertToVector256Int16(Vector128.Create((ReadOnlySpan<sbyte>)q[32..])) - Avx2.ConvertToVector256Int16(levels2);
-                    squared = Vector256.Sum(Avx2.MultiplyAddAdjacent(d0, d0) + Avx2.MultiplyAddAdjacent(d1, d1) + Avx2.MultiplyAddAdjacent(d2, d2));
+                    var gene = Vector256.Create(MemoryMarshal.Cast<byte, sbyte>(window[..32])) & codonLanes;
+                    var asked = Vector256.Create((ReadOnlySpan<sbyte>)q[..32]);
+                    var low = Avx2.ConvertToVector256Int16(asked.GetLower()) - Avx2.ConvertToVector256Int16(gene.GetLower());
+                    var high = Avx2.ConvertToVector256Int16(asked.GetUpper()) - Avx2.ConvertToVector256Int16(gene.GetUpper());
+                    codonSquared = Vector256.Sum(Avx2.MultiplyAddAdjacent(low, low) + Avx2.MultiplyAddAdjacent(high, high));
+
+                    var packed = Sse2.ShiftRightLogical128BitLane(Vector128.Create(window[nibbleLoad..]), CodonCount - nibbleLoad);
+                    var levels = (Sse2.UnpackLow(packed & nibble, Vector128.ShiftRightLogical(packed, 4) & nibble).AsSByte() - offset) & residueLanes;
+                    var d = Avx2.ConvertToVector256Int16(Vector128.Create((ReadOnlySpan<sbyte>)q[ResidueLane..])) - Avx2.ConvertToVector256Int16(levels);
+                    residueSquared = Vector256.Sum(Avx2.MultiplyAddAdjacent(d, d));
                 }
                 else
-                    for (int f = 0; f < FeatureCount; f++)
+                {
+                    for (int f = 0; f < CodonCount; f++)
                     {
-                        int d = q[f] - LevelAt(window, f);
-                        squared += d * d;
+                        int d = q[f] - (sbyte)window[f];
+                        codonSquared += d * d;
                     }
-                sum += Math.Sqrt(squared);
+                    for (int i = 0; i < ResidueCount; i++)
+                    {
+                        int d = q[ResidueLane + i] - LevelAt(window, CodonCount + i);
+                        residueSquared += d * d;
+                    }
+                }
+                sum += Math.Sqrt(codonWeight * codonSquared + residueWeight * residueSquared);
             }
             return sum;
         }
@@ -404,15 +459,24 @@ namespace SequenceAnalyses
             return (offset, n);
         }
 
-        // Whitened, centred and rounded to levels of Step, clipped at +-Levels; `stride` per window (41 before packing, 48 for a query,
-        // the rest zero).
+        // Whitened, centred and rounded: the 27 to int8 steps exactly as ZCurveCodonProfile rounds them, the 14 to 4-bit steps. `stride`
+        // per window: FeatureCount before packing; QueryStride for a query, the 14 then starting at ResidueLane, the rest zero.
         private static sbyte[] Quantize(double[] features, int stride)
         {
             int windows = features.Length / FeatureCount;
+            int residueAt = stride == QueryStride ? ResidueLane : CodonCount;
             var result = new sbyte[windows * stride];
             for (int w = 0; w < windows; w++)
-                for (int f = 0; f < FeatureCount; f++)
-                    result[w * stride + f] = (sbyte)Math.Clamp(Math.Round((scale[f] * features[w * FeatureCount + f] - mean[f]) / Step), -Levels, Levels);
+            {
+                for (int f = 0; f < CodonCount; f++)
+                    result[w * stride + f] = (sbyte)Math.Clamp(Math.Round((scale[f] * features[w * FeatureCount + f] - mean[f]) / CodonStep), -CodonLevels, CodonLevels);
+                for (int i = 0; i < ResidueCount; i++)
+                {
+                    int f = CodonCount + i;
+                    result[w * stride + residueAt + i] =
+                        (sbyte)Math.Clamp(Math.Round((scale[f] * features[w * FeatureCount + f] - mean[f]) / ResidueStep), -ResidueLevels, ResidueLevels);
+                }
+            }
             return result;
         }
     }
