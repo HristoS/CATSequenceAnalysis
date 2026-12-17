@@ -134,10 +134,19 @@ namespace SequencePlatform.Ingest
             var rebuilt = ZCurveResidueProfile.FromCodingSequences(coding.Select(c => (c.Chromosome, c.Start, c.End, c.Reverse, FamilyOf(c), c.Gene)), geneticCode);
             if (Difference(stored, rebuilt.Genes) is { } difference) return (null, difference);
 
-            var sequenceAt = new Dictionary<(int, int, int, bool), string>();
-            foreach (var c in coding) sequenceAt.TryAdd((c.Chromosome, c.Start, c.End, c.Reverse), c.Gene);
+            // Splice isoforms can share a span, so a gene's sequence is found by its span and introns together (which fix its length);
+            // isoforms equal in both (exons in other places) are taken in CDS order, the order the codon layer kept them in. Anything else
+            // that comes back out of order fails the check below.
+            var sequencesAt = new Dictionary<(int, int, int, bool, int), Queue<string>>();
+            foreach (var c in coding)
+            {
+                var key = (c.Chromosome, c.Start, c.End, c.Reverse, c.End - c.Start - c.Gene.Length);
+                if (!sequencesAt.TryGetValue(key, out var sequences)) sequencesAt[key] = sequences = new Queue<string>();
+                sequences.Enqueue(c.Gene);
+            }
             var ordered = GeneProfiles.InStoredOrder(ZCurveResidueProfile.FromCodingSequences(
-                stored.Select(g => (g.Chromosome, g.Start, g.End, g.Reverse, g.Family, sequenceAt[(g.Chromosome, g.Start, g.End, g.Reverse)])), geneticCode));
+                stored.Select(g => (g.Chromosome, g.Start, g.End, g.Reverse, g.Family,
+                    sequencesAt[(g.Chromosome, g.Start, g.End, g.Reverse, g.Introns)].Dequeue())).ToList(), geneticCode));
             return ordered.Genes.SequenceEqual(stored) ? (ordered, null) : (null, "the same genes, but they don't come back in the stored order");
         }
 

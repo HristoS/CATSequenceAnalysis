@@ -78,6 +78,33 @@ namespace SequencePlatform.Tests
             Assert.That(GeneProfiles.InStoredOrder(residues).Genes, Is.EqualTo(stored), "and so when read back");
         }
 
+        // Splice isoforms of a eukaryote gene often share their start, end and strand: one skips an exon (fewer residues, more intron), or two
+        // differ only in where an exon lies (same residues and introns). Each stored gene must get its own isoform's sequence, the full ties
+        // in CDS order as the codon layer kept them (the local pass, 2026-12-16: 17 NCBI records came out genes_differ before this).
+        [Test]
+        public void IsoformsSharingASpanEachKeepTheirOwnSequence()
+        {
+            string Codons(int seed) => string.Concat(Generator.GetRandomDNA(450, seed).Chunk(3).Select(c => new string(c))
+                .Select(c => c is "TAA" or "TAG" or "TGA" ? "TCA" : c));
+            string first = Codons(37), second = Codons(38), other = Codons(39);
+            string full = "ATG" + first + second + "TAA", skipped = "ATG" + first + "TAA", shifted = "ATG" + other + second + "TAA";
+            const int start = 1_000;
+            int end = start + full.Length + 600;
+            var coding = new[] { full, skipped, shifted }.Select(g => (0, start, end, false, g)).ToList();
+            var stored = GeneProfiles.InStoredOrder(ZCurveCodonProfile.FromCodingSequences(
+                coding.Select(c => (c.Item1, c.start, c.end, c.Item4, ZCurveGeneProfile.NoFamily, c.g)))).Genes;
+
+            var residues = ResidueBackfill.InStoredOrder(stored, coding, ZCurveGeneProfile.standardCode).Residues;
+
+            Assert.That(residues!.Genes, Is.EqualTo(stored));
+            var expected = stored.Select(g => g.Residues < stored.Max(s => s.Residues) ? skipped : null).ToArray();
+            var fullLength = Enumerable.Range(0, stored.Count).Where(g => expected[g] is null).ToArray();
+            (expected[fullLength[0]], expected[fullLength[1]]) = (full, shifted);
+            for (int g = 0; g < stored.Count; g++)
+                Assert.That(residues.WindowsOf(g), Is.EqualTo(ZCurveResidueProfile.FromCodingSequences([(0, start, end, false, ZCurveGeneProfile.NoFamily, expected[g]!)]).WindowsOf(0)),
+                    $"gene {g} is built from its own isoform");
+        }
+
         [Test]
         public async Task PendingAreRecordsWithCodonRowsOnly()
         {

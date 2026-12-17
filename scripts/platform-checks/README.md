@@ -60,3 +60,5 @@ number, check out that commit and point the connection at an archive dump (`sequ
 | `p9_e2b_phage_host.cs` | `P9_E2b_*.csv` | S9.11 arm A6: phage host from both-strand 6-mer frequencies (round 2). Arm C's gate, `p9_e2b_check.cs`, was removed 2026-12-04 (at `df4e35f`) |
 | `contrast_check.cs` | `ContrastCheck_*.csv` | Group-contrast runner for visitors (E5 replay, random-halves control, timing, coverage); stopped, kept for its result line |
 | `p9_kmer_check.cs`, `insert_check.cs` | `P9_KmerCheck.csv`, `P9_InsertCheck.csv` | P9 follow-ups: longer k-mers for phage host; inserts between two genomes |
+| `residue_constants_fit.cs` | — (summary in `results/README.md` §2) | L41 phase 2: `ZCurveResidueProfile`'s Scale and Mean for its 14 residue numbers, from `codon_constants_fit.cs`'s catalogue sample |
+| `residue_catalogue_check.cs` | — (summary in `results/README.md` §2) | L41 phase 4: the residue gene layer against the codon one on the whole catalogue, paired, before `ProteinSearch:Layer` switches: right family first per band, family top-1 per exclusion tier, `SearchAsync` time. Adapted from `codon_catalogue_check.cs` (at `df4e35f`); run after `cluster-genes` |

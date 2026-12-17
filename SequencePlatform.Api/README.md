@@ -242,7 +242,8 @@ default: `gene_profile_codon`, 27 numbers per window, protein null method versio
 at 4 bits, 21 bytes per window, method version 4). Any other value stops the API at startup. A job keeps the layer it was queued with,
 so changing the setting never changes a queued or finished job. Switch to `Residue` only once the residue pass has filled the layer,
 `build-protein-null --layer residue` has run, and the build card's checks pass (`docs/platform/README.md`). Until the residue null is
-built, residue hits carry no p or E.
+built, residue hits carry no p or E. The local stack (`hosting/local/`) runs `Residue` since 2026-12-17, when those checks passed on the
+local catalogue (`results/README.md` §2); the AppHost, and so the server, keeps `Codon` until the server's own residue pass.
 
 On the local catalogue (`results/S43_WorkerTiming.csv`, Release): warm find-similar takes 150-650 ms from POST to Done (the
 upper end is profiling a 4.6 Mbp FASTA query in the POST), localization 0.9-2.3 s; the first search after a start takes about
