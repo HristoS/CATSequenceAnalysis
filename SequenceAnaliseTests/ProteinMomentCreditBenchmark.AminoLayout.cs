@@ -155,7 +155,8 @@ namespace SequenceAnaliseTests
         }
 
         // Per window, the mean hydrophobic moment at 100 and 180 degrees per residue, windows cut as CodonWindows.
-        private static double[] PeriodWindows(string protein)
+        // `half` is the segment's half-width: 5 for L41's 11 residues, other values only for ResidueContent's arms.
+        private static double[] PeriodWindows(string protein, int half = segmentHalf)
         {
             int residues = protein.Length;
             int window = ZCurveGeneProfile.WindowOf(residues);
@@ -168,7 +169,7 @@ namespace SequenceAnaliseTests
             {
                 int w = 2 * r / window;
                 if (w >= count) continue;
-                int from = Math.Max(0, r - segmentHalf), to = Math.Min(residues, r + segmentHalf + 1);
+                int from = Math.Max(0, r - half), to = Math.Min(residues, r + half + 1);
                 double mean = 0;
                 for (int j = from; j < to; j++) mean += values[j];
                 mean /= to - from;

@@ -866,6 +866,35 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       which settles the quantization question for the 14 as `BitDepth` settled it for the 27.
     - At 500+ aa step 0.42 reaches 84.4% against today's 81.2%, the one sizeable difference, but it is not consistent across corpora
       (−1.0 on confirm64b), which is why the rule asks for no corpus negative.
+  - **Nothing worth adding to the 14 either: L41's content stands** (2026-12-18, `ProteinMomentCreditBenchmark.ResidueContent`, 45.1 min
+    over the three kept corpora, `ProteinResidueContent.csv`, not committed). `JointDrop` settled what can leave the 14; this asks what
+    is missing. Two ideas had never been tested in the form they deserved: charge *beside* the group shares (in `AminoProperties` it only
+    ever replaced them, inside a block that lost 2.0 points to L41), and the hydrophobic moment over a segment other than 11 residues.
+    - *Method:* one array of 51 numbers a window holds every arm's content (27 codon, 15 group shares, H at 11, charge P0–P2, H at 19,
+      H at 7) and each arm is a mask over it, so the arms differ in content alone, not in the score form or the weighting. Weights are
+      1 / variance on each corpus's training half over all 51, as `AminoProperties` and `JointDrop` weight theirs. 1,206 homolog queries
+      and 1,920 exact pooled, genome bootstrap. Charge is IMGT's classes (+1 R H K, −1 D E) with all 20 letters counted, so P0 is the
+      window's mean charge and P1 its trend. Rule fixed before the run: adopt only at ≥ +1 point over L41 pooled with the CI above 0,
+      exact top-1 losing ≤ 0.5, and no corpus negative.
+
+    | Arm | Numbers | Homolog top-1 (1,206) | vs L41 | Per set |
+    | --- | --- | --- | --- | --- |
+    | C (the 27 alone) | 27 | 66.33% | −7.3 (−9.1 to −5.5) | −7.7 / −5.9 / −8.4 |
+    | **L41** | **41** | **73.63%** | – | – |
+    | L41 + charge P0–P2 | 44 | 74.21% | +0.6 (−0.7 to +1.8) | +0.3 / −0.2 / **+1.7** |
+    | L41 + H over 19 residues | 43 | 73.22% | −0.4 (−1.4 to +0.5) | −1.3 / +0.5 / −0.5 |
+    | L41, H over 7 instead of 11 | 41 | 73.13% | −0.5 (−1.4 to +0.3) | −0.3 / −0.7 / −0.5 |
+
+    - **No arm passes: L41's 14 stand.** Exact top-1 is 98.96% in every arm.
+    - *The harness reproduces its reference exactly.* C makes 251 homolog hits on confirm64, the number every earlier run made, and L41
+      over C comes out +7.7 / +5.9 / +8.4 against the +7.5 / +5.8 / +8.3 of the layout runs. So these nulls are the arms, not the setup.
+    - *Charge is redundant with the group shares.* +0.6 pooled with the CI straddling 0, and negative on confirm64b. Its +1.7 on
+      confirm64c (CI −0.2 to +3.8) is the kind of single-corpus result the "no corpus negative" clause exists to catch. EDNQ and KRH
+      already split acidic from basic, so the three charge numbers mostly repeat them; at 50–99 aa it does reach 79.5% against 75.9%,
+      the only place worth a second look if the question returns.
+    - *The 11-residue segment is right.* Both 19 and 7 lose, so about three helix turns is the useful scale; nothing is won by looking
+      wider or narrower.
+    - With `JointDrop` (nothing can leave) and this (nothing is worth adding), **the 14's content is closed.**
   - **The 27's consumers on the residue layer: agreement fails, gene matching's accuracy holds** (2026-12-17, build phase 5, no CSV
     kept). Can what reads the codon layer's 27 (membrane marks, gene matching, drawing) read them from the residue rows
     (`ToCodonProfile()`, the 4-bit 27 as int8) instead?
