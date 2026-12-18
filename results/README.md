@@ -807,6 +807,65 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       99.7%. Reported, not gated.
     - *Search time:* median 13.4 s on codon against 10.4 s on residue, **0.78×** (every band 0.61–0.88×). Rule: at most 1.6×. Fewer row
       bytes outweigh the slower scorer, as the phase 1 speed check predicted.
+  - **The mixed layout: the 27 exact, only the 14 at 4 bits** (2026-12-17, the author's choice to settle phase 5; `LibraryLayout`
+    through the rebuilt library, 11.6 min on confirm64c; no CSV kept). The 27 are now `ZCurveCodonProfile`'s own int8 bytes, byte for
+    byte, and the 14 keep step 0.36 at ±7: 34 B a window against 21, ZCGP versions 8 and 9.
+    - *Why:* `ToCodonProfile()` becomes a byte copy, so the membrane marks, gene matching and the gene drawing read exactly the numbers
+      they read today. `BitDepth` had already measured this layout at +1.0 / +0.2 points of homolog top-1 against int8 throughout.
+    - *Acceptance* (phase 1's rule): **+7.5 points over C int8 (CI +4.9 to +10.4)**, exact top-1 unchanged (99.06%), −0.7 against L41
+      in double (CI −2.1 to +0.5). All three conditions hold. By band +2.5 / +8.0 / +9.8 / +6.8 / +8.5; archaea +12.9, bacteria +7.0.
+    - On this corpus it measures the same as the all-4-bit layout did (+7.5, −0.7 against double), so the exactness of the 27 is bought
+      for 13 bytes a window and no accuracy either way.
+    - *Cost:* a protein search reads 1.62× the bytes of the 4-bit layout, about 1.26× the codon layer's (extrapolated from phase 4's
+      0.78× at 21/27 of its bytes). The author accepted that for the cleaner phase 5, with a faster search to be found another way.
+  - **The whitening earns its place and the catalogue's fit transfers: `Scale` stands** (2026-12-18, `ProteinMomentCreditBenchmark.ResidueWeights`,
+    29.7 min over the three kept corpora, `ProteinResidueWeights.csv`, not committed). The author asked whether `Scale` and `Mean`, adopted to
+    sharpen protein search when the profile was the 27 alone, now make it looser beside the 14.
+    - *`Mean` isn't an arm.* It cancels in every difference, so it cannot change a score, only where clipping falls. Nor is an overall
+      factor, which changes no ranking: only the ratio between the blocks matters.
+    - *Method:* the 41 numbers in double, so rounding stays out of it; 1,219 homolog queries and 1,920 exact pooled over confirm64,
+      confirm64b and confirm64c with the genome bootstrap. Rule fixed before the run: change the weights only at ≥ +1 point of homolog
+      top-1 pooled with the CI above 0, exact top-1 losing ≤ 0.5, and no corpus negative.
+
+    | Arm | Homolog top-1 (1,219) | vs today | Per set |
+    | --- | --- | --- | --- |
+    | **today (catalogue 1 / sd)** | **72.85%** | – | – |
+    | flat (raw units) | 70.63% | **−2.2 (−3.9 to −0.5)** | −1.8 / −0.7 / −4.1 |
+    | 1 / variance refit on this corpus | 72.85% | +0.0 (−0.7 to +0.6) | +0.8 / +0.0 / −0.7 |
+    | the 14 ×0.5 | 69.40% | −3.4 (−4.9 to −2.0) | −3.0 / −2.7 / −4.6 |
+    | the 14 ×2 | 69.81% | −3.0 (−4.4 to −1.6) | −5.0 / −2.4 / −1.7 |
+    | the 14 ×4 | 65.14% | −7.7 (−9.5 to −5.9) | −9.5 / −6.3 / −7.3 |
+
+    - **No arm passes: today's whitening stands.** Exact top-1 is 98.96% in every arm (±0.1).
+    - *Whitening is worth 2.2 points.* Raw units lose on all three corpora, most at 500+ aa (77.5% against 81.5%), where the numbers'
+      spreads differ most. So `Scale` has not gone stale: it still earns its place beside the 14.
+    - *The catalogue's fit transfers.* Refitting 1 / variance on each corpus's own training half lands exactly on today's number, so
+      the constants fitted on the catalogue sample are not the limiting factor.
+    - *The blocks are already balanced.* Moving the 14 either way hurts, so one weight per sd is at or near the best ratio; the loss
+      grows with the move (×4 −7.7), which is what a near-optimum looks like.
+  - **The 14's 4-bit step barely matters: 0.36 stands** (2026-12-18, `ProteinMomentCreditBenchmark.ResidueStep`, 30.1 min over the
+    three kept corpora, `ProteinResidueStep.csv`, not committed). With the 27 now held exactly at the codon layer's int8, the 14 are
+    free to be quantized on their own terms; `ResidueStep` 0.36 at ±7 was chosen by `BitDepth` when all 41 shared one step.
+    - *Method:* the 27 at `ZCurveCodonProfile.Step` clipped at ±127, each arm quantizing the 14 only, scored by the library's form
+      (each block's integer sum weighted by its step squared). 1,208 homolog queries and 1,920 exact pooled, genome bootstrap. Rule
+      fixed before the run: change the step only at ≥ +1 point pooled with the CI above 0, exact top-1 losing ≤ 0.5, and no corpus
+      negative, among the 4-bit arms.
+
+    | Arm | Bytes a window | Homolog top-1 (1,208) | vs today | Per set |
+    | --- | --- | --- | --- | --- |
+    | step 0.30 (clip 2.10 sd) | 34 | 73.34% | +0.2 (−0.6 to +1.1) | +0.3 / −0.2 / +0.7 |
+    | **step 0.36, today (2.52 sd)** | **34** | **73.10%** | – | – |
+    | step 0.42 (2.94 sd) | 34 | 73.59% | +0.5 (−0.5 to +1.6) | +1.5 / −1.0 / +1.0 |
+    | step 0.48 (3.36 sd) | 34 | 73.18% | +0.1 (−1.0 to +1.1) | −0.3 / −0.5 / +1.0 |
+    | 5 bits: step 0.18 (2.70 sd), context only | 41 | 73.76% | +0.7 (−0.2 to +1.6) | +1.5 / −0.7 / +1.2 |
+
+    - **No arm passes: step 0.36 stands.** Exact top-1 is 98.96–99.01% throughout.
+    - *The 14 are insensitive to their step.* Every arm lands within 0.7 point of today and every CI straddles 0, over a clip from
+      2.10 to 3.36 sd. So the clipping the virus membrane cut was blamed on is not where accuracy lives.
+    - *More bits for the 14 buy nothing either.* Doubling their levels (5 bits, 41 B a window) gains +0.7 at best, CI straddling 0,
+      which settles the quantization question for the 14 as `BitDepth` settled it for the 27.
+    - At 500+ aa step 0.42 reaches 84.4% against today's 81.2%, the one sizeable difference, but it is not consistent across corpora
+      (−1.0 on confirm64b), which is why the rule asks for no corpus negative.
   - **The 27's consumers on the residue layer: agreement fails, gene matching's accuracy holds** (2026-12-17, build phase 5, no CSV
     kept). Can what reads the codon layer's 27 (membrane marks, gene matching, drawing) read them from the residue rows
     (`ToCodonProfile()`, the 4-bit 27 as int8) instead?
