@@ -818,6 +818,20 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       for 13 bytes a window and no accuracy either way.
     - *Cost:* a protein search reads 1.62× the bytes of the 4-bit layout, about 1.26× the codon layer's (extrapolated from phase 4's
       0.78× at 21/27 of its bytes). The author accepted that for the cleaner phase 5, with a faster search to be found another way.
+    - *Built on the local catalogue and accepted* (2026-12-18, the author's go; `convert-residue-mixed`, no download: the 27 come from
+      the codon rows and the 14 nibbles carry over, which `ResidueConversionTests` asserts equals a build from DNA). 58,344 records in
+      721 s, 0 failed; the layer is wholly ZCGP 8 (987,783 rows) and 9 (3,451), 10.4 GB of row bytes against the 4-bit layer's 7.0 GB.
+      `cluster-genes` 341 s on codon and 552 s on residue (the table 18 → 12 GB, the conversion's dead tuples reclaimed; the database 35
+      → 29 GB), `verify-genes` **1,982,468 rows, 0 mismatches**, the residue protein null (method version 5) 26 buckets in 3.9 min, and
+      `check` then reports nothing owed.
+    - *The card's stop criteria, measured* (`scripts/platform-checks/residue_catalogue_check.cs`, 161 BV-BRC proteins, the whole local
+      catalogue, paired on both layers; no CSV kept). **No stop sign: all three pass.**
+      - Right family first: 100.0% in every band on both layers, so the 0.5-point clause is untouched.
+      - Median search time **1.20× codon's** (14.6 s against 17.6 s; by band 1.14–1.27×), rule at most 1.6×. The byte-ratio
+        extrapolation had said about 1.26×, so the measured cost is a little lower than the one the author accepted.
+      - Genus-removed family top-1 **73.7% → 77.4%, +3.8 points (CI +0.9 to +6.7)**, rule at least +3. It also lands within a point of
+        the 4-bit layer's 77.0%, the card's other clause.
+      - Not gated but worth the note: right gene first 88.4% → 93.7% (+5.3), and right gene or a stand-in first 98.7% → 99.7%.
   - **The whitening earns its place and the catalogue's fit transfers: `Scale` stands** (2026-12-18, `ProteinMomentCreditBenchmark.ResidueWeights`,
     29.7 min over the three kept corpora, `ProteinResidueWeights.csv`, not committed). The author asked whether `Scale` and `Mean`, adopted to
     sharpen protein search when the profile was the 27 alone, now make it looser beside the 14.
