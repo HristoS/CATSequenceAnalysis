@@ -1,5 +1,6 @@
 #:project ../../SequencePlatform.Core/SequencePlatform.Core.csproj
 #:property PublishAot=false
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -37,7 +38,27 @@ using SequencePlatform.Core;
 //      others (several versions, the best counting). Rules (card 2026-12-11): W picks fewer true starts than Prodigal -> no usable start
 //      clue in the window order; multi-start under +5 points on viruses over Prodigal -> dropped; neither reaching 90% on viruses ->
 //      predicted layers stay stopped.
-// Run from the repo root with SEQUENCE_PLATFORM_DB set: dotnet run scripts/platform-checks/gene_finding_check.cs [--starts]
+// --l41 (card 2026-12-21, the author: "use ZCurveResidueProfile to predict genes in unannotated sequences"): the same checks with the
+// residue layer's 41 numbers (the 27 + 14 of the translated protein). Check B adds L1 (41 window means + ln length) and L2 (L1 +
+// position 3), and scores right gene first both with the codon profile (as 2026-12-11) and the residue profile (what protein search
+// now reads). With --starts it adds W41 (window 1 minus the rest, 41 numbers) and W41+C. Rules fixed before the run: L1 or L2 must
+// find >= 95% of stops and be within 3 points of Prodigal's right gene first on the same scorer, else route L stops; W41+C must pick
+// >= 90% of PATRIC's starts on half B, else L41 gives no usable start clue (under +2 points over W+C: the 14 add nothing to starts).
+// --residue-pattern (2026-12-21, the author: "find a pattern in the 14, then use it to choose the start and the window order"; no
+// Prodigal): (1) the 14's window pattern on annotated genes, as --starts does for the 27; (2) at every candidate start of the --starts
+// genes, the raw window-1 14 and the lead (the first 30 residues the start would give: group shares, KRH early, hydropathy, the most
+// hydrophobic stretch, helix and strand moments), against PATRIC's start and its nearest neighbours, as a paired AUC on half B; (3)
+// start pickers on half B: logistic fits and templates (the expected values from half A's PATRIC starts, closest wins). Rules fixed
+// before the run: a number sets the start apart if its AUC against the nearest starts is >= 0.65; C+lead (or C+lead+w1 14) earns a
+// picker card only at >= C + 3 points of starts picked (all, half B); under C + 2 the protein side gives no start clue and the line stops.
+// --homology-starts (2026-12-21, the author: "find the proteins first, then build the genes"; card approved the same day): a start
+// picked by catalogue homology. Up to 100 half-B genes per genome; each candidate start's residue profile, from its own DNA, against the
+// local catalogue's residue layer with the genome's own species left out (tier 0) or its genus (tier 1); E from the stored residue null.
+// Rules fixed before the run: on covered genes (some start has a hit at E <= 0.01) the homology picker must pick >= C + 3 points of
+// PATRIC's starts, else stop; a card for a combined route (Prodigal's stops, homology's starts) needs >= 90% on covered genes and >= 50%
+// of viral genes covered (tier 0).
+// Run from the repo root with SEQUENCE_PLATFORM_DB set: dotnet run scripts/platform-checks/gene_finding_check.cs [--starts] [--l41]
+// [--residue-pattern] [--homology-starts]
 const int seed = 20261211, queriesPerGenome = 250, maxUpstreamCodons = 100;
 const int startGenesPerGenome = 1000, maxCandidateUpstream = 300, contextCodons = 10;
 const double extraPerGene = 0.10;
@@ -49,6 +70,8 @@ const string prodigalImage = "cat-prodigal:check";
 ];
 string[] mycoplasmaOrders = ["Mycoplasmatales", "Entomoplasmatales", "Mycoplasmoidales"];
 string[] bands = ["50-99", "100-166", "167-332", "333-499", "500+"];
+bool l41 = args.Contains("--l41");
+Layer[] scorers = l41 ? [Layer.Codon, Layer.Residue] : [Layer.Codon];
 
 await using var dataSource = NpgsqlDataSource.Create(ConnectionString.Resolve());
 using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
@@ -99,7 +122,7 @@ foreach (var (accession, kind, _, codeOf, family, train) in drawn)
         using (var reader = new StreamReader(await response.Content.ReadAsStreamAsync()))
             foreach (var (id, _, sequence) in FastaReader.ReadRecordStreams(reader))
             {
-                var record = id.StartsWith("accn|", StringComparison.Ordinal) ? id[5..] : id;
+                var record = id.StartsWith("accn|", StringComparison.Ordinal) ? id[5..].TrimEnd('|') : id;
                 if (codeOf.ContainsKey(record)) records[record] = sequence.ReadToEnd().ToUpperInvariant();
             }
         var truth = new List<Cds>();
@@ -133,12 +156,23 @@ var random = new Random(seed);
 var queries = genomes.SelectMany((g, gi) => g.Truth.OrderBy(_ => random.Next()).Take(queriesPerGenome).Select(c =>
 {
     var protein = ZCurveGeneProfile.Translate(c.GeneOf(g.Records[c.Record]), g.CodeOf[c.Record]);
-    return new Query(gi, c, ZCurveCodonProfile.QueryFromProtein(protein, geneticCode: g.CodeOf[c.Record]), protein.Length);
+    return new Query(gi, c, ZCurveCodonProfile.QueryFromProtein(protein, geneticCode: g.CodeOf[c.Record]),
+        ZCurveResidueProfile.QueryFromProtein(protein, geneticCode: g.CodeOf[c.Record]), protein.Length);
 })).ToList();
 Console.WriteLine($"\n{queries.Count:N0} protein queries; {genomes.Sum(g => g.Truth.Count):N0} PATRIC genes in all");
 if (args.Contains("--starts"))
 {
     await StartSignalsAsync();
+    return 0;
+}
+if (args.Contains("--residue-pattern"))
+{
+    ResiduePattern();
+    return 0;
+}
+if (args.Contains("--homology-starts"))
+{
+    await HomologyStartsAsync();
     return 0;
 }
 
@@ -186,12 +220,19 @@ var orfs = new List<Orf>[genomes.Count];
 Parallel.For(0, genomes.Count, gi => orfs[gi] = OrfsOf(genomes[gi]));
 Console.WriteLine($"{orfs.Sum(o => o.Count):N0} ORFs >= {ZCurveGeneProfile.MinResidues} aa, {orfs.Sum(o => o.Count(x => x.Coding)):N0} with a PATRIC stop");
 
-var classifierArms = new (string Name, Func<Orf, double[]> Features)[]
-{
+(string Name, Func<Orf, double[]> Features)[] classifierArms =
+[
     ("Z1 27 + length", o => [.. o.Codon, Math.Log(o.Length)]),
     ("Z2 27 + pos 3 + length", o => [.. o.Codon, .. o.Third, Math.Log(o.Length)]),
     ("0 GC + length", o => [o.Gc, Math.Log(o.Length)]),
-};
+];
+if (l41)
+    classifierArms =
+    [
+        .. classifierArms,
+        ("L1 41 + length", o => [.. o.Residue, Math.Log(o.Length)]),
+        ("L2 41 + pos 3 + length", o => [.. o.Residue, .. o.Third, Math.Log(o.Length)]),
+    ];
 var predicted = new Dictionary<string, List<Cds>[]>
 {
     ["T PATRIC (sanity)"] = genomes.Select(g => g.Truth).ToArray(),
@@ -218,32 +259,36 @@ var testGenomes = Enumerable.Range(0, genomes.Count).Where(gi => !genomes[gi].Tr
 var testQueries = queries.Where(q => !genomes[q.Genome].Train).ToList();
 Console.WriteLine($"half B: {testGenomes.Count} genomes ({string.Join(", ", testGenomes.GroupBy(gi => genomes[gi].Kind).Select(k => $"{k.Count()} {k.Key}"))}), " +
     $"{testGenomes.Sum(gi => genomes[gi].Truth.Count):N0} PATRIC genes, {testQueries.Count:N0} queries");
-Console.WriteLine($"{"arm",-24} {"kind",-10} {"stops found",12} {"same start",11} {"extra/gene",11} {"queries",8} {"first",8} {"or tied",8}");
-foreach (var (arm, layers) in predicted)
+foreach (var scorer in scorers)
 {
-    var pool = Pool.Of(testGenomes.Select(gi => (gi, layers[gi].Select(c => (c, c.GeneOf(genomes[gi].Records[c.Record]), genomes[gi].CodeOf[c.Record])))));
-    var outcomes = testQueries.AsParallel().Select(q =>
+    Console.WriteLine($"\n-- scored with the {scorer.ToString().ToLowerInvariant()} profile --");
+    Console.WriteLine($"{"arm",-24} {"kind",-10} {"stops found",12} {"same start",11} {"extra/gene",11} {"queries",8} {"first",8} {"or tied",8}");
+    foreach (var (arm, layers) in predicted)
     {
-        if (!pool.Has(q.Genome, q.Cds.StopKey)) return (q, false, false);
-        var others = pool.OtherScores(q, out double own, out bool isCandidate);
-        return (q, isCandidate && Beats(own, others, tied: false), isCandidate && Beats(own, others, tied: true));
-    }).ToList();
-    foreach (var kind in testGenomes.Select(gi => genomes[gi].Kind).Distinct().Append("all"))
-    {
-        var inKind = testGenomes.Where(gi => kind == "all" || genomes[gi].Kind == kind).ToList();
-        int truthCount = inKind.Sum(gi => genomes[gi].Truth.Count);
-        int stops = 0, starts = 0, extras = 0;
-        foreach (var gi in inKind)
+        var pool = Pool.Of(testGenomes.Select(gi => (gi, layers[gi].Select(c => (c, c.GeneOf(genomes[gi].Records[c.Record]), genomes[gi].CodeOf[c.Record])))), scorer);
+        var outcomes = testQueries.AsParallel().Select(q =>
         {
-            var byStop = layers[gi].GroupBy(c => c.StopKey).ToDictionary(g => g.Key, g => g.First());
-            var truthStops = genomes[gi].Truth.Select(c => c.StopKey).ToHashSet();
-            foreach (var t in genomes[gi].Truth)
-                if (byStop.TryGetValue(t.StopKey, out var p)) { stops++; if (p.Start == t.Start && p.End == t.End) starts++; }
-            extras += byStop.Keys.Count(k => !truthStops.Contains(k));
+            if (!pool.Has(q.Genome, q.Cds.StopKey)) return (q, false, false);
+            var others = pool.OtherScores(q, out double own, out bool isCandidate);
+            return (q, isCandidate && Beats(own, others, tied: false), isCandidate && Beats(own, others, tied: true));
+        }).ToList();
+        foreach (var kind in testGenomes.Select(gi => genomes[gi].Kind).Distinct().Append("all"))
+        {
+            var inKind = testGenomes.Where(gi => kind == "all" || genomes[gi].Kind == kind).ToList();
+            int truthCount = inKind.Sum(gi => genomes[gi].Truth.Count);
+            int stops = 0, starts = 0, extras = 0;
+            foreach (var gi in inKind)
+            {
+                var byStop = layers[gi].GroupBy(c => c.StopKey).ToDictionary(g => g.Key, g => g.First());
+                var truthStops = genomes[gi].Truth.Select(c => c.StopKey).ToHashSet();
+                foreach (var t in genomes[gi].Truth)
+                    if (byStop.TryGetValue(t.StopKey, out var p)) { stops++; if (p.Start == t.Start && p.End == t.End) starts++; }
+                extras += byStop.Keys.Count(k => !truthStops.Contains(k));
+            }
+            var rows = outcomes.Where(o => kind == "all" || genomes[o.q.Genome].Kind == kind).ToList();
+            Console.WriteLine($"{arm,-24} {kind,-10} {stops / (double)truthCount,12:P1} {starts / (double)truthCount,11:P1} {extras / (double)truthCount,11:F3} " +
+                $"{rows.Count,8:N0} {rows.Count(r => r.Item2) / (double)Math.Max(1, rows.Count),8:P1} {rows.Count(r => r.Item3) / (double)Math.Max(1, rows.Count),8:P1}");
         }
-        var rows = outcomes.Where(o => kind == "all" || genomes[o.q.Genome].Kind == kind).ToList();
-        Console.WriteLine($"{arm,-24} {kind,-10} {stops / (double)truthCount,12:P1} {starts / (double)truthCount,11:P1} {extras / (double)truthCount,11:F3} " +
-            $"{rows.Count,8:N0} {rows.Count(r => r.Item2) / (double)Math.Max(1, rows.Count),8:P1} {rows.Count(r => r.Item3) / (double)Math.Max(1, rows.Count),8:P1}");
     }
 }
 
@@ -270,31 +315,21 @@ async Task StartSignalsAsync()
     var prodigalGenes = new List<Cds>[genomes.Count];
     for (int gi = 0; gi < genomes.Count; gi++) prodigalGenes[gi] = await ProdigalAsync(genomes[gi]);
     MissingViralGenes(prodigalGenes);
+    var sets = StartSets();
 
-    // Every candidate start of up to 1,000 PATRIC genes per genome (seeded), labelled true at PATRIC's start.
-    var pick = new Random(seed + 1);
-    var work = genomes.SelectMany((g, gi) => g.Truth.OrderBy(_ => pick.Next()).Take(startGenesPerGenome).Select(t => (Genome: gi, Truth: t))).ToList();
-    var sets = new (int Genome, Cds Truth, List<StartCandidate> Candidates)[work.Count];
-    Parallel.For(0, work.Count, n =>
-    {
-        var (gi, t) = work[n];
-        sets[n] = (gi, t, CandidatesOf(t, genomes[gi].Records[t.Record], genomes[gi].CodeOf[t.Record], t));
-    });
-    Console.WriteLine($"\n{sets.Length:N0} genes, {sets.Sum(s => s.Candidates.Count):N0} candidate starts (median {Median(sets.Select(s => (double)s.Candidates.Count)):F0} per gene); " +
-        $"PATRIC's start among them for {sets.Count(s => s.Candidates.Any(c => c.IsTrue)) / (double)sets.Length:P1}");
-
-    var arms = new (string Name, Func<StartCandidate, double[]> Features)[]
-    {
+    (string Name, Func<StartCandidate, double[]> Features)[] arms =
+    [
         ("C start region (DNA)", c => c.Region),
         ("W window order (27)", c => c.Order),
         ("W+C", c => [.. c.Region, .. c.Order]),
-    };
+    ];
+    if (l41) arms = [.. arms, ("W41 window order (41)", c => c.Order41), ("W41+C", c => [.. c.Region, .. c.Order41])];
     var training = sets.Where(s => genomes[s.Genome].Train).SelectMany(s => s.Candidates).ToArray();
     var models = arms.Select(a => Logistic.Fit(training.Select(a.Features).ToArray(), training.Select(c => c.IsTrue).ToArray())).ToArray();
     Cds Picked(List<StartCandidate> candidates, int arm) => candidates.MaxBy(c => models[arm].Score(arms[arm].Features(c)))!.Cds;
 
     Console.WriteLine("\n== Start picking on half B: PATRIC's start picked ==");
-    Console.WriteLine($"{"kind",-10} {"genes",-22} {"n",6} {"longest ORF",12} {arms[0].Name,21} {arms[1].Name,20} {arms[2].Name,8} {"Prodigal",9}");
+    Console.WriteLine($"{"kind",-10} {"genes",-22} {"n",6} {"longest ORF",12} {string.Concat(arms.Select(a => $" {a.Name,21}"))} {"Prodigal",9}");
     var test = sets.Where(s => !genomes[s.Genome].Train).ToList();
     foreach (var kind in test.Select(s => genomes[s.Genome].Kind).Distinct().Append("all"))
         foreach (bool foundOnly in new[] { false, true })
@@ -305,8 +340,7 @@ async Task StartSignalsAsync()
             double Share(Func<(int Genome, Cds Truth, List<StartCandidate> Candidates), bool> right) => rows.Count(right) / (double)Math.Max(1, rows.Count);
             string prodigalCell = foundOnly ? $"{Share(s => prodigalByStop[s.Genome][s.Truth.StopKey] == s.Truth),9:P1}" : $"{"-",9}";
             Console.WriteLine($"{kind,-10} {(foundOnly ? "Prodigal found the stop" : "all"),-22} {rows.Count,6:N0} {Share(s => s.Candidates[0].IsTrue),12:P1} " +
-                $"{Share(s => Picked(s.Candidates, 0) == s.Truth),21:P1} {Share(s => Picked(s.Candidates, 1) == s.Truth),20:P1} " +
-                $"{Share(s => Picked(s.Candidates, 2) == s.Truth),8:P1} {prodigalCell}");
+                $"{string.Concat(Enumerable.Range(0, arms.Length).Select(arm => $" {Share(s => Picked(s.Candidates, arm) == s.Truth),21:P1}"))} {prodigalCell}");
         }
 
     // Prodigal's genes on half B, re-started by W+C, and kept at several starts.
@@ -359,22 +393,314 @@ async Task StartSignalsAsync()
     }
 }
 
-// Each window's deviation from its gene's own mean (in sd of the number over all windows of the set), averaged per window position.
-void WindowPattern()
+// Every candidate start of up to 1,000 PATRIC genes per genome (seeded), labelled true at PATRIC's start.
+(int Genome, Cds Truth, List<StartCandidate> Candidates)[] StartSets()
 {
-    string[] names =
+    var pick = new Random(seed + 1);
+    var work = genomes.SelectMany((g, gi) => g.Truth.OrderBy(_ => pick.Next()).Take(startGenesPerGenome).Select(t => (Genome: gi, Truth: t))).ToList();
+    var sets = new (int Genome, Cds Truth, List<StartCandidate> Candidates)[work.Count];
+    Parallel.For(0, work.Count, n =>
+    {
+        var (gi, t) = work[n];
+        sets[n] = (gi, t, CandidatesOf(t, genomes[gi].Records[t.Record], genomes[gi].CodeOf[t.Record], t));
+    });
+    Console.WriteLine($"\n{sets.Length:N0} genes, {sets.Sum(s => s.Candidates.Count):N0} candidate starts (median {Median(sets.Select(s => (double)s.Candidates.Count)):F0} per gene); " +
+        $"PATRIC's start among them for {sets.Count(s => s.Candidates.Any(c => c.IsTrue)) / (double)sets.Length:P1}");
+    return sets;
+}
+
+// --residue-pattern: whether the 14, or the first residues of the protein a start would give, set PATRIC's start apart from the other
+// in-frame starts of its ORF.
+void ResiduePattern()
+{
+    WindowPattern(residue: true);
+    var sets = StartSets();
+    var train = sets.Where(s => genomes[s.Genome].Train).ToList();
+    var test = sets.Where(s => !genomes[s.Genome].Train).ToList();
+    var everyCandidate = sets.SelectMany(s => s.Candidates).ToArray();
+    var names = FeatureNames();
+    string[] leadNames = ["LVIMC share", "AGSTP share", "FYW share", "EDNQ share", "KRH share", "KRH first 10", "hydropathy", "max 11 stretch", "helix moment", "strand moment"];
+    var numbers = Enumerable.Range(0, ZCurveResidueProfile.ResidueCount)
+        .Select(f => (Name: "w1 " + names[ZCurveCodonProfile.FeatureCount + f], Value: (Func<StartCandidate, double>)(c => c.First14[f])))
+        .Concat(Enumerable.Range(0, leadNames.Length).Select(f => (Name: "lead " + leadNames[f], Value: (Func<StartCandidate, double>)(c => c.Lead[f]))))
+        .ToList();
+
+    Console.WriteLine("\n== PATRIC's start against its neighbouring starts: mean in sd over every candidate, and paired AUC on half B ==");
+    Console.WriteLine("AUC: share of (PATRIC's start, another start of its ORF) pairs the number orders right, direction from half A; near: only the next start up- and downstream.");
+    Console.WriteLine($"{"number",-24} {"PATRIC",7} {"next up",8} {"next down",10} {"AUC all",8} {"AUC near",9}");
+    var rows = new List<(string Name, double Own, double Up, double Down, double All, double Near)>();
+    foreach (var (name, value) in numbers)
+    {
+        double mean = everyCandidate.Average(value);
+        double sd = Math.Sqrt(Math.Max(1e-12, everyCandidate.Average(c => Math.Pow(value(c) - mean, 2))));
+        double Z(StartCandidate c) => (value(c) - mean) / sd;
+        var (own, up, down) = (new List<double>(), new List<double>(), new List<double>());
+        foreach (var (_, _, candidates) in sets)
+        {
+            int k = candidates.FindIndex(c => c.IsTrue);
+            if (k < 0) continue;
+            own.Add(Z(candidates[k]));
+            if (k > 0) up.Add(Z(candidates[k - 1]));
+            if (k + 1 < candidates.Count) down.Add(Z(candidates[k + 1]));
+        }
+        int sign = PairedAuc(train, value, nearOnly: false) >= 0.5 ? 1 : -1;
+        rows.Add((name, own.Average(), up.Average(), down.Average(), PairedAuc(test, c => sign * value(c), nearOnly: false), PairedAuc(test, c => sign * value(c), nearOnly: true)));
+    }
+    foreach (var r in rows.OrderByDescending(r => r.Near))
+        Console.WriteLine($"{r.Name,-24} {r.Own,7:F3} {r.Up,8:F3} {r.Down,10:F3} {r.All,8:F3} {r.Near,9:F3}");
+
+    var training = train.SelectMany(s => s.Candidates).ToArray();
+    Func<StartCandidate, double> Fitted(Func<StartCandidate, double[]> features)
+    {
+        var model = Logistic.Fit(training.Select(features).ToArray(), training.Select(c => c.IsTrue).ToArray());
+        return c => model.Score(features(c));
+    }
+    // "Predict the 14, then match": the mean of PATRIC's starts on half A is the expected profile; a candidate scores by closeness in sd.
+    Func<StartCandidate, double> Template(Func<StartCandidate, double[]> features)
+    {
+        var expectedRows = training.Where(c => c.IsTrue).Select(features).ToArray();
+        var allRows = training.Select(features).ToArray();
+        int d = expectedRows[0].Length;
+        var expected = Enumerable.Range(0, d).Select(f => expectedRows.Average(v => v[f])).ToArray();
+        var spread = Enumerable.Range(0, d).Select(f =>
+        {
+            double m = allRows.Average(v => v[f]);
+            return Math.Sqrt(Math.Max(1e-12, allRows.Average(v => (v[f] - m) * (v[f] - m))));
+        }).ToArray();
+        return c =>
+        {
+            var v = features(c);
+            double distance = 0;
+            for (int f = 0; f < d; f++) distance += Math.Pow((v[f] - expected[f]) / spread[f], 2);
+            return -distance;
+        };
+    }
+    (string Name, Func<StartCandidate, double> Score)[] pickers =
     [
-        .. from p in new[] { "1", "2" } from m in new[] { "mean", "trend", "curv" } from a in new[] { "x", "y", "z" } select $"{a}{p} {m}",
-        .. from a in new[] { "x", "y", "z" } from b in new[] { "x", "y", "z" } select $"{a}1*{b}2",
+        ("C", Fitted(c => c.Region)),
+        ("W41+C", Fitted(c => [.. c.Region, .. c.Order41])),
+        ("w1 14 template", Template(c => c.First14)),
+        ("lead template", Template(c => c.Lead)),
+        ("w1 14", Fitted(c => c.First14)),
+        ("lead", Fitted(c => c.Lead)),
+        ("C+lead", Fitted(c => [.. c.Region, .. c.Lead])),
+        ("C+lead+w1 14", Fitted(c => [.. c.Region, .. c.Lead, .. c.First14])),
     ];
-    const int features = ZCurveCodonProfile.FeatureCount;
-    Console.WriteLine("\n== What annotated genes share along their windows: each window minus its gene's mean, in sd; top 10 numbers by window 1 ==");
+    Console.WriteLine("\n== Start picking on half B with the 14 and the lead: PATRIC's start picked ==");
+    Console.WriteLine($"{"kind",-10} {"n",6} {"longest ORF",12}{string.Concat(pickers.Select(p => $" {p.Name,15}"))}");
+    foreach (var kind in test.Select(s => genomes[s.Genome].Kind).Distinct().Append("all"))
+    {
+        var inKind = test.Where(s => kind == "all" || genomes[s.Genome].Kind == kind).ToList();
+        double Share(Func<List<StartCandidate>, StartCandidate> pick) => inKind.Count(s => pick(s.Candidates).IsTrue) / (double)Math.Max(1, inKind.Count);
+        Console.WriteLine($"{kind,-10} {inKind.Count,6:N0} {Share(c => c[0]),12:P1}{string.Concat(pickers.Select(p => $" {Share(c => c.MaxBy(p.Score)!),15:P1}"))}");
+    }
+}
+
+// --homology-starts: each candidate start of a half-B gene, profiled from its own DNA as an upload's gene would be, searched against the
+// local catalogue's residue layer with its own genome and species left out (tier 0), or its genus too (tier 1); the start whose best
+// catalogue hit scores highest (or has the lowest E) is picked. One streamed pass over the table, each row scored in place by the
+// queries whose length band touches its bucket.
+async Task HomologyStartsAsync()
+{
+    const int genesPerGenome = 100;
+    const double coveredLog10E = -2;
+    string[] tierNames = ["species removed", "genus removed"];
+    var sets = StartSets();
+    var training = sets.Where(s => genomes[s.Genome].Train).SelectMany(s => s.Candidates).ToArray();
+    var region = Logistic.Fit(training.Select(c => c.Region).ToArray(), training.Select(c => c.IsTrue).ToArray());
+    var test = sets.Where(s => !genomes[s.Genome].Train).GroupBy(s => s.Genome).SelectMany(g => g.Take(genesPerGenome)).ToList();
+
+    var taxa = new Dictionary<long, (long Source, string? Species, string? Genus)>();
+    var sourceOf = new Dictionary<string, long>(StringComparer.Ordinal);
+    await using (var command = dataSource.CreateCommand(
+        "select r.id, r.source_id, r.tax_species, r.tax_genus, s.accession from sequence_record r join sequence_source s on s.id = r.source_id"))
+    await using (var reader = await command.ExecuteReaderAsync())
+        while (await reader.ReadAsync())
+        {
+            taxa[reader.GetInt64(0)] = (reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3));
+            sourceOf[reader.GetString(4)] = reader.GetInt64(1);
+        }
+    var ownTaxon = test.Select(s => s.Genome).Distinct().ToDictionary(gi => gi, gi =>
+    {
+        long source = sourceOf[genomes[gi].Accession];
+        var records = taxa.Values.Where(t => t.Source == source).ToList();
+        return (Source: source, Species: records.Select(t => t.Species).FirstOrDefault(s => s is not null),
+            Genus: records.Select(t => t.Genus).FirstOrDefault(g => g is not null));
+    });
+
+    var queries = new List<HomologyQuery>();
+    for (int s = 0; s < test.Count; s++)
+    {
+        var (gi, _, candidates) = test[s];
+        for (int k = 0; k < candidates.Count; k++)
+        {
+            var cds = candidates[k].Cds;
+            string code = genomes[gi].CodeOf[cds.Record];
+            string gene = cds.GeneOf(genomes[gi].Records[cds.Record]);
+            var axes = ZCurveResidueProfile.FeaturesFromGene(gene, code);
+            int residues = ZCurveGeneProfile.Translate(gene, code).Length;
+            var query = new ProteinQuery(axes, residues, null,
+                code == ZCurveGeneProfile.mycoplasmaCode ? ProteinQuery.MycoplasmaCode : ProteinQuery.StandardCode, GeneLayer.Residue);
+            queries.Add(new HomologyQuery(s, k, residues, ZCurveResidueProfile.QueryFromFeatures(axes), ProteinSearch.CandidateRule(query),
+                GeneProfiles.BucketsFor(residues, ProteinSearch.LengthBand), ownTaxon[gi]));
+        }
+    }
+    var byBucket = queries.SelectMany((q, i) => q.Buckets.Select(b => (Bucket: b, Query: i))).GroupBy(p => p.Bucket)
+        .ToDictionary(g => g.Key, g => g.Select(p => p.Query).ToArray());
+    Console.WriteLine($"\n{test.Count:N0} half-B genes (up to {genesPerGenome} per genome), {queries.Count:N0} candidate starts as queries, {byBucket.Count} buckets");
+
+    var rows = new BlockingCollection<(long Id, int Bucket, byte[] Payload)>(256);
+    var watch = Stopwatch.StartNew();
+    var workers = Enumerable.Range(0, Environment.ProcessorCount).Select(_ => Task.Run(() =>
+    {
+        var best = new double[queries.Count, tierNames.Length];
+        var scored = new long[queries.Count, tierNames.Length];
+        for (int q = 0; q < queries.Count; q++) for (int t = 0; t < tierNames.Length; t++) best[q, t] = double.NegativeInfinity;
+        var genes = Array.Empty<ZCurveGeneProfile.Gene>();
+        int current = 0;
+        bool genusKept = false;
+        Action<ZCurveGeneProfile.Gene, double> keep = (gene, score) =>
+        {
+            scored[current, 0]++;
+            if (score > best[current, 0]) best[current, 0] = score;
+            if (!genusKept) return;
+            scored[current, 1]++;
+            if (score > best[current, 1]) best[current, 1] = score;
+        };
+        foreach (var (id, bucket, payload) in rows.GetConsumingEnumerable())
+        {
+            if (!byBucket.TryGetValue(bucket, out var inBucket)) continue;
+            int geneCount = ZCurveGeneProfile.GeneCountOf(payload);
+            if (genes.Length < geneCount) genes = new ZCurveGeneProfile.Gene[geneCount];
+            var row = taxa[id];
+            foreach (int q in inBucket)
+            {
+                var own = queries[q].Own;
+                if (row.Source == own.Source || (own.Species is not null && row.Species == own.Species)) continue;
+                current = q;
+                genusKept = own.Genus is null || row.Genus != own.Genus;
+                ZCurveResidueProfile.ScoreRow(payload, queries[q].Packed, genes, queries[q].Rule, keep);
+            }
+        }
+        return (best, scored);
+    })).ToArray();
+    long read = 0;
+    await using (var command = dataSource.CreateCommand(
+        $"select sequence_id, bucket, payload from {GeneProfiles.TableOf(GeneLayer.Residue)} where bucket = any($1) and window_count > 0"))
+    {
+        command.CommandTimeout = 0;
+        command.Parameters.AddWithValue(byBucket.Keys.Select(b => (short)b).ToArray());
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            rows.Add((reader.GetInt64(0), reader.GetInt16(1), reader.GetFieldValue<byte[]>(2)));
+            if (++read % 200_000 == 0) Console.WriteLine($"  {read:N0} rows read, {watch.Elapsed.TotalMinutes:F1} min");
+        }
+    }
+    rows.CompleteAdding();
+    var perWorker = await Task.WhenAll(workers);
+    Console.WriteLine($"Scoring pass: {read:N0} rows, {watch.Elapsed.TotalMinutes:F1} min");
+
+    var nullModel = await ProteinScoreNull.LoadAsync(dataSource, GeneLayer.Residue)
+        ?? throw new InvalidOperationException("No residue protein null is stored: run build-protein-null.");
+    // Per tier and query: the best catalogue score and its log10 E (NaN when nothing was scored).
+    var bestScore = new double[tierNames.Length][];
+    var log10E = new double[tierNames.Length][];
+    for (int t = 0; t < tierNames.Length; t++)
+    {
+        bestScore[t] = new double[queries.Count];
+        log10E[t] = new double[queries.Count];
+        for (int q = 0; q < queries.Count; q++)
+        {
+            double score = perWorker.Max(w => w.best[q, t]);
+            long count = perWorker.Sum(w => w.scored[q, t]);
+            bestScore[t][q] = score;
+            log10E[t][q] = count == 0 || double.IsNegativeInfinity(score) ? double.NaN
+                : nullModel.Assess(queries[q].Residues, score, count)?.Log10E ?? double.NaN;
+        }
+    }
+    var firstQuery = new int[test.Count];
+    for (int q = queries.Count - 1; q >= 0; q--) firstQuery[queries[q].Set] = q;
+
+    for (int t = 0; t < tierNames.Length; t++)
+    {
+        var (scores, es) = (bestScore[t], log10E[t]);
+        int PickBy(int s, Func<int, double> value) =>
+            Enumerable.Range(0, test[s].Candidates.Count).MaxBy(k => value(firstQuery[s] + k) is double v && !double.IsNaN(v) ? v : double.NegativeInfinity);
+        bool Covered(int s) => Enumerable.Range(0, test[s].Candidates.Count).Any(k => es[firstQuery[s] + k] <= coveredLog10E);
+        int ByC(int s) => Enumerable.Range(0, test[s].Candidates.Count).MaxBy(k => region.Score(test[s].Candidates[k].Region));
+        int ByScore(int s) => PickBy(s, q => scores[q]);
+        int ByE(int s) => PickBy(s, q => -es[q]);
+        int ByEElseC(int s) => Covered(s) ? ByE(s) : ByC(s);
+        (string Name, Func<int, int> Pick)[] pickers =
+            [("longest ORF", _ => 0), ("C", ByC), ("H best score", ByScore), ("H lowest E", ByE), ("H E, else C", ByEElseC)];
+
+        Console.WriteLine($"\n== Start picking by catalogue homology, {tierNames[t]} (half B): PATRIC's start picked; covered: some start has a hit at E <= 0.01 ==");
+        Console.WriteLine($"{"kind",-10} {"genes",-8} {"n",6} {"covered",8}{string.Concat(pickers.Select(p => $" {p.Name,13}"))}");
+        foreach (var kind in test.Select(s => genomes[s.Genome].Kind).Distinct().Append("all"))
+            foreach (bool coveredOnly in new[] { false, true })
+            {
+                var inKind = Enumerable.Range(0, test.Count).Where(s => kind == "all" || genomes[test[s].Genome].Kind == kind).ToList();
+                double coverage = inKind.Count(Covered) / (double)Math.Max(1, inKind.Count);
+                if (coveredOnly) inKind = inKind.Where(Covered).ToList();
+                Console.WriteLine($"{kind,-10} {(coveredOnly ? "covered" : "all"),-8} {inKind.Count,6:N0} {coverage,8:P1}" +
+                    string.Concat(pickers.Select(p => $" {inKind.Count(s => test[s].Candidates[p.Pick(s)].IsTrue) / (double)Math.Max(1, inKind.Count),13:P1}")));
+            }
+        var trueE = Enumerable.Range(0, test.Count).Select(s => es[firstQuery[s] + test[s].Candidates.FindIndex(c => c.IsTrue)]).Where(e => !double.IsNaN(e)).ToList();
+        Console.WriteLine($"PATRIC's start, its best hit: median log10 E {Median(trueE):F1}; E <= 0.01 for {trueE.Count(e => e <= coveredLog10E) / (double)Math.Max(1, trueE.Count):P1}");
+    }
+}
+
+static double PairedAuc(IEnumerable<(int Genome, Cds Truth, List<StartCandidate> Candidates)> sets, Func<StartCandidate, double> value, bool nearOnly)
+{
+    double wins = 0;
+    long pairs = 0;
+    foreach (var (_, _, candidates) in sets)
+    {
+        int k = candidates.FindIndex(c => c.IsTrue);
+        if (k < 0) continue;
+        double own = value(candidates[k]);
+        for (int j = 0; j < candidates.Count; j++)
+        {
+            if (j == k || (nearOnly && Math.Abs(j - k) != 1)) continue;
+            double other = value(candidates[j]);
+            wins += own > other ? 1 : own == other ? 0.5 : 0;
+            pairs++;
+        }
+    }
+    return pairs == 0 ? double.NaN : wins / pairs;
+}
+
+static string[] FeatureNames()
+{
+    string[] moments = ["mean", "trend", "curv"];
+    string[] axes = ["x", "y", "z"];
+    string[] groups = ["LVIMC", "AGSTP", "FYW", "EDNQ"];
+    return
+    [
+        .. from p in new[] { "1", "2" } from m in moments from a in axes select $"{a}{p} {m}",
+        .. from a in axes from b in axes select $"{a}1*{b}2",
+        .. from m in moments from g in groups select $"{g} {m}",
+        "helix moment", "strand moment",
+    ];
+}
+
+// Each window's deviation from its gene's own mean (in sd of the number over all windows of the set), averaged per window position.
+// With residue: the 41 numbers, showing all of the 14; else the 27, showing the top 10.
+void WindowPattern(bool residue = false)
+{
+    var names = FeatureNames();
+    int features = residue ? ZCurveResidueProfile.FeatureCount : ZCurveCodonProfile.FeatureCount;
+    Func<string, string, double[]> featuresOf = residue ? ZCurveResidueProfile.FeaturesFromGene : ZCurveCodonProfile.FeaturesFromGene;
+    var shown = residue ? Enumerable.Range(ZCurveCodonProfile.FeatureCount, ZCurveResidueProfile.ResidueCount).ToArray() : Enumerable.Range(0, features).ToArray();
+    int top = residue ? shown.Length : 10;
+    Console.WriteLine($"\n== What annotated genes share along their windows: each window minus its gene's mean, in sd; {(residue ? "the 14" : "top 10 numbers")} by window 1 ==");
     foreach (var (group, member) in new (string, Func<Genome, bool>)[] { ("bacteria + archaea", g => g.Kind != "virus"), ("viruses", g => g.Kind == "virus") })
         foreach (bool longGenes in new[] { false, true })
         {
             var genes = genomes.Where(member).SelectMany(g => g.Truth.Select(t => (Gene: t.GeneOf(g.Records[t.Record]), Code: g.CodeOf[t.Record]))
                     .Where(x => x.Gene.Length / 3 - 1 >= ZCurveGeneProfile.LongResidues == longGenes)
-                    .Select(x => ZCurveCodonProfile.FeaturesFromGene(x.Gene, x.Code)))
+                    .Select(x => featuresOf(x.Gene, x.Code)))
                 .Where(w => w.Length / features >= 3)
                 .ToList();
             if (genes.Count == 0) continue;
@@ -400,11 +726,11 @@ void WindowPattern()
                 }
             }
             Console.WriteLine($"\n{group}, {(longGenes ? "genes of 500+ aa (333-base windows)" : "genes of 50-499 aa (5 windows)")}: {genes.Count:N0} genes");
-            Console.WriteLine($"{"number",-12} " + string.Join(" ", columns.Select(c => $"{c,7}")) + $" {"t (w1)",8}");
-            foreach (int f in Enumerable.Range(0, features).OrderByDescending(f => Math.Abs(deviation[0, f])).Take(10))
+            Console.WriteLine($"{"number",-14} " + string.Join(" ", columns.Select(c => $"{c,7}")) + $" {"t (w1)",8}");
+            foreach (int f in shown.OrderByDescending(f => Math.Abs(deviation[0, f])).Take(top))
             {
                 double spread = Math.Sqrt(Math.Max(1e-12, firstSquares[f] - deviation[0, f] * deviation[0, f]));
-                Console.WriteLine($"{names[f],-12} " + string.Join(" ", Enumerable.Range(0, columns.Length).Select(c => $"{deviation[c, f],7:F3}")) +
+                Console.WriteLine($"{names[f],-14} " + string.Join(" ", Enumerable.Range(0, columns.Length).Select(c => $"{deviation[c, f],7:F3}")) +
                     $" {deviation[0, f] / (spread / Math.Sqrt(genes.Count)),8:F1}");
             }
         }
@@ -459,7 +785,10 @@ List<StartCandidate> CandidatesOf(Cds anchor, string record, string code, Cds? t
     {
         int i = positions[n];
         var cds = anchor.Reverse ? new Cds(anchor.Record, anchor.Start, anchor.End + 3 * up - i, true) : new Cds(anchor.Record, anchor.Start - 3 * up + i, anchor.End, false);
-        list.Add(new StartCandidate(cds, truth is { } t && t == cds, RegionFeatures(extended, i, n, first), OrderFeatures(extended[i..], code)));
+        var windows = ZCurveResidueProfile.FeaturesFromGene(extended[i..], code);
+        var order = OrderFeatures(windows);
+        list.Add(new StartCandidate(cds, truth is { } t && t == cds, RegionFeatures(extended, i, n, first), order[..ZCurveCodonProfile.FeatureCount], order,
+            windows[ZCurveCodonProfile.FeatureCount..ZCurveResidueProfile.FeatureCount], LeadFeatures(extended, i, code)));
     }
     return list;
 }
@@ -492,10 +821,10 @@ static double[] RegionFeatures(string extended, int i, int index, int first)
     }
 }
 
-static double[] OrderFeatures(string gene, string code)
+// Window 1 minus the other windows' mean, for the 41 numbers; the first 27 are the codon profile's (ZCurveResidueProfile keeps them first).
+static double[] OrderFeatures(double[] windows)
 {
-    const int features = ZCurveCodonProfile.FeatureCount;
-    var windows = ZCurveCodonProfile.FeaturesFromGene(gene, code);
+    const int features = ZCurveResidueProfile.FeatureCount;
     int count = windows.Length / features;
     var order = new double[features];
     if (count < 2) return order;
@@ -506,6 +835,48 @@ static double[] OrderFeatures(string gene, string code)
         order[f] = windows[f] - rest;
     }
     return order;
+}
+
+// The first 30 residues of the protein a start would give, its own start residue left out: upstream of the real start they are
+// translated non-coding DNA, downstream the protein's inside. The five groups' shares, KRH in the first 10 (a signal peptide's positive
+// N-region), mean Kyte-Doolittle hydropathy, the most hydrophobic 11-residue stretch (its core), and the hydrophobic moment at 100 and
+// 180 degrees per residue over 11 residues, centred, as ZCurveResidueProfile computes it.
+static double[] LeadFeatures(string extended, int i, string code)
+{
+    const int residues = 30, half = 5, stretch = 11;
+    const string hydropathyOrder = "ARNDCQEGHILKMFPSTWYV";
+    double[] kyteDoolittle = [1.8, -4.5, -3.5, -3.5, 2.5, -3.5, -3.5, -0.4, -3.2, 4.5, 3.8, -3.9, 1.9, 2.8, -1.6, -0.8, -0.7, -0.9, -1.3, 4.2];
+    string[] groups = ["LVIMC", "AGSTP", "FYW", "EDNQ", "KRH"];
+    double[] periods = [100 * Math.PI / 180, Math.PI];
+    var protein = ZCurveGeneProfile.Translate(extended.Substring(i, Math.Min(3 * (residues + 1), (extended.Length - i) / 3 * 3)), code)[1..];
+    int n = protein.Length;
+    var hydropathy = protein.Select(c => hydropathyOrder.IndexOf(c) is int k && k >= 0 ? kyteDoolittle[k] : 0).ToArray();
+    var features = new List<double>();
+    foreach (var group in groups) features.Add(protein.Count(group.Contains) / (double)n);
+    features.Add(protein.Take(10).Count(groups[4].Contains) / 10.0);
+    features.Add(hydropathy.Average());
+    double best = double.NegativeInfinity;
+    for (int s = 0; s + stretch <= n; s++) best = Math.Max(best, hydropathy.Skip(s).Take(stretch).Average());
+    features.Add(best);
+    foreach (double period in periods)
+    {
+        double moment = 0;
+        for (int r = 0; r < n; r++)
+        {
+            int from = Math.Max(0, r - half), to = Math.Min(n, r + half + 1);
+            double mean = 0;
+            for (int j = from; j < to; j++) mean += hydropathy[j] / (to - from);
+            double re = 0, im = 0;
+            for (int j = from; j < to; j++)
+            {
+                re += (hydropathy[j] - mean) * Math.Cos(period * j);
+                im += (hydropathy[j] - mean) * Math.Sin(period * j);
+            }
+            moment += Math.Sqrt(re * re + im * im) / (to - from) / n;
+        }
+        features.Add(moment);
+    }
+    return [.. features];
 }
 
 static bool Beats(double own, double[] othersDescending, bool tied) =>
@@ -641,22 +1012,29 @@ internal readonly record struct Cds(string Record, int Start, int End, bool Reve
     public string GeneOf(string record) => ZCurveGeneProfile.CodingSequence(record, Start, End, Reverse);
 }
 
-internal sealed record StartCandidate(Cds Cds, bool IsTrue, double[] Region, double[] Order);
+internal sealed record StartCandidate(Cds Cds, bool IsTrue, double[] Region, double[] Order, double[] Order41, double[] First14, double[] Lead);
 
-internal sealed record Query(int Genome, Cds Cds, sbyte[] Profile, int Residues)
+internal enum Layer { Codon, Residue }
+
+internal sealed record HomologyQuery(int Set, int Start, int Residues, sbyte[] Packed, Func<ZCurveGeneProfile.Gene, bool> Rule,
+    int[] Buckets, (long Source, string? Species, string? Genus) Own);
+
+internal sealed record Query(int Genome, Cds Cds, sbyte[] Profile, sbyte[] ResidueProfile, int Residues)
 {
     public int Windows => Profile.Length / ZCurveCodonProfile.QueryStride;
 }
 
-internal sealed record Orf(Cds Cds, bool Coding, double[] Codon, double[] Third, double Gc, int Length)
+internal sealed record Orf(Cds Cds, bool Coding, double[] Codon, double[] Residue, double[] Third, double Gc, int Length)
 {
+    // The 41 window means; the codon profile's 27 are their first 27, the same numbers ZCurveCodonProfile.FeaturesFromGene gives.
     public static Orf Of(Cds cds, string gene, string code, bool coding)
     {
-        var windows = ZCurveCodonProfile.FeaturesFromGene(gene, code);
-        int count = windows.Length / ZCurveCodonProfile.FeatureCount;
-        var codon = new double[ZCurveCodonProfile.FeatureCount];
+        var windows = ZCurveResidueProfile.FeaturesFromGene(gene, code);
+        int count = windows.Length / ZCurveResidueProfile.FeatureCount;
+        var residue = new double[ZCurveResidueProfile.FeatureCount];
         for (int w = 0; w < count; w++)
-            for (int f = 0; f < codon.Length; f++) codon[f] += windows[w * codon.Length + f] / count;
+            for (int f = 0; f < residue.Length; f++) residue[f] += windows[w * residue.Length + f] / count;
+        var codon = residue[..ZCurveCodonProfile.FeatureCount];
         var third = new double[3];
         int codons = gene.Length / 3 - 1;
         for (int c = 0; c < codons; c++)
@@ -667,7 +1045,7 @@ internal sealed record Orf(Cds Cds, bool Coding, double[] Codon, double[] Third,
             third[2] += z / (double)codons;
         }
         double gc = gene.Count(b => b is 'G' or 'C') / (double)gene.Length;
-        return new Orf(cds, coding, codon, third, gc, gene.Length);
+        return new Orf(cds, coding, codon, residue, third, gc, gene.Length);
     }
 }
 
@@ -698,26 +1076,27 @@ internal static class CodonTable
     };
 }
 
-// A set of genes as ProteinSearch sees them: one codon profile per gene, sorted by length so a short query reads only its 10% band.
-// A gene may come in several versions (other starts, the same stop): its score is its best version's, and no version competes with it.
+// A set of genes as ProteinSearch sees them: one profile per gene (codon or residue layer), sorted by length so a short query reads only
+// its 10% band. A gene may come in several versions (other starts, the same stop): its score is its best version's, and no version
+// competes with it.
 internal sealed class Pool
 {
-    private readonly (int Genome, (string, bool, int) StopKey, ZCurveCodonProfile Profile, int Residues, int Windows)[] genes;
+    private readonly (int Genome, (string, bool, int) StopKey, Func<Query, double> Score, int Residues, int Windows)[] genes;
     private readonly HashSet<(int, (string, bool, int))> stops;
 
-    private Pool((int, (string, bool, int), ZCurveCodonProfile, int, int)[] genes)
+    private Pool((int, (string, bool, int), Func<Query, double>, int, int)[] genes)
     {
         this.genes = genes;
         stops = genes.Select(g => (g.Item1, g.Item2)).ToHashSet();
     }
 
-    public static Pool Of(IEnumerable<(int Genome, IEnumerable<(Cds Cds, string Gene, string Code)> Genes)> layers)
+    public static Pool Of(IEnumerable<(int Genome, IEnumerable<(Cds Cds, string Gene, string Code)> Genes)> layers, Layer scorer = Layer.Codon)
     {
-        var list = new List<(int, (string, bool, int), ZCurveCodonProfile, int, int)>();
+        var list = new List<(int, (string, bool, int), Func<Query, double>, int, int)>();
         foreach (var (genome, layer) in layers)
             foreach (var (cds, gene, code) in layer)
-                if (Build(gene, code) is { } profile)
-                    list.Add((genome, cds.StopKey, profile, profile.Genes[0].Residues, profile.Genes[0].WindowCount));
+                if (Build(gene, code, scorer) is { } built)
+                    list.Add((genome, cds.StopKey, built.Score, built.Residues, built.Windows));
         return new Pool([.. list.OrderBy(g => g.Item4)]);
     }
 
@@ -740,7 +1119,7 @@ internal sealed class Pool
         for (int i = from; i < to; i++)
         {
             if (!IsCandidate(query, genes[i].Residues, genes[i].Windows)) continue;
-            double score = genes[i].Profile.Score(query.Profile, 0);
+            double score = genes[i].Score(query);
             if (genes[i].Genome == query.Genome && genes[i].StopKey == query.Cds.StopKey) { own = Math.Max(own, score); ownIsCandidate = true; }
             else scores.Add(score);
         }
@@ -749,17 +1128,23 @@ internal sealed class Pool
     }
 
     public static (double Score, bool IsCandidate) ScoreOne(Query query, string gene, string code) =>
-        Build(gene, code) is { } profile && IsCandidate(query, profile.Genes[0].Residues, profile.Genes[0].WindowCount)
-            ? (profile.Score(query.Profile, 0), true) : (double.NaN, false);
+        Build(gene, code, Layer.Codon) is { } built && IsCandidate(query, built.Residues, built.Windows)
+            ? (built.Score(query), true) : (double.NaN, false);
 
     private static bool IsCandidate(Query query, int residues, int windows) => query.Residues >= ZCurveGeneProfile.LongResidues
         ? residues >= ZCurveGeneProfile.LongResidues && windows >= Math.Min(query.Windows, 3)
         : Math.Abs(residues - query.Residues) <= ProteinSearch.LengthBand * query.Residues;
 
-    private static ZCurveCodonProfile? Build(string gene, string code)
+    private static (Func<Query, double> Score, int Residues, int Windows)? Build(string gene, string code, Layer scorer)
     {
-        var profile = ZCurveCodonProfile.FromCodingSequences([(0, 0, gene.Length, false, ZCurveGeneProfile.NoFamily, gene)], code);
-        return profile.Genes.Count == 1 ? profile : null;
+        (int, int, int, bool, int, string)[] coding = [(0, 0, gene.Length, false, ZCurveGeneProfile.NoFamily, gene)];
+        if (scorer == Layer.Residue)
+        {
+            var residue = ZCurveResidueProfile.FromCodingSequences(coding, code);
+            return residue.Genes.Count == 1 ? ((Query q) => residue.Score(q.ResidueProfile, 0), residue.Genes[0].Residues, residue.Genes[0].WindowCount) : null;
+        }
+        var profile = ZCurveCodonProfile.FromCodingSequences(coding, code);
+        return profile.Genes.Count == 1 ? ((Query q) => profile.Score(q.Profile, 0), profile.Genes[0].Residues, profile.Genes[0].WindowCount) : null;
     }
 
     private int LowerBound(int residues)
