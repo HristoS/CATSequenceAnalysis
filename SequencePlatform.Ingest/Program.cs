@@ -29,7 +29,7 @@ using SequencePlatform.Ingest;
 //   convert-residue-mixed [--parallel P] [--limit N]   residue rows of the 4-bit layout (versions 6, 7) rewritten as the mixed one (8, 9) from the codon rows; no download
 //   backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]   each stored gene's name (0025): BV-BRC from feature metadata, NCBI from the CDS file's headers
 //   backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]   500 bp and 32 kbp levels per eukaryote chromosome (0022), by re-downloading; smallest genomes first
-//   build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 5 (the mixed layout)
+//   build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 7 (the mixed layout)
 //   verify-genes                              every gene row against its stored SHA-256 (protein search doesn't hash rows); exit 2 on a mismatch
 //   cluster-genes                             gene_profile_codon rewritten in bucket order, so protein search reads less scattered rows; rerun after a large ingest
 //   profile --fasta X --out X.zcwp            the query-side profile of each record, both strands (X.zcwp and X.rc.zcwp); no database
@@ -870,7 +870,7 @@ static async Task<int> BuildProteinNullAsync(NpgsqlDataSource dataSource, int pe
     foreach (var cell in cells)
     {
         int bin = Enumerable.Range(0, ProteinScoreNull.Bins + 1).First(b => cell.Exceed[b] * 1000 < cell.Pairs);
-        Console.WriteLine($"{cell.Bucket,6} {cell.Queries,8} {cell.Pairs,14:N0} {bin / (double)ProteinScoreNull.Bins,26:F3}");
+        Console.WriteLine($"{cell.Bucket,6} {cell.Queries,8} {cell.Pairs,14:N0} {ProteinScoreNull.LowerEdge(bin),26:F3}");
     }
     Console.WriteLine($"Protein score null: {cells.Count} buckets in {watch.Elapsed.TotalMinutes:F1} min.");
     return 0;

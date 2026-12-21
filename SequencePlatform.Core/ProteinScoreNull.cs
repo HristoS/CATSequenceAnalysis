@@ -17,12 +17,13 @@ namespace SequencePlatform.Core
     /// </summary>
     public sealed class ProteinScoreNull
     {
-        // "3" since W3b (2026-11-25): the codon layer's score (ZCurveCodonProfile). "1" was the unweighted classic score, "2" the weighted
-        // one (2026-11-20); migration 0027 deleted their rows with gene_profile. Until build-protein-null runs, hits carry no p or E.
-        public const string MethodVersion = "3";
-        // "5" since the mixed layout (2026-12-17): the residue layer's score (ZCurveResidueProfile, the 27 at int8 and the 14 at 4 bits), built
-        // beside "3" by build-protein-null --layer residue. "4" was the all-4-bit layout's (L41, migration 0030).
-        public const string ResidueMethodVersion = "5";
+        // "6" since 2026-12-21: the codon layer's score (ZCurveCodonProfile) on the grid from lowestScore. "3" (W3b, 2026-11-25) binned the
+        // same score on 0..1, where every pair fell in bin 0 (results/README.md §2, the protein null's real score range). "1" was the
+        // unweighted classic score, "2" the weighted one; migration 0027 deleted their rows. Until build-protein-null runs, hits carry no p or E.
+        public const string MethodVersion = "6";
+        // "7" since 2026-12-21: the residue layer's score (ZCurveResidueProfile, the mixed layout) on the same grid, built beside "6" by
+        // build-protein-null --layer residue. "5" was the same score on 0..1, "4" the all-4-bit layout's (L41, migration 0030).
+        public const string ResidueMethodVersion = "7";
 
         /// <summary>The method version a layer's null is stored under.</summary>
         public static string MethodVersionOf(GeneLayer layer) => layer switch
@@ -31,12 +32,15 @@ namespace SequencePlatform.Core
             GeneLayer.Residue => ResidueMethodVersion,
             _ => throw new ArgumentException("Only the codon and residue layers have a protein null.", nameof(layer)),
         };
-        public const int Bins = 2000;   // score grid of 1 / Bins from 0 to 1
+        public const int Bins = 2000;   // score grid of (1 - lowestScore) / Bins from lowestScore to 1
+        // Scores are 1 - a mean whitened distance: other-family pairs span -20.2 to -0.35 on both layers and homologs reach about 1, so the
+        // grid starts below every pair measured (protein_null_range_check.cs, 2026-12-21). A score below it counts as reaching the lowest edge.
+        private const double lowestScore = -25;
         private const int minEmpiricalExceedances = 10;
 
         private readonly Dictionary<int, Cell> cells;
 
-        /// <param name="Exceed">Exceed[i]: pairs scoring at least i / <see cref="Bins"/>.</param>
+        /// <param name="Exceed">Exceed[i]: pairs scoring at least <see cref="LowerEdge"/>(i).</param>
         public sealed record Cell(int Bucket, int Queries, long Pairs, long[] Exceed);
 
         private ProteinScoreNull(Dictionary<int, Cell> cells) => this.cells = cells;
@@ -70,7 +74,10 @@ namespace SequencePlatform.Core
         }
 
         // The grid cell a score falls in; a score in a cell counts as reaching that cell's lower edge, which leans conservative.
-        private static int Bin(double score) => Math.Clamp((int)Math.Floor(score * Bins), 0, Bins);
+        private static int Bin(double score) => Math.Clamp((int)Math.Floor((score - lowestScore) / (1 - lowestScore) * Bins), 0, Bins);
+
+        /// <summary>The lowest score of grid cell <paramref name="bin"/>.</summary>
+        public static double LowerEdge(int bin) => lowestScore + bin * (1 - lowestScore) / Bins;
 
         /// <summary>
         /// Scores every query against the genes a search would compare it with, in one pass over the gene rows of the queries' layer, and

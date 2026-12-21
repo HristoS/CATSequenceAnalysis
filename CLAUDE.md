@@ -83,7 +83,9 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
 - `ZCurveCodonProfile.cs` — the stored gene profile, the only one since W3b (the author's decision, 2026-11-25; migration 0027 dropped the
   classic `gene_profile` on 2026-12-03, locally; the server still runs classic until its own W3b deploy, `docs/manual-deployment.md`). The
   platform keeps it in `gene_profile_codon` (migration 0026), filled by `backfill-genes` / `backfill-genes-ncbi`; protein search, gene
-  matching and the protein null (method version "3") score it. A search job queued before 0027 keeps `gene_layer` classic: readable, not
+  matching and the protein null (method version "6"; "7" for the residue layer) score it. The null's grid
+  runs from −25 to 1, because the score is 1 − a whitened distance and is negative for unrelated genes. Versions 3–5 binned it on 0..1,
+  with every pair in bin 0 (fixed 2026-12-21). A search job queued before 0027 keeps `gene_layer` classic: readable, not
   runnable. Gene windows and the gene path read the classic 9 numbers rebuilt exactly from the codon 27
   (`ZCurveCodonProfile.ToGeneProfile`, `GeneProfiles.ReadRebuiltAsync`). Hydropathy and the membrane marks read codon position 2 in the 27
   itself (since 2026-12-04: position 2 fixes most of an amino acid's hydropathy and merging position 1 in diluted it; held-out balanced

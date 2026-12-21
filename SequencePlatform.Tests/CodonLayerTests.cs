@@ -133,7 +133,7 @@ namespace SequencePlatform.Tests
             Assert.That(loaded.Cells.Single(c => c.Bucket == GeneProfiles.LongBucket).Exceed, Is.EqualTo(cell.Exceed));
             await using var versions = ThrowawayDatabase.DataSource.CreateCommand("select count(*) from protein_score_null where method_version = $1");
             versions.Parameters.AddWithValue(ProteinScoreNull.MethodVersion);
-            Assert.That((ProteinScoreNull.MethodVersion, await versions.ExecuteScalarAsync()), Is.EqualTo(("3", (long)cells.Count)));
+            Assert.That((ProteinScoreNull.MethodVersion, await versions.ExecuteScalarAsync()), Is.EqualTo(("6", (long)cells.Count)));
 
             var protein = ZCurveGeneProfile.Translate(genes[1]);
             var classic = queries[1] with { Query = queries[1].Query with { Axes = ZCurveGeneProfile.QueryFromProtein(protein), Layer = GeneLayer.Classic } };

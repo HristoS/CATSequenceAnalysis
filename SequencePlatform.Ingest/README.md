@@ -187,11 +187,13 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   classic layer, so later builds have no such options: every gene command acts on the codon layer. A catalogue that still has only the
   classic layer (the server until its W3b deploy) runs the codon pass on the `df4e35f` build first; 0027 refuses to apply before that.
 - `build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S]` (P7, migration 0019; `--layer residue` since 0030 builds the
-  residue layer's null, method version 4, beside the codon one) builds p and E for protein hits: per query length bucket (the
+  residue layer's null, method version 7, beside the codon one) builds p and E for protein hits: per query length bucket (the
   26 gene buckets), N real BV-BRC proteins with a protein family (default 30, at most 2 per bucket from each stored genome, in a
   seeded order), each scored as a protein search scores it against the genes of other families; the cumulative counts go to
-  `protein_score_null` under method version 3 (the codon layer's score). The proteins are fetched for the build and never stored. Rebuild after a large ingest. The check behind it:
-  `results/ProteinNull_Check.csv`.
+  `protein_score_null` under method version 6 (the codon layer's score). The proteins are fetched for the build and never stored.
+  Rebuild after a large ingest. The checks behind it: `results/ProteinNull_Check.csv`, and `protein_null_range_check.cs` (2026-12-21),
+  which found the versions before 6 and 7 (3, 4, 5) binning a score that is negative on a 0..1 grid, all pairs in bin 0. Most homologs
+  score past every sampled pair, so their E is a bound near 1 / N (about 0.03 at the default 30).
 - Since migration 0030 (L41 phase 3, 2026-12-16) every gene pass and every GenBank upload also writes the residue layer
   (`ZCurveResidueProfile`, 4-bit, in `gene_profile_residue`): the same genes in the same order and buckets, from the same bases, in the
   same transaction. Records stored before 0030 get it from the residue pass. `verify-genes` and `cluster-genes` act on both tables.

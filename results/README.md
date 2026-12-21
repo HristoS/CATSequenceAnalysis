@@ -263,6 +263,72 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     Same start somewhere among the versions: viruses 73.8% → 85.7%. One re-picked start instead is worse (viruses 75.6%, all 81.8%).
     The +5-point rule passes for several starts, but viruses stay under 90%, so predicted layers stay stopped. What's left on viruses:
     starts that none of the three versions has (about 14%), and the short genes missed.
+- **L41 doesn't predict genes either** (2026-12-21, `gene_finding_check.cs --l41` and `--starts --l41`, the same 40 genomes and halves;
+  no CSV kept). Every 2026-12-11 number above reproduced exactly. Rules fixed before the run: an L arm needs ≥ 95% of stops and right
+  gene first within 3 points of Prodigal; W41+C needs ≥ 90% of starts (and +2 over W+C for the 14 to count).
+
+  | Arm (half B) | Stops found | Right gene first (codon / residue scorer) | PATRIC start picked |
+  |---|---|---|---|
+  | Prodigal | 97.6% | 89.4% / 89.3% (viruses 79.0% / 78.8%) | 96.0% (stops it found) |
+  | Z2: 27 + position 3 + ln length | 84.1% | 64.5% / 64.5% | |
+  | L1: 41 window means + ln length | 84.5% | 63.9% / 63.9% | |
+  | L2: 41 + position 3 + ln length | 86.2% | 65.2% / 65.2% | |
+  | W+C (27, from 2026-12-11) | | | 77.4% |
+  | W41 / W41+C | | | 26.0% / 77.6% |
+
+  Both rules fire: the 14 add 2.1 points of stops (L1 over Z1, L2 over Z2) and 0.2 of starts. They describe the protein, and a moved
+  start changes only its first window. On a pool of 19 genomes the residue scorer gives every classifier arm the same right-gene-first
+  share as the codon scorer.
+- **The 14 have a start pattern, but it doesn't pick the start** (2026-12-21, `gene_finding_check.cs --residue-pattern`, the author's
+  idea: find the 14's pattern, then use it to choose the start; same genes and halves, 181,714 candidate starts; no CSV kept).
+  - *Pattern:* window 1 of annotated genes is hydrophobic at its very start: LVIMC curvature +0.38 sd, trend −0.34, mean +0.25
+    (t = 73 / −63 / 50, bacteria and archaea, 50–499 aa). Viruses are the same (+0.50 / −0.42 / +0.30). EDNQ (acidic and amide) is
+    low (−0.14). The helix and strand moments show nothing (|t| ≤ 1.1). It's the hydrophobic N-terminus, the protein side of the 27's
+    AT-rich start ramp.
+  - *True start against its neighbours* (paired AUC on half B, direction from half A). The best number against the next start up- or
+    downstream is the lead's most hydrophobic 11-residue stretch, at **0.556** (rule 0.65). Against every start of the ORF, the best is
+    w1 LVIMC curvature at 0.603. The next start upstream does look like translated non-coding DNA (KRH share +0.60 sd, hydropathy
+    −0.32), but it lies a median 9 codons away, so its first 30 residues are mostly the true protein's.
+  - *Pickers* (PATRIC's start picked, half B, all): C 76.4%; C+lead **77.0%**; C+lead+w1 14 **77.2%** (rule +3 for a card, under +2
+    stops); W41+C 77.6%. "Predict the 14, then match" templates pick 15.2% (lead) and 25.8% (w1 14), under the longest ORF's 60.1%:
+    every start of a real gene sits close to the expected profile.
+  - Stopped by both rules. Like the 27's ramp, the pattern describes the neighbourhood of every real start, not the start itself.
+- **Picking the start by catalogue homology helps only with a same-genus relative; the protein null turned out to be broken**
+  (2026-12-21, `gene_finding_check.cs --homology-starts`, the author's idea: find the protein first, then build the gene). Every
+  candidate start of 1,157 half-B genes (up to 100 per genome, 15,042 starts) was searched against the local residue layer, as
+  protein search compares it, with the genome's own species (tier 1) or genus (tier 2) left out. One pass over 983,014 rows took
+  121 min. No CSV kept.
+  - *Rules fixed before the run:* on covered genes (some start with a hit at E ≤ 0.01), homology must pick ≥ C + 3 points of
+    PATRIC's starts. A card for a combined route needs ≥ 90% on covered genes and ≥ 50% of viral genes covered.
+  - *The rules couldn't be applied:* coverage came out 0.0% and the median E at PATRIC's start was 10^6.3. The protein null is
+    degenerate. Since W3b (2026-11-25), `Score` has been 1 − a mean whitened distance, which is negative for almost every pair, while
+    `ProteinScoreNull`'s grid covers 0 to 1. In the stored nulls ("3" codon, "4", "5" residue), all 3.1 billion pairs fall in bin 0,
+    so any hit scoring under 0.0005 gets p ≈ 1, and anything above gets the bound 1/(N+1). The p and E on protein-search hits have
+    meant nothing since then (`docs/platform/README.md`, Open work).
+  - *Best score as the picker, all genes* (PATRIC's start picked, half B):
+
+    | | longest ORF | C | homology, species removed | homology, genus removed |
+    |---|---|---|---|---|
+    | virus (657) | 58.4% | 79.5% | **88.4%** | 79.5% |
+    | bacterium (400) | 65.0% | 79.2% | 76.7% | 76.2% |
+    | archaeon (100) | 43.0% | 59.0% | 81.0% | 69.0% |
+    | all (1,157) | 59.4% | 77.6% | **83.8%** | 77.4% |
+
+  - Homology picks better starts than the DNA start region C only while a relative from the same genus is in the catalogue:
+    +6.2 points overall and +8.9 on viruses. Without one, the gain is gone (−0.2). Even the better tier stays under 90%.
+    Bacteria lose in both tiers.
+- **The protein null's real score range: homologs separate, the grid was wrong** (2026-12-21, `protein_null_range_check.cs`, the card
+  "fix the protein null"; read-only; 390 BV-BRC proteins with a family, 15 per bucket; 1.56 billion other-family pairs per layer on a
+  grid from −40 to 1 in steps of 0.005; 9 min; no CSV kept).
+  - *Null range:* no pair reaches 0. Pairs span −18.6 to −0.35 (codon) and −20.2 to −0.6 (residue). The null's median rises with
+    length: codon −11.9 at 50–55 aa, −3.8 at 500+ aa; residue about 1–2 units lower. That's why the 0..1 grid held every pair in bin 0.
+  - *Homologs:* a protein's best same-family gene scores a median −0.2 to −2.5 with its own genome removed, beyond the null's 99.9%
+    point in every bucket. Median log10 p is −7.6 (genome removed) and −7.0 (genus removed). p ≤ 0.01 holds for 98.6% / 97.2%, on
+    both layers alike.
+  - *E has a floor:* E ≤ 0.01 is reached by 0% in every bucket. Most homologs lie beyond every null pair, so p is the bound
+    1/(N+1), and E = p × genes scored ≈ 1 / (proteins in the bucket's sample). Here that's 1/15. In the stored null (30 per bucket)
+    it's about 0.03. So a corrected E reads "< 0.03" for nearly every homolog. Going lower needs a much bigger sample or a fitted tail.
+  - Rule (fixed before the run; stop if most buckets' median homolog misses p ≤ 0.01): **0 of 52 buckets miss. Fix the grid.**
 - **A translation layer: every ORF at every start finds orthologs better, but is 30× the rows; translated windows change nothing**
   (2026-12-11, `translation_layer_check.cs`, the author's idea; no CSV kept). The script's scorer equals `ZCurveCodonProfile.Score`
   exactly (largest difference 0 over 4,000 pairs).
