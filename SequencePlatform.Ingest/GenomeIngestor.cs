@@ -121,9 +121,11 @@ namespace SequencePlatform.Ingest
             return new Outcome(CrawlState.Duplicate, DuplicateOf: duplicateOf, DuplicateBy: by);
         }
 
-        // BV-BRC headers look like ">accn|NC_003210   description"; the stored record id is the bare accession.
+        // BV-BRC headers looked like ">accn|NC_003210   description" and since December 2026 like ">accn|NC_003210| description"; the
+        // stored record id is the bare accession either way. With the bar kept, no CDS or contig matched a record, so every new genome
+        // got no_cds and no topology (found by the clean-catalogue catch-up run, 2026-12-21).
         internal static string RecordId(string headerId) =>
-            headerId.StartsWith("accn|", StringComparison.Ordinal) ? headerId[5..] : headerId;
+            headerId.StartsWith("accn|", StringComparison.Ordinal) ? headerId[5..].TrimEnd('|') : headerId;
 
         // Returns true when some record's 500 bp level didn't fit inline (crawl status too_large: that record
         // can't be searched at full resolution until object storage exists). Coarser levels that fit are kept.

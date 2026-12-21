@@ -803,7 +803,7 @@ async Task<Genome> BvBrcAsync(string accession, string label)
     using (var response = await SendAsync($"https://www.bv-brc.org/api/genome_sequence/?eq(genome_id,{accession})&limit(10000)", "application/dna+fasta"))
     using (var reader = new StreamReader(await response.Content.ReadAsStreamAsync()))
         foreach (var (id, _, sequence) in FastaReader.ReadRecordStreams(reader))
-            records[id.StartsWith("accn|", StringComparison.Ordinal) ? id[5..] : id] = sequence.ReadToEnd().ToUpperInvariant();
+            records[id.StartsWith("accn|", StringComparison.Ordinal) ? id[5..].TrimEnd('|') : id] = sequence.ReadToEnd().ToUpperInvariant();
     var genes = new List<Gene>();
     using (var response = await SendAsync($"https://www.bv-brc.org/api/genome_feature/?and(eq(genome_id,{accession}),eq(feature_type,CDS),eq(annotation,PATRIC))" +
         "&select(accession,start,end,strand)&sort(+feature_id)&limit(25000)", "application/json"))

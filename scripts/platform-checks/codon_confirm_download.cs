@@ -134,7 +134,7 @@ async Task<List<string>> BvBrcGenesAsync(string genomeId)
     using (var response = await SendAsync($"https://www.bv-brc.org/api/genome_sequence/?eq(genome_id,{genomeId})&limit(10000)", "application/dna+fasta"))
     using (var reader = new StreamReader(await response.Content.ReadAsStreamAsync()))
         foreach (var (id, _, sequence) in FastaReader.ReadRecordStreams(reader))
-            records[id.StartsWith("accn|", StringComparison.Ordinal) ? id[5..] : id] = sequence.ReadToEnd();
+            records[id.StartsWith("accn|", StringComparison.Ordinal) ? id[5..].TrimEnd('|') : id] = sequence.ReadToEnd();
 
     var genes = new List<string>();
     using (var response = await SendAsync($"https://www.bv-brc.org/api/genome_feature/?and(eq(genome_id,{genomeId}),eq(feature_type,CDS),eq(annotation,PATRIC))" +

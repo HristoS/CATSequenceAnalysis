@@ -42,6 +42,21 @@ namespace SequencePlatform.Tests
                 ZCurveGeneProfile.NoFamily)]).WindowsOf(0)), "the residue layer's windows, from the same bases");
         }
 
+        // BV-BRC's FASTA header gained a bar after the accession (December 2026); the record and its CDS must still meet.
+        [TestCase(">accn|REC1 description")]
+        [TestCase(">accn|REC1| description [some genome | 123.4]")]
+        public void BothBvBrcHeaderFormsMatchTheRecord(string header)
+        {
+            var flank = Generator.GetRandomDNA(1_000, 25);
+            var dna = flank + gene + flank;
+            var cds = new[] { new BvBrcCds("REC1", 1_000, 1_000 + gene.Length, false, null, "a protein") };
+
+            var result = GeneBackfill.Compute(new StringReader($"{header}\n{dna}\n"), [Stored(1, "REC1", dna, null)], cds).Single();
+
+            Assert.That(result.Status, Is.EqualTo(ProteinKmers.Done));
+            Assert.That(result.Genes!.Genes, Has.Count.EqualTo(1));
+        }
+
         // A frameshift product and its short form: one start, two buckets, BV-BRC listing the short one first. Names are read back by
         // position in the stored order (bucket order within a start), so the pass must give genes and names in that order.
         [Test]
