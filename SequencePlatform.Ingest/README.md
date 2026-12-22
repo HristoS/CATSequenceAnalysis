@@ -101,6 +101,19 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   `--dry-run` builds and reports without writing (the largest bucket row against gene rows' 4 MB limit, `GeneProfiles.MaxRowBytes`; genome levels keep 1 MB); `--check-search N` then searches
   N proteins of each assembly through `ProteinSearch` over the whole catalogue. On 2026-11-06, 131 of the 587 stored eukaryotes
   were annotated: 4–38 s per assembly; a 3 Gbp mammal kept 20,457 genes of 47,953 coding sequences (26,268 other isoforms).
+- `backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run]` (migration 0031, 2026-12-22) gives a gene layer to records whose
+  provider annotates none, by predicting the genes from the bases (`GenePrediction` in Core): every ORF of 50 aa or more, read from its
+  first in-frame ATG to its stop, kept longest first with buried ones dropped. The genome is downloaded again and must match what was
+  profiled (the same SHA-256 and dinucleotide counts, as `backfill-genes`), then the record gets its codon and residue gene profile rows
+  and a `gene_name` row whose source is `predicted`; the file is deleted as soon as it is read and no base is stored. A record where the
+  rule keeps no ORF is reported as `none` and gets nothing, so a later run retries it.
+  **Only public BV-BRC virus records of `GenePrediction.Families`** — eukaryote-infecting RNA viruses, whose genome or segment is itself the
+  mRNA — because that is where the rule was measured (`results/README.md` §2: 93.5% of annotated genes found, 0.38 extra per gene, 86.6%
+  with the annotated start, 90.9% right gene first, against Prodigal's 90.5% / 0.17 / 72.4% / 85.8%). Bacteria, archaea and phages start at
+  a Shine-Dalgarno sequence and are out of scope. Amino-acid k-mer counts are deliberately left at the `no_cds` the gene pass wrote, so the
+  CVTree signatures, relatives and trees keep reading curated proteins only; the predicted genes carry no family, so the protein null skips
+  them too. What they join is protein search and gene matching. Run on 2026-12-22: 362 genomes in 2.3 min, 329 records given 947 genes from
+  4,567 candidate ORFs, 35 records with no ORF to keep. To undo, delete those records' gene rows and their `gene_name` row.
 - `backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N]` (migration 0025, 2026-11-22) stores each stored gene's name as
   its provider gives it, for genes stored before the gene passes kept names (`backfill-genes` and `backfill-genes-ncbi` write them since).
   BV-BRC records take their coding sequences' products from BV-BRC's feature list, 20 genomes per listing, with no genome download; NCBI

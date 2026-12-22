@@ -27,6 +27,7 @@ using SequencePlatform.Ingest;
 //   backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]   the residue gene layer (0030) for BV-BRC records stored before it, by re-downloading; same genes or nothing written
 //   backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL]   the same for NCBI eukaryotes, from their CDS files again
 //   convert-residue-mixed [--parallel P] [--limit N]   residue rows of the 4-bit layout (versions 6, 7) rewritten as the mixed one (8, 9) from the codon rows; no download
+//   backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run] [--contact EMAIL]   a gene layer predicted from the bases (0031) for eukaryote-infecting RNA viruses BV-BRC annotates none on, by re-downloading
 //   backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]   each stored gene's name (0025): BV-BRC from feature metadata, NCBI from the CDS file's headers
 //   backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]   500 bp and 32 kbp levels per eukaryote chromosome (0022), by re-downloading; smallest genomes first
 //   build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 7 (the mixed layout)
@@ -53,6 +54,7 @@ const string usage =
     "       | backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck] [--contact EMAIL]\n" +
     "       | backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]\n" +
     "       | backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL] | convert-residue-mixed [--parallel P] [--limit N]\n" +
+    "       | backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run] [--contact EMAIL]\n" +
     "       | backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]\n" +
     "       | backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]\n" +
     "       | build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
@@ -222,6 +224,10 @@ switch (args[0])
             "Then cluster-genes, verify-genes and build-protein-null --layer residue.");
         return failed.Count == 0 ? 0 : 2;
     }
+    case "backfill-genes-predicted":
+        return await BackfillPredictedGenesAsync(dataSource, int.Parse(Option("--limit") ?? "100"),
+            Option("--sample") is { } predictedSeed ? int.Parse(predictedSeed) : null, Option("--contact"), args.Contains("--dry-run"));
+
     case "backfill-gene-names":
         return await BackfillGeneNamesAsync(dataSource, Option("--provider"), Option("--kind"), int.Parse(Option("--limit") ?? "1000000"), Option("--contact"));
 
@@ -848,6 +854,42 @@ static async Task<int> BackfillKmersAsync(NpgsqlDataSource dataSource, int limit
         }
         if ((i + 1) % 25 == 0 || i + 1 == genomes.Count)
             Console.WriteLine($"  {i + 1}/{genomes.Count} genomes, {watch.Elapsed.TotalMinutes:F1} min, {watch.Elapsed.TotalSeconds / (i + 1):F2} s each; " +
+                string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")) + (failed > 0 ? $", failed {failed}" : ""));
+    }
+    return failed == 0 ? 0 : 1;
+}
+
+// Genes predicted from the bases for records BV-BRC annotates none on, in the families the rule was measured on
+// (GenePrediction.Families, eukaryote-infecting RNA viruses). --dry-run predicts and reports without writing anything.
+static async Task<int> BackfillPredictedGenesAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, bool dryRun)
+{
+    using var client = new BvBrcClient(contact);
+    var backfill = new PredictedGeneBackfill(dataSource, client);
+    var genomes = await backfill.PendingGenomesAsync(limit, seed);
+    Console.WriteLine($"{genomes.Count} genomes with a record to predict genes for{(seed is null ? "" : $" (random sample, seed {seed})")}" +
+        (dryRun ? ", dry run" : "") + ".");
+    var statuses = new Dictionary<string, int>();
+    int failed = 0, genes = 0, candidates = 0;
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    for (int i = 0; i < genomes.Count; i++)
+    {
+        try
+        {
+            foreach (var result in await backfill.BackfillAsync(genomes[i], dryRun))
+            {
+                statuses[result.Status] = statuses.GetValueOrDefault(result.Status) + 1;
+                genes += result.Genes;
+                candidates += result.Candidates;
+            }
+        }
+        catch (Exception e)
+        {
+            // Nothing was written for this genome, so the next run tries it again.
+            failed++;
+            Console.WriteLine($"  {genomes[i]}: {e.GetType().Name}: {e.Message}");
+        }
+        if ((i + 1) % 25 == 0 || i + 1 == genomes.Count)
+            Console.WriteLine($"  {i + 1}/{genomes.Count} genomes, {watch.Elapsed.TotalMinutes:F1} min, {genes:N0} genes kept of {candidates:N0} candidate ORFs; " +
                 string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")) + (failed > 0 ? $", failed {failed}" : ""));
     }
     return failed == 0 ? 0 : 1;

@@ -139,6 +139,14 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   per-query hash: `verify-genes` checks the rows; since then PostgreSQL's transfer is most of a query, `results/SearchBreakdown_*.csv`, and `cluster-genes` keeps each bucket's rows together); each hit carries p and E against genes of other families, `ProteinScoreNull`, migration 0019, built by `build-protein-null`). `GeneMatching` pairs a gene with its reciprocal best hit in another record by the same codon score, for genes without a family (NCBI eukaryotes; `results/GeneMatch_Check.csv`), served on demand, nothing stored. `GeneNames` (migration
   0025) keeps each gene's name as its provider gives it (BV-BRC product, NCBI `[protein=]`), one int array per record in gene-profile order;
   the gene passes write it and `backfill-gene-names` fills older records.
+  `GenePrediction` (migration 0031, 2026-12-22) reads genes from the bases alone where a provider annotates none: every ORF of 50 aa or more
+  from its first in-frame ATG to its stop, kept longest first with buried ones dropped, written by `backfill-genes-predicted` and marked by
+  `gene_name.source` = 'predicted'. **Only** for the eukaryote-infecting RNA virus families in `GenePrediction.Families`, where it was measured
+  (93.5% of annotated genes found, 0.38 extra per gene, 86.6% with the annotated start, 90.9% right gene first, against Prodigal's
+  90.5% / 0.17 / 72.4% / 85.8%; `results/README.md` §2); bacteria, archaea and phages start at a Shine-Dalgarno sequence, where Prodigal is far
+  better (88–98% of starts confirmed in the lab, against 87.2% for our best model) and this rule was not measured. Predicted genes carry no
+  family, so the protein null skips them, and their amino-acid k-mers are deliberately not written, so the CVTree signatures, relatives and
+  trees stay on curated proteins; what they do join is protein search and gene matching.
 - `SequencePlatform.Api/`: ASP.NET Core minimal API on localhost:5080 (P4; see its README). Per-user API keys (`Users` in Core,
   only the SHA-256 stored); `CatalogueFilter.ViewerId` makes an upload visible to its owner only, and no viewer means public records
   only. The neighbour graph and score null are built from public records only. Uploads (`POST /api/sequences`) take the raw
