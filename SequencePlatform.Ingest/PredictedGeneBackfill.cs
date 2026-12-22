@@ -16,9 +16,10 @@ namespace SequencePlatform.Ingest
     /// stored.
     /// <para>
     /// Only public BV-BRC virus records of <see cref="GenePrediction.Families"/> are in scope, because that is where the rule was
-    /// measured. Amino-acid k-mer counts are deliberately left alone: they stay at the no_cds the gene pass wrote, so the CVTree
-    /// signatures, relatives and trees keep reading curated proteins only. The predicted genes carry no family, so the protein null
-    /// skips them too; what they do join is protein search and gene matching.
+    /// measured. Amino-acid k-mer counts go in under <see cref="ProteinKmers.Predicted"/> (migration 0032), which every reader of the
+    /// curated CVTree index filters out, so the signatures, relatives and trees keep reading curated proteins and a predicted vector is
+    /// served only as the suggested view. The predicted genes carry no family, so the protein null skips them too; what they do join is
+    /// protein search, gene matching and the suggested relatives.
     /// </para>
     /// </summary>
     internal sealed class PredictedGeneBackfill
@@ -32,13 +33,23 @@ namespace SequencePlatform.Ingest
             this.client = client;
         }
 
-        /// <summary>BV-BRC genomes with a public in-scope record that has no gene profile yet; with a seed, in a fixed random order.</summary>
+        /// <summary>
+        /// What a record in scope still owes: no gene profile at all, or a predicted layer whose amino-acid k-mers were never written
+        /// (migration 0032 gave them their own status; the layers written before it have none). Both halves must read the same here and
+        /// in <see cref="StoredAsync"/>, or the pass would keep offering a genome it then does nothing for.
+        /// </summary>
+        private const string owed =
+            "(not exists (select 1 from gene_profile_codon g where g.sequence_id = r.id) " +
+            " or (exists (select 1 from gene_name n where n.sequence_id = r.id and n.source = 'predicted') " +
+            "     and not exists (select 1 from protein_kmer p where p.sequence_id = r.id and p.k = 4 and p.status = 'predicted')))";
+
+        /// <summary>BV-BRC genomes with a public in-scope record that still owes a predicted layer; with a seed, in a fixed random order.</summary>
         public async Task<List<string>> PendingGenomesAsync(int limit, int? seed)
         {
             await using var command = dataSource.CreateCommand(
                 "select s.accession from sequence_source s where s.provider = $1 and s.owner_id is null and exists (" +
                 "  select 1 from sequence_record r where r.source_id = s.id and r.kind = 'virus' and r.tax_family = any($2) " +
-                "  and not exists (select 1 from gene_profile_codon g where g.sequence_id = r.id)) " +
+                "  and " + owed + ") " +
                 (seed is null ? "order by s.id " : "order by md5(s.accession || $4) ") + "limit $3");
             command.Parameters.AddWithValue(GenomeIngestor.Provider);
             command.Parameters.AddWithValue(GenePrediction.Families);
@@ -71,7 +82,7 @@ namespace SequencePlatform.Ingest
             await using var connection = await dataSource.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             foreach (var (result, layer) in computed.Where(c => c.Layer is not null))
-                await RecordGeneLayer.WriteAsync(connection, transaction, result.SequenceId, layer!, GenePrediction.Source, proteinKmers: false);
+                await RecordGeneLayer.WriteAsync(connection, transaction, result.SequenceId, layer!, GenePrediction.Source);
             await transaction.CommitAsync();
             return computed.Select(c => c.Result).ToList();
         }
@@ -111,8 +122,7 @@ namespace SequencePlatform.Ingest
             await using var command = dataSource.CreateCommand(
                 "select r.id, r.record_id, r.sequence_sha256, r.dinucleotide_counts, false, r.tax_order " +
                 "from sequence_record r join sequence_source s on s.id = r.source_id " +
-                "where s.provider = $1 and s.accession = $2 and r.kind = 'virus' and r.tax_family = any($3) " +
-                "and not exists (select 1 from gene_profile_codon g where g.sequence_id = r.id)");
+                "where s.provider = $1 and s.accession = $2 and r.kind = 'virus' and r.tax_family = any($3) and " + owed);
             command.Parameters.AddWithValue(GenomeIngestor.Provider);
             command.Parameters.AddWithValue(genomeId);
             command.Parameters.AddWithValue(GenePrediction.Families);

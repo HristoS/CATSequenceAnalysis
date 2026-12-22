@@ -24,8 +24,10 @@ namespace SequencePlatform.Api
                 .WithName("GetRelatives")
                 .WithSummary("The genomes nearest to a record, by amino-acid CVTree or by dinucleotide signature")
                 .WithDescription("Relatives come from the record's group: bacteria and archaea together, or viruses. A record with a gene layer is " +
-                    "compared by amino-acid CVTree with the genomes that have one; any other (eukaryotes, uploads) by dinucleotide signature with all; " +
-                    "signature says which. One record stands for each catalogue genome (its largest chromosome); plasmids and profile-only uploads have " +
+                    "compared by amino-acid CVTree with the genomes that have one; a record whose genes were predicted from its bases is compared by " +
+                    "the same measure over its predicted proteins, against those same annotated genomes, and signature then says \"suggested\"; any " +
+                    "other (eukaryotes, uploads without genes) by dinucleotide signature with all. Always read signature to know which was used. " +
+                    "One record stands for each catalogue genome (its largest chromosome); plasmids and profile-only uploads have " +
                     "no relatives. k is 1-100, default 10.")
                 .ProducesProblem(StatusCodes.Status400BadRequest)
                 .ProducesProblem(StatusCodes.Status404NotFound);
@@ -51,7 +53,9 @@ namespace SequencePlatform.Api
                 .WithName("GetTree")
                 .WithSummary("A tree of genomes, by amino-acid CVTree when every leaf has a gene layer, else by dinucleotide signature")
                 .WithDescription("Leaves are either ids (comma-separated record ids) or every genome of one taxon (rank and taxon, as the catalogue " +
-                    "filter). 3 to 500 leaves, all bacteria and archaea or all viruses. method is upgma (default) or nj. Newick labels are record ids.")
+                    "filter). 3 to 500 leaves, all bacteria and archaea or all viruses. method is upgma (default) or nj. Newick labels are record ids. " +
+                    "A leaf whose genes were predicted from its bases contributes a vector built from those predicted proteins: suggested lists those " +
+                    "leaves and signature says so, because with two or more of them the tree compares one guess with another, which nothing has measured.")
                 .ProducesProblem(StatusCodes.Status400BadRequest);
 
             app.MapGroup("/api/landscape").WithTags("Organisms").MapGet("/", LandscapeAsync)
@@ -155,10 +159,10 @@ namespace SequencePlatform.Api
             var groups = leaves.Select(id => Checked(id, rows[id].Kind, rows[id].Counts)).Distinct().ToList();
             if (groups.Count > 1) throw new ArgumentException("A tree holds bacteria and archaea, or viruses, not both.");
             await index.RefreshAsync(cancellationToken);
-            var (tree, signature, withoutCvTree) = index.Tree(leaves.Select(id => (id, rows[id].Counts!)).ToList(), groups[0], method);
+            var (tree, signature, withoutCvTree, suggested) = index.Tree(leaves.Select(id => (id, rows[id].Counts!)).ToList(), groups[0], method);
             var records = await Catalogue.ByIdsAsync(dataSource, leaves, cancellationToken);
             return TypedResults.Ok(new TreeResponse(method.ToLowerInvariant(), signature, tree.ToNewick(),
-                leaves.Select(id => SequenceSummaryResponse.From(records[id])).ToList(), withoutCvTree));
+                leaves.Select(id => SequenceSummaryResponse.From(records[id])).ToList(), withoutCvTree, suggested));
         }
 
         private static void CheckSize(int leaves)

@@ -31,7 +31,11 @@ function Relatives({ id, kind }) {
   if (error) return html`<${Message}>${error}<//>`;
   if (!result) return html`<${Message}>Finding relatives…<//>`;
   const ids = [id, ...result.items.map(r => r.sequence.id)];
-  return html`<ol class="relatives">
+  // A record whose genes were predicted is ranked by a vector built from those predicted proteins, against the same annotated genomes.
+  const suggested = result.signature.includes("suggested");
+  return html`${suggested && html`<p class="badges"><span class="methodbadge predicted" title=${SUGGESTED_TITLE}>Suggested</span>
+      <span class="hint">From this record's predicted proteins.</span></p>`}
+    <ol class="relatives">
       ${result.items.map(r => html`<li key=${r.sequence.id}>
         <a href="#/sequences/${r.sequence.id}">${r.sequence.name || r.sequence.recordId}</a>
         <span class="mono">${r.distance.toFixed(3)}</span>
@@ -42,8 +46,15 @@ function Relatives({ id, kind }) {
       <a class="button" href=${compareHref(ids.slice(0, 3))}>Compare with the nearest two</a>
       <a class="button" href="#/map?group=${kind === "virus" ? "viral" : kind === "eukaryote" ? "eukaryotic" : "cellular"}&id=${id}">Show on the map</a>
     </p>
-    <p class="hint">Nearest by ${result.signature}; the number is the distance, smaller is closer.</p>`;
+    <p class="hint">Nearest by ${result.signature}; the number is the distance, smaller is closer.</p>
+    ${suggested && html`<p class="hint">No provider annotates genes on this record, so the proteins compared here were read from its bases.
+      Against 160 virus records whose annotation was known, a list built this way held the right genus for 6.0 of its 10 nearest, the same
+      as one built from the annotated proteins (5.7) and twice what the whole-genome composition signature gives (3.1), and it put the
+      record's own annotated genome first 97.5% of the time. Still a suggestion: the genes it rests on were not curated.</p>`}`;
 }
+
+const SUGGESTED_TITLE = "This record has no annotated genes, so its relatives were found from proteins read off its bases. They are ranked " +
+  "against annotated genomes, which is how the method was measured.";
 
 function Signature({ id }) {
   const [view, setView] = useState("karlin");

@@ -48,7 +48,8 @@ namespace SequencePlatform.Tests
             return AminoAcidKmers.Count(proteins, CvTreeSignature.K);
         }
 
-        private static async Task<long> GenomeAsync(string name, string kind, int seed, int? group)
+        /// <param name="status">Which kind of counts to store: curated, or <see cref="ProteinKmers.Predicted"/> for a predicted gene layer.</param>
+        private static async Task<long> GenomeAsync(string name, string kind, int seed, int? group, string status = ProteinKmers.Done)
         {
             long id = await ThrowawayDatabase.InsertRecordAsync(provider, name, 1_000_000, kind);
             var rng = new Random(seed);
@@ -61,7 +62,7 @@ namespace SequencePlatform.Tests
                 await command.ExecuteNonQueryAsync();
             }
             if (group is int g)
-                await ProteinKmers.WriteAsync(connection, transaction, id, CvTreeSignature.K, ProteinKmers.Done, 40, FourMers(g, seed));
+                await ProteinKmers.WriteAsync(connection, transaction, id, CvTreeSignature.K, status, 40, FourMers(g, seed));
             await transaction.CommitAsync();
             return id;
         }
@@ -77,12 +78,14 @@ namespace SequencePlatform.Tests
         }
 
         // Asks until the API's index has built its vectors (in the background after the refresh a request triggers).
-        private static async Task<JsonElement> WhenCvTreeAsync(HttpClient client, string path)
+        private static Task<JsonElement> WhenCvTreeAsync(HttpClient client, string path) => WhenSignatureAsync(client, path, CvTreeSignature.Description);
+
+        private static async Task<JsonElement> WhenSignatureAsync(HttpClient client, string path, string signature)
         {
             for (int attempt = 0; ; attempt++)
             {
                 var body = await client.GetFromJsonAsync<JsonElement>(path);
-                if (body.GetProperty("signature").GetString() == CvTreeSignature.Description || attempt == 100) return body;
+                if (body.GetProperty("signature").GetString() == signature || attempt == 100) return body;
                 await Task.Delay(200);
             }
         }
@@ -120,6 +123,42 @@ namespace SequencePlatform.Tests
                 var body = await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/relatives?k=3");
                 Assert.That(body.GetProperty("signature").GetString(), Is.EqualTo(SignatureIndex.Description), $"genome {id}");
             }
+        }
+
+        [Test]
+        public async Task APredictedLayersVectorRanksAgainstTheCuratedOnesAndIsLabelledSuggested()
+        {
+            var (_, client) = await factory.NewClientAsync("alice");
+            // Curated candidates in three protein groups, plus one genome of group 1 whose counts came from a predicted gene layer.
+            var planted = await PlantAsync("suggested", "virus", 500);
+            long guessed = await GenomeAsync("suggested-predicted", "virus", 511, 1, ProteinKmers.Predicted);
+
+            var body = await WhenSignatureAsync(client, $"/api/sequences/{guessed}/relatives?k=3", CvTreeSignature.SuggestedDescription);
+
+            Assert.That(body.GetProperty("signature").GetString(), Is.EqualTo(CvTreeSignature.SuggestedDescription),
+                "a predicted layer's vector is never passed off as the curated signature");
+            // Other tests plant genomes in the same three protein groups, so this asks only about its own: group 1 is found, 0 and 2 aren't.
+            var found = body.GetProperty("items").EnumerateArray().Select(r => r.GetProperty("sequence").GetProperty("id").GetInt64()).ToList();
+            var ownGroup = planted.Where(g => g.Group == 1).Select(g => g.Id).ToHashSet();
+            var otherGroups = planted.Where(g => g.Group != 1).Select(g => g.Id).ToHashSet();
+            Assert.That(found.Where(ownGroup.Contains), Is.Not.Empty, "ranked against the curated candidates, it finds its own protein group");
+            Assert.That(found.Where(otherGroups.Contains), Is.Empty, "and none of the groups it does not belong to");
+
+            // It is a query vector only: a curated genome's own relatives never include it, however close it scores.
+            foreach (var (id, group) in planted.Where(g => g.Group == 1))
+            {
+                var curated = await WhenCvTreeAsync(client, $"/api/sequences/{id}/relatives?k=3");
+                Assert.That(curated.GetProperty("signature").GetString(), Is.EqualTo(CvTreeSignature.Description), $"genome {id} of group {group}");
+                Assert.That(curated.GetProperty("items").EnumerateArray().Select(r => r.GetProperty("sequence").GetProperty("id").GetInt64()),
+                    Does.Not.Contain(guessed), "a predicted vector is not a candidate, so no answer compares two guesses");
+            }
+
+            // In a tree it does contribute a leaf, and the tree says which leaves rest on a guess.
+            var tree = await WhenSignatureAsync(client, $"/api/trees?ids={string.Join(",", planted.Select(g => g.Id).Append(guessed))}",
+                CvTreeSignature.SuggestedDescription);
+            Assert.That(tree.GetProperty("signature").GetString(), Is.EqualTo(CvTreeSignature.SuggestedDescription));
+            Assert.That(tree.GetProperty("suggested").EnumerateArray().Select(x => x.GetInt64()), Is.EqualTo(new[] { guessed }));
+            Assert.That(tree.GetProperty("withoutCvTree").EnumerateArray(), Is.Empty, "every leaf had a vector, so there was no fallback");
         }
 
         [Test]

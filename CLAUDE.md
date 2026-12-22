@@ -145,9 +145,10 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   (93.5% of annotated genes found, 0.38 extra per gene, 86.6% with the annotated start, 90.9% right gene first, against Prodigal's
   90.5% / 0.17 / 72.4% / 85.8%; `results/README.md` §2); bacteria, archaea and phages start at a Shine-Dalgarno sequence, where Prodigal is far
   better (88–98% of starts confirmed in the lab, against 87.2% for our best model) and this rule was not measured. Predicted genes carry no
-  family, so the protein null skips them, and their amino-acid k-mers are deliberately not written (`RecordGeneLayer.WriteAsync(...,
-  proteinKmers: false)`), so the CVTree signatures, relatives and trees stay on curated proteins; what they do join is protein search and
-  gene matching. A FASTA upload can ask for the same with `predict=true` (`kind=virus`, ≤ 100,000 bases a record; opt-in because the API
+  family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;
+  `RecordGeneLayer.KmerStatusOf` is the one place that decides it), which every reader of the curated CVTree index filters out, so the
+  signatures, relatives and trees stay on curated proteins and a predicted vector is served only as the suggested view. What predicted genes
+  join is protein search, gene matching, `/genes/{index}/neighbours` and that suggested view. A FASTA upload can ask for the same with `predict=true` (`kind=virus`, ≤ 100,000 bases a record; opt-in because the API
   can't tell whether an upload is in scope), and `/genes` reports `nameSource`, which the UI shows as a dashed "Predicted" badge.
 - `SequencePlatform.Api/`: ASP.NET Core minimal API on localhost:5080 (P4; see its README). Per-user API keys (`Users` in Core,
   only the SHA-256 stored); `CatalogueFilter.ViewerId` makes an upload visible to its owner only, and no viewer means public records
@@ -163,7 +164,11 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   synchronously from an in-memory table of dinucleotide signatures (log ρ\* = complete second-order Z-curve; P5 S5.5) and, since
   2026-11-22, amino-acid CVTree vectors (`CvTreeSignature`: stored 4-mers hashed to 8,192, 16-bit, built in the background after
   startup), which relatives and trees use for bacteria, archaea and viruses with a gene layer (+13 to +16 points of same genus among
-  the 10 nearest); everything else, and everything until the vectors are built, uses log ρ\*. `PhageHostIndex` (Core, 2026-12-10)
+  the 10 nearest); everything else, and everything until the vectors are built, uses log ρ\*. Since 2026-12-22 a record whose genes were
+  predicted carries a second vector from those predicted proteins, used as a **query** vector only (never a candidate, so no answer compares
+  two guesses) and always named `CvTreeSignature.SuggestedDescription`, which the UI shows as a dashed "Suggested" badge; a tree lists such
+  leaves in `suggested`. It gains +29.2 points of same genus over log ρ\* and is level with a vector from the record's own annotated
+  proteins (`results/README.md` §4, Checks A and B). `PhageHostIndex` (Core, 2026-12-10)
   serves `GET /api/sequences/{id}/host-guess` from an in-memory table of the host genomes' 6-mer frequencies (E2b's arm A6, 124 MB), for
   uploaded viruses; `p9_e2b_phage_host.cs` folds and measures with the same code.
   `SearchWorker` (a hosted service in the API) claims them with `for update skip locked`, wakes on `LISTEN search_queued`, runs

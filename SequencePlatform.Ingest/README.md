@@ -104,9 +104,12 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
 - `backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run]` (migration 0031, 2026-12-22) gives a gene layer to records whose
   provider annotates none, by predicting the genes from the bases (`GenePrediction` in Core): every ORF of 50 aa or more, read from its
   first in-frame ATG to its stop, kept longest first with buried ones dropped. The genome is downloaded again and must match what was
-  profiled (the same SHA-256 and dinucleotide counts, as `backfill-genes`), then the record gets its codon and residue gene profile rows
-  and a `gene_name` row whose source is `predicted`; the file is deleted as soon as it is read and no base is stored. A record where the
-  rule keeps no ORF is reported as `none` and gets nothing, so a later run retries it.
+  profiled (the same SHA-256 and dinucleotide counts, as `backfill-genes`), then the record gets its codon and residue gene profile rows,
+  a `gene_name` row whose source is `predicted`, and its amino-acid 4-mer counts under `protein_kmer.status` = `predicted` (migration 0032),
+  which is what the suggested CVTree view reads and what every reader of the curated index filters out; the file is deleted as soon as it is
+  read and no base is stored. A record where the rule keeps no ORF is reported as `none` and gets nothing, so a later run retries it. A
+  record is owed a run when it has no gene profile at all **or** its predicted layer has no k-mer row yet, so the pass also completes the
+  layers written before migration 0032.
   **Only public BV-BRC virus records of `GenePrediction.Families`** — eukaryote-infecting RNA viruses, whose genome or segment is itself the
   mRNA — because that is where the rule was measured (`results/README.md` §2: 93.5% of annotated genes found, 0.38 extra per gene, 86.6%
   with the annotated start, 90.9% right gene first, against Prodigal's 90.5% / 0.17 / 72.4% / 85.8%). Bacteria, archaea and phages start at

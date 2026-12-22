@@ -16,10 +16,18 @@ namespace SequencePlatform.Core
     {
         public static readonly IReadOnlyList<int> Ks = new[] { 4 };
         public const string Done = "done";
+        /// <summary>
+        /// Counts over a predicted gene layer (migration 0032), kept under their own status so that every reader of the curated CVTree
+        /// index — which filters on <see cref="Done"/> — cannot see them. A predicted vector is served only as the suggested view.
+        /// </summary>
+        public const string Predicted = "predicted";
         public const string Mismatch = "mismatch";
         public const string Missing = "missing";
         public const string NoCds = "no_cds";
         private const short formatVersion = 1;
+
+        /// <summary>The statuses that carry counts, and so a vector.</summary>
+        public static bool HasCounts(string status) => status is Done or Predicted;
 
         public static byte[] Encode(int[] counts)
         {
@@ -56,12 +64,12 @@ namespace SequencePlatform.Core
             return counts;
         }
 
-        /// <param name="counts">Required for <see cref="Done"/>, null otherwise.</param>
+        /// <param name="counts">Required for <see cref="Done"/> and <see cref="Predicted"/>, null otherwise.</param>
         public static async Task WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, int k, string status,
             int? geneCount, int[]? counts)
         {
-            if ((status == Done) != (counts is not null))
-                throw new ArgumentException($"Counts go with status '{Done}' and only with it.", nameof(counts));
+            if (HasCounts(status) != (counts is not null))
+                throw new ArgumentException($"Counts go with status '{Done}' or '{Predicted}' and only with them.", nameof(counts));
             if (!Ks.Contains(k)) throw new ArgumentOutOfRangeException(nameof(k));
 
             await using var command = new NpgsqlCommand(

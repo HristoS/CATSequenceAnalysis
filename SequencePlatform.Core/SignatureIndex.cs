@@ -6,7 +6,11 @@ namespace SequencePlatform.Core
     /// <param name="Group">Relatives are found within a group: <see cref="SignatureIndex.Cellular"/> or <see cref="SignatureIndex.Viral"/>.</param>
     /// <param name="CvTree">The genome's <see cref="CvTreeSignature"/> once built; null for a genome without stored amino-acid 4-mers, a
     /// eukaryote, or one still waiting for its vector.</param>
-    public sealed record SignatureEntry(long Id, string Group, long? OwnerId, double[] Signature, short[]? CvTree = null);
+    /// <param name="SuggestedCvTree">The same from a predicted gene layer (<see cref="ProteinKmers.Predicted"/>, migration 0032), for a
+    /// record whose provider annotates no genes. It is a query vector only: it is never a candidate, so no answer is ranked by comparing
+    /// two guesses. A record has at most one of the two, since prediction runs only where there is no annotation.</param>
+    public sealed record SignatureEntry(long Id, string Group, long? OwnerId, double[] Signature, short[]? CvTree = null,
+        short[]? SuggestedCvTree = null);
 
     public sealed record Relative(long Id, double Distance);
 
@@ -25,6 +29,13 @@ namespace SequencePlatform.Core
     /// without a gene layer) by the dinucleotide signature among all. Vectors take minutes to build, so they are built in the
     /// background, on <c>vectorParallelism</c> threads, after the refresh that finds them missing; until every vector is in, every query
     /// uses the dinucleotide signature, and each answer says which signature it used.
+    ///
+    /// Since migration 0032 a record whose provider annotates no genes, and which therefore has a predicted gene layer, also carries a
+    /// vector from those predicted proteins (<see cref="ProteinKmers.Predicted"/>). It is used as a query vector only, ranked against the
+    /// same curated candidates, and every answer that used one says <see cref="CvTreeSignature.SuggestedDescription"/> rather than
+    /// <see cref="CvTreeSignature.Description"/>. On 160 such records it recovered the genus for 59.7% of the 10 nearest against log
+    /// rho*'s 30.5%, level with a vector from the record's own annotated proteins (results/README.md §4, Check B, 2026-12-22). A record
+    /// has at most one of the two vectors, because prediction runs only where there is no annotation.
     ///
     /// The dinucleotide signature The signature is log rho*
     /// over both strands (<see cref="GenomeSignatures.KarlinLogRho"/>), compared by Euclidean distance: Karlin's genomic signature, which
@@ -62,6 +73,7 @@ namespace SequencePlatform.Core
         private DateTime kmersCheckedAt = DateTime.MinValue;
         // Records whose stored 4-mers hold no word at all, so they get no vector and aren't waited for again.
         private readonly HashSet<long> withoutVector = new();
+        private readonly HashSet<long> withoutSuggested = new();
 
         /// <param name="vectorParallelism">Threads that build CVTree vectors; 0: half the cores, at least one, so searches keep the rest.</param>
         public SignatureIndex(NpgsqlDataSource dataSource, int vectorParallelism = 0)
@@ -73,7 +85,7 @@ namespace SequencePlatform.Core
         public IReadOnlyDictionary<long, SignatureEntry> Entries => current.Entries;
 
         /// <summary>Whether every genome that can have a CVTree vector has it, so relatives and trees use CVTree.</summary>
-        public bool VectorsReady => current.Pending.Count == 0;
+        public bool VectorsReady => current.Pending.Count == 0 && current.PendingSuggested.Count == 0;
 
         /// <summary>Completes when the vectors the refreshes so far found missing are built, or their build failed.</summary>
         public Task VectorsBuiltAsync()
@@ -90,15 +102,15 @@ namespace SequencePlatform.Core
                 var (count, maxId) = await StateAsync(dataSource, cancellationToken);
                 var previous = current;
                 bool recordsChanged = count != previous.RecordCount || maxId != previous.MaxRecordId;
-                long kmerRows = previous.KmerRows;
+                long kmerRows = previous.KmerRows, suggestedRows = previous.SuggestedKmerRows;
                 if (recordsChanged || DateTime.UtcNow - kmersCheckedAt > kmerCheckInterval)
                 {
-                    kmerRows = await KmerRowsAsync(cancellationToken);
+                    (kmerRows, suggestedRows) = await KmerRowsAsync(cancellationToken);
                     kmersCheckedAt = DateTime.UtcNow;
                 }
-                bool changed = recordsChanged || kmerRows != previous.KmerRows;
+                bool changed = recordsChanged || kmerRows != previous.KmerRows || suggestedRows != previous.SuggestedKmerRows;
                 if (changed)
-                    current = await LoadAsync(previous, count, maxId, kmerRows, cancellationToken);
+                    current = await LoadAsync(previous, count, maxId, kmerRows, suggestedRows, cancellationToken);
                 // Also after a failed build: the next refresh tries again.
                 lock (buildLock)
                     if (current.Pending.Count > 0 && building.IsCompleted) building = Task.Run(BuildVectorsAsync, CancellationToken.None);
@@ -110,20 +122,27 @@ namespace SequencePlatform.Core
             }
         }
 
-        private async Task<Snapshot> LoadAsync(Snapshot previous, long count, long maxId, long kmerRows, CancellationToken cancellationToken)
+        private async Task<Snapshot> LoadAsync(Snapshot previous, long count, long maxId, long kmerRows, long suggestedRows,
+            CancellationToken cancellationToken)
         {
             var entries = new Dictionary<long, SignatureEntry>();
             var pending = new HashSet<long>();
+            var pendingSuggested = new HashSet<long>();
             await using var command = dataSource.CreateCommand(
-                "select id, kind, owner_id, dinucleotide_counts, has_kmers from (" +
+                // One left join on (sequence_id, k), which is the primary key, rather than a subquery per status: the reload is on the
+                // path of any request that triggers it, and a relatives query has a 100 ms budget.
+                "select id, kind, owner_id, dinucleotide_counts, has_kmers, has_predicted from (" +
                 " select r.id, r.kind, s.owner_id, r.dinucleotide_counts," +
-                "  exists (select 1 from protein_kmer p where p.sequence_id = r.id and p.k = $1 and p.status = $2) as has_kmers," +
+                "  coalesce(p.status = $2, false) as has_kmers," +
+                "  coalesce(p.status = $3, false) as has_predicted," +
                 "  row_number() over (partition by r.source_id, r.kind in ('bacterium', 'archaeon') order by r.length_bp desc, r.id) as n" +
                 " from sequence_record r join sequence_source s on s.id = r.source_id" +
+                " left join protein_kmer p on p.sequence_id = r.id and p.k = $1" +
                 " where r.dinucleotide_counts is not null and r.kind in ('bacterium', 'archaeon', 'virus', 'eukaryote')) x " +
                 "where owner_id is not null or kind = 'virus' or n = 1");
             command.Parameters.AddWithValue((short)CvTreeSignature.K);
             command.Parameters.AddWithValue(ProteinKmers.Done);
+            command.Parameters.AddWithValue(ProteinKmers.Predicted);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -134,31 +153,49 @@ namespace SequencePlatform.Core
                 if (wanted && vector is null)
                     lock (withoutVector)
                         if (!withoutVector.Contains(id)) pending.Add(id);
+                bool wantedSuggested = reader.GetBoolean(5) && HasCvTree(group);
+                var suggested = wantedSuggested && previous.Entries.TryGetValue(id, out var before) ? before.SuggestedCvTree : null;
+                if (wantedSuggested && suggested is null)
+                    lock (withoutSuggested)
+                        if (!withoutSuggested.Contains(id)) pendingSuggested.Add(id);
                 entries[id] = new SignatureEntry(id, group, reader.IsDBNull(2) ? null : reader.GetInt64(2),
-                    Signature(reader.GetFieldValue<long[]>(3)), vector);
+                    Signature(reader.GetFieldValue<long[]>(3)), vector, suggested);
             }
-            return new Snapshot(entries, count, maxId, kmerRows, pending);
+            return new Snapshot(entries, count, maxId, kmerRows, suggestedRows, pending, pendingSuggested);
         }
 
         // Builds the vectors the current snapshot is missing and publishes them into whatever snapshot is current by then (a refresh may
         // have run meanwhile); loops while that one is missing more.
         private async Task BuildVectorsAsync()
         {
-            while (current.Pending.Count > 0)
+            while (current.Pending.Count > 0 || current.PendingSuggested.Count > 0)
             {
                 var requested = current.Pending.ToHashSet();
-                var built = await CvTreeSignature.ReadAsync(dataSource, requested, vectorParallelism);
+                var requestedSuggested = current.PendingSuggested.ToHashSet();
+                var built = requested.Count == 0
+                    ? new Dictionary<long, short[]>()
+                    : await CvTreeSignature.ReadAsync(dataSource, requested, vectorParallelism);
+                var builtSuggested = requestedSuggested.Count == 0
+                    ? new Dictionary<long, short[]>()
+                    : await CvTreeSignature.ReadAsync(dataSource, requestedSuggested, vectorParallelism, status: ProteinKmers.Predicted);
                 await refreshing.WaitAsync();
                 try
                 {
                     var snapshot = current;
                     var entries = new Dictionary<long, SignatureEntry>(snapshot.Entries.Count);
                     foreach (var (id, entry) in snapshot.Entries)
-                        entries[id] = entry.CvTree is null && built.TryGetValue(id, out var vector) ? entry with { CvTree = vector } : entry;
+                    {
+                        var updated = entry.CvTree is null && built.TryGetValue(id, out var vector) ? entry with { CvTree = vector } : entry;
+                        entries[id] = updated.SuggestedCvTree is null && builtSuggested.TryGetValue(id, out var suggested)
+                            ? updated with { SuggestedCvTree = suggested } : updated;
+                    }
                     lock (withoutVector)
                         withoutVector.UnionWith(requested.Where(id => !built.ContainsKey(id)));
-                    current = new Snapshot(entries, snapshot.RecordCount, snapshot.MaxRecordId, snapshot.KmerRows,
-                        snapshot.Pending.Where(id => !requested.Contains(id)).ToHashSet());
+                    lock (withoutSuggested)
+                        withoutSuggested.UnionWith(requestedSuggested.Where(id => !builtSuggested.ContainsKey(id)));
+                    current = new Snapshot(entries, snapshot.RecordCount, snapshot.MaxRecordId, snapshot.KmerRows, snapshot.SuggestedKmerRows,
+                        snapshot.Pending.Where(id => !requested.Contains(id)).ToHashSet(),
+                        snapshot.PendingSuggested.Where(id => !requestedSuggested.Contains(id)).ToHashSet());
                 }
                 finally
                 {
@@ -167,12 +204,18 @@ namespace SequencePlatform.Core
             }
         }
 
-        private async Task<long> KmerRowsAsync(CancellationToken cancellationToken)
+        // Both counts in one scan: a predicted gene pass adds only 'predicted' rows, which the curated count can't see, but a second query
+        // would double what every request pays here (about 30 ms), and a relatives query has a 100 ms budget.
+        private async Task<(long Curated, long Suggested)> KmerRowsAsync(CancellationToken cancellationToken)
         {
-            await using var command = dataSource.CreateCommand("select count(*) from protein_kmer where k = $1 and status = $2");
+            await using var command = dataSource.CreateCommand(
+                "select count(*) filter (where status = $2), count(*) filter (where status = $3) from protein_kmer where k = $1");
             command.Parameters.AddWithValue((short)CvTreeSignature.K);
             command.Parameters.AddWithValue(ProteinKmers.Done);
-            return (long)(await command.ExecuteScalarAsync(cancellationToken))!;
+            command.Parameters.AddWithValue(ProteinKmers.Predicted);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await reader.ReadAsync(cancellationToken);
+            return (reader.GetInt64(0), reader.GetInt64(1));
         }
 
         internal static async Task<(long Count, long MaxId)> StateAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken)
@@ -221,8 +264,13 @@ namespace SequencePlatform.Core
         {
             var snapshot = current;
             var vector = await VectorOfAsync(snapshot, id, group, cancellationToken);
-            if (vector is null) return new Relatives(Description, Nearest(snapshot, Signature(dinucleotideCounts), group, viewerId, count, id));
-            return new Relatives(CvTreeSignature.Description, NearestByCvTree(snapshot, vector, group, viewerId, count, id));
+            if (vector is not null)
+                return new Relatives(CvTreeSignature.Description, NearestByCvTree(snapshot, vector, group, viewerId, count, id));
+            // No curated vector, but a predicted gene layer: rank by that against the same curated candidates, which is how Check B
+            // measured it, and say so. A record has at most one of the two, so this never competes with the curated signature.
+            if (SuggestedVectorOf(snapshot, id, group) is { } suggested)
+                return new Relatives(CvTreeSignature.SuggestedDescription, NearestByCvTree(snapshot, suggested, group, viewerId, count, id));
+            return new Relatives(Description, Nearest(snapshot, Signature(dinucleotideCounts), group, viewerId, count, id));
         }
 
         // One pass keeping the best count in order (ties by id), over the group's genomes with a vector in id order.
@@ -250,6 +298,11 @@ namespace SequencePlatform.Core
             return (await CvTreeSignature.ReadAsync(dataSource, [id], 1, cancellationToken)).GetValueOrDefault(id);
         }
 
+        // The suggested vector is only ever the query's, so it isn't read for a record the index doesn't hold (a second chromosome); and
+        // the candidates it is ranked against are the curated ones, so it waits for those to be built, not for its own kind.
+        private static short[]? SuggestedVectorOf(Snapshot snapshot, long id, string group) =>
+            HasCvTree(group) && snapshot.Pending.Count == 0 && snapshot.Entries.TryGetValue(id, out var entry) ? entry.SuggestedCvTree : null;
+
         // Eukaryotes keep the dinucleotide signature: 131 of 587 had stored 4-mers on 2026-11-22.
         private static bool HasCvTree(string group) => group is Cellular or Viral;
 
@@ -271,19 +324,29 @@ namespace SequencePlatform.Core
         /// index, otherwise by the dinucleotide signatures of the leaves' counts. <c>WithoutCvTree</c> names the leaves that forced that
         /// fallback (genomes without a gene layer), so a reader can leave them out; it is empty when CVTree was used, when the group has
         /// none, or while the vectors are still being built.
+        /// <para>
+        /// A leaf whose genome has only a predicted gene layer contributes its suggested vector, and <c>Suggested</c> names those leaves,
+        /// with the signature saying so. Check B measured a predicted vector against curated ones, not against another predicted one, so a
+        /// tree holding more than one of them compares two guesses with each other: that is why they are named rather than hidden.
+        /// </para>
         /// </summary>
-        public (PhyloTree Tree, string Signature, IReadOnlyList<long> WithoutCvTree) Tree(IReadOnlyList<(long Id, long[] Counts)> leaves, string group,
-            string method)
+        public (PhyloTree Tree, string Signature, IReadOnlyList<long> WithoutCvTree, IReadOnlyList<long> Suggested) Tree(
+            IReadOnlyList<(long Id, long[] Counts)> leaves, string group, string method)
         {
             var snapshot = current;
             var labels = leaves.Select(l => l.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-            var vectors = leaves.Select(l => snapshot.Entries.TryGetValue(l.Id, out var e) ? e.CvTree : null).ToArray();
-            bool built = HasCvTree(group) && snapshot.Pending.Count == 0;
+            var entries = leaves.Select(l => snapshot.Entries.GetValueOrDefault(l.Id)).ToArray();
+            var vectors = entries.Select(e => e?.CvTree ?? e?.SuggestedCvTree).ToArray();
+            bool built = HasCvTree(group) && snapshot.Pending.Count == 0 && snapshot.PendingSuggested.Count == 0;
             if (built && vectors.All(v => v is not null))
-                return (Tree(labels, (a, b) => CvTreeSignature.Distance(vectors[a]!, vectors[b]!), method), CvTreeSignature.Description, []);
+            {
+                var suggested = leaves.Where((_, i) => entries[i]?.CvTree is null).Select(l => l.Id).ToList();
+                return (Tree(labels, (a, b) => CvTreeSignature.Distance(vectors[a]!, vectors[b]!), method),
+                    suggested.Count == 0 ? CvTreeSignature.Description : CvTreeSignature.SuggestedDescription, [], suggested);
+            }
             var signatures = leaves.Select(l => Signature(l.Counts)).ToArray();
             var without = built ? leaves.Where((_, i) => vectors[i] is null).Select(l => l.Id).ToList() : [];
-            return (Tree(labels, (a, b) => Distance(signatures[a], signatures[b]), method), Description, without);
+            return (Tree(labels, (a, b) => Distance(signatures[a], signatures[b]), method), Description, without, []);
         }
 
         /// <summary>A tree over the leaves' dinucleotide signatures; method is upgma or nj (neighbour-joining, midpoint-rooted for display).</summary>
@@ -344,18 +407,25 @@ namespace SequencePlatform.Core
         }
 
         /// <param name="pending">Genomes whose CVTree vector is wanted and not built yet.</param>
+        /// <param name="pendingSuggested">The same for vectors from a predicted gene layer.</param>
         private sealed class Snapshot(IReadOnlyDictionary<long, SignatureEntry> entries, long recordCount, long maxRecordId, long kmerRows,
-            IReadOnlySet<long> pending)
+            long suggestedKmerRows, IReadOnlySet<long> pending, IReadOnlySet<long> pendingSuggested)
         {
-            public static readonly Snapshot Empty = new(new Dictionary<long, SignatureEntry>(), -1, -1, -1, new HashSet<long>());
+            public static readonly Snapshot Empty =
+                new(new Dictionary<long, SignatureEntry>(), -1, -1, -1, -1, new HashSet<long>(), new HashSet<long>());
 
             public IReadOnlyDictionary<long, SignatureEntry> Entries { get; } = entries;
             public long RecordCount { get; } = recordCount;
             public long MaxRecordId { get; } = maxRecordId;
             public long KmerRows { get; } = kmerRows;
+            public long SuggestedKmerRows { get; } = suggestedKmerRows;
             public IReadOnlySet<long> Pending { get; } = pending;
+            public IReadOnlySet<long> PendingSuggested { get; } = pendingSuggested;
 
-            /// <summary>Each group's genomes with a CVTree vector, in id order: what a CVTree query scans.</summary>
+            /// <summary>
+            /// Each group's genomes with a curated CVTree vector, in id order: what a CVTree query scans. A predicted vector is not here,
+            /// so it is never a candidate and no answer compares two guesses with each other.
+            /// </summary>
             public IReadOnlyDictionary<string, SignatureEntry[]> WithVector { get; } = entries.Values.Where(e => e.CvTree is not null)
                 .GroupBy(e => e.Group).ToDictionary(g => g.Key, g => g.OrderBy(e => e.Id).ToArray());
         }

@@ -290,10 +290,10 @@ export function TreePage({ params }) {
       <${Score} title="Neighbour-joining" result=${scores.right} higherName=${scores.higherName} />`}
     </div>`}
     <${HowTo}>${trees && trees.upgma.signature.startsWith("amino-acid CVTree")
-        ? html`<p>Built from amino-acid CVTree: the 4-letter words of each genome's annotated proteins, beyond what their 3-letter words
+        ? html`<p>Built from amino-acid CVTree: the 4-letter words of each genome's proteins, beyond what their 3-letter words
           predict. It follows taxonomy within families far better than the dinucleotide signature, but it is still a distance tree, not a
-          phylogeny. Genomes without annotated genes would make the whole tree fall back to dinucleotide signatures; the page then names
-          them.</p>`
+          phylogeny. Genomes without any gene layer would make the whole tree fall back to dinucleotide signatures; the page then names
+          them. A genome whose genes were read from its bases instead of annotated is named too, under "Suggested".</p>`
         : html`<p>Built from dinucleotide signatures (log ρ*, the complete second-order Z-curve). This is a composition tree: it tracks
           relatedness within families well and says little across phyla, so read it as similarity, not as phylogeny. When every genome
           has annotated genes, the tree uses amino-acid CVTree instead.</p>`}
@@ -304,7 +304,10 @@ export function TreePage({ params }) {
   const without = trees?.upgma.withoutCvTree ?? [];
   const leafName = id => { const l = trees.upgma.leaves.find(x => x.id === id); return l ? l.name || l.recordId : `record ${id}`; };
   const remaining = trees ? trees.upgma.leaves.map(l => l.id).filter(id => !without.includes(id)) : [];
-  const shownWithout = 10;
+  const TREE_SUGGESTED_TITLE = "Some genomes here have no annotated genes, so their proteins were read off their bases. Against 160 records " +
+  "whose annotation was known, a vector built that way ranked like one from the annotated proteins, but inside this tree two such genomes " +
+  "are placed against each other, which nothing has measured.";
+const shownWithout = 10;
   const fallback = without.length > 0 && html`<p class="message">
       Built from dinucleotide signatures because ${without.length === 1 ? "one genome has" : `${without.length} genomes have`} no annotated
       genes: ${without.slice(0, shownWithout).map((id, i) => html`${i > 0 && ", "}<a key=${id} href=${`#/sequences/${id}`}>${leafName(id)}</a>`)}${without.length > shownWithout
@@ -312,9 +315,20 @@ export function TreePage({ params }) {
       ${remaining.length >= 3 ? html` <a href=${`#/tree${queryString({ ids: remaining.join(",") })}`}>Leave ${without.length === 1 ? "it" : "them"} out</a> to build the tree from amino-acid CVTree.`
         : " Fewer than 3 genomes would be left without them, too few for a tree."}</p>`;
 
+  // Leaves whose proteins were read from their bases rather than annotated: the tree is a suggestion where they sit, and with two or more
+  // of them it also compares one guess with another, which nothing has measured.
+  const suggested = trees?.upgma.suggested ?? [];
+  const suggestedNote = suggested.length > 0 && html`<p class="badges"><span class="methodbadge predicted" title=${TREE_SUGGESTED_TITLE}>Suggested</span>
+      <span class="hint">${suggested.length === 1 ? "One genome's" : `${suggested.length} genomes'`} proteins were read from the bases, not
+        annotated: ${suggested.slice(0, shownWithout).map((id, i) => html`${i > 0 && ", "}<a key=${id} href=${`#/sequences/${id}`}>${leafName(id)}</a>`)}${
+        suggested.length > shownWithout && ` and ${suggested.length - shownWithout} more`}.${suggested.length > 1
+        ? " Where two of them sit relative to each other is a guess against a guess."
+        : ""}</span></p>`;
+
   const plot = html`${!ids && !taxon && html`<${Message}>Name a taxon to build a tree, or pick genomes on the map or a record's relatives. A tree holds 3 to 500 genomes.<//>`}
     ${error && html`<${Message} error>${error}<//>`}
     ${trees && !error && fallback}
+    ${trees && !error && suggestedNote}
     ${(ids || taxon) && !trees && !error && html`<${Message}>Building the trees…<//>`}
     <figure class="treewrap" hidden=${!trees || !!error}>
       <div class="scroll"><svg ref=${svg} role="img" aria-label="Tree of genomes"></svg></div>

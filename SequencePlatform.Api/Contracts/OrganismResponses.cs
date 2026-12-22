@@ -41,8 +41,10 @@ namespace SequencePlatform.Api
     /// <param name="Leaves">The records at the leaves, in id order.</param>
     /// <param name="WithoutCvTree">Leaves without an amino-acid CVTree vector (no gene layer) that made a tree of bacteria, archaea or viruses
     /// fall back to the dinucleotide signature; leaving them out gives a CVTree tree. Empty when CVTree was used.</param>
+    /// <param name="Suggested">Leaves whose vector came from a predicted gene layer rather than an annotation, so the tree is a suggestion
+    /// where they sit. With two or more of them the tree also compares one guess with another, which nothing has measured.</param>
     public sealed record TreeResponse(string Method, string Signature, string Newick, IReadOnlyList<SequenceSummaryResponse> Leaves,
-        IReadOnlyList<long> WithoutCvTree);
+        IReadOnlyList<long> WithoutCvTree, IReadOnlyList<long> Suggested);
 
     /// <summary>One dinucleotide's weight on a map axis.</summary>
     public sealed record LandscapeLoadingResponse(string Dinucleotide, double Weight);

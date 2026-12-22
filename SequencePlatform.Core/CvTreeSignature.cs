@@ -20,6 +20,14 @@ namespace SequencePlatform.Core
     {
         public const int Dimensions = 8192;
         public const string Description = "amino-acid CVTree (4-mers of the annotated proteins, hashed to 8,192 dimensions), (1 - cosine) / 2";
+        /// <summary>
+        /// What a vector built from a predicted gene layer is called, so an answer never passes one off as the curated signature. It is
+        /// ranked against the same curated vectors, which is how it was measured: against the 28,638 public viral vectors it recovers the
+        /// genus for 59.7% of the 10 nearest against log rho*'s 30.5%, level with a vector from the record's annotated proteins (57.2%),
+        /// and it puts the record's own curated vector first 97.5% of the time (results/README.md section 4, Check B, 2026-12-22).
+        /// </summary>
+        public const string SuggestedDescription =
+            "amino-acid CVTree (4-mers of the predicted proteins, hashed to 8,192 dimensions), (1 - cosine) / 2 - suggested, from predicted genes";
         public const int K = 4;
         private const int batch = 1000;
         private const double scale = short.MaxValue;
@@ -42,8 +50,9 @@ namespace SequencePlatform.Core
         /// The vectors of these records, from their stored 4-mer counts, built on <paramref name="parallelism"/> threads in batches so the
         /// payloads never sit in memory at once; records without counts are left out.
         /// </summary>
+        /// <param name="status">Which rows to read: <see cref="ProteinKmers.Done"/>, the curated counts, or <see cref="ProteinKmers.Predicted"/>.</param>
         public static async Task<Dictionary<long, short[]>> ReadAsync(NpgsqlDataSource dataSource, IReadOnlyCollection<long> ids,
-            int parallelism, CancellationToken cancellationToken = default)
+            int parallelism, CancellationToken cancellationToken = default, string status = ProteinKmers.Done)
         {
             var vectors = new Dictionary<long, short[]>();
             foreach (var chunk in ids.Chunk(batch))
@@ -53,7 +62,7 @@ namespace SequencePlatform.Core
                     "select sequence_id, payload from protein_kmer where k = $1 and status = $2 and sequence_id = any($3)"))
                 {
                     command.Parameters.AddWithValue((short)K);
-                    command.Parameters.AddWithValue(ProteinKmers.Done);
+                    command.Parameters.AddWithValue(status);
                     command.Parameters.AddWithValue(chunk);
                     await using var reader = await command.ExecuteReaderAsync(cancellationToken);
                     while (await reader.ReadAsync(cancellationToken)) payloads.Add((reader.GetInt64(0), reader.GetFieldValue<byte[]>(1)));

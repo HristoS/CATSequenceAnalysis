@@ -40,11 +40,11 @@ namespace SequencePlatform.Tests
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        private static async Task<long> ProteinKmerRowsAsync(long sequenceId)
+        private static async Task<string?> ProteinKmerStatusAsync(long sequenceId)
         {
-            await using var command = ThrowawayDatabase.DataSource.CreateCommand("select count(*) from protein_kmer where sequence_id = $1");
+            await using var command = ThrowawayDatabase.DataSource.CreateCommand("select status from protein_kmer where sequence_id = $1");
             command.Parameters.AddWithValue(sequenceId);
-            return (long)(await command.ExecuteScalarAsync())!;
+            return await command.ExecuteScalarAsync() as string;
         }
 
         // A gene of `codons` sense codons between ATG and TAA, from codons that are never a stop and never ATG, as GenePredictionTests plants them.
@@ -157,7 +157,8 @@ namespace SequencePlatform.Tests
                 Assert.That(gene.TryGetProperty("familyId", out _), Is.False, "a predicted gene carries no family, so the protein null skips it");
                 Assert.That(gene.TryGetProperty("name", out _), Is.False, "and no name");
             }
-            Assert.That(await ProteinKmerRowsAsync(id), Is.Zero, "no amino-acid k-mers, so the CVTree signatures stay on curated proteins");
+            Assert.That(await ProteinKmerStatusAsync(id), Is.EqualTo(ProteinKmers.Predicted),
+                "its amino-acid k-mers are stored under the predicted status, which the curated CVTree index filters out");
         }
 
         [Test]

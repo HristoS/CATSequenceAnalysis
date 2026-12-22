@@ -99,9 +99,9 @@ namespace SequencePlatform.Api
                 for (int r = 0; r < records.Count; r++)
                     if (genes[r]?.Layer is { } layer)
                         await RecordGeneLayer.WriteAsync(connection, transaction, stored.SequenceIds[r], layer, GeneNames.Upload);
-                    // No amino-acid k-mers for a predicted layer: the CVTree signatures, relatives and trees stay on curated proteins.
+                    // Its amino-acid k-mers go in under the predicted status, so the curated CVTree index never sees them.
                     else if (predicted[r]?.Layer is { } guessed)
-                        await RecordGeneLayer.WriteAsync(connection, transaction, stored.SequenceIds[r], guessed, GenePrediction.Source, proteinKmers: false);
+                        await RecordGeneLayer.WriteAsync(connection, transaction, stored.SequenceIds[r], guessed, GenePrediction.Source);
                 await transaction.CommitAsync(cancellationToken);
             }
 
