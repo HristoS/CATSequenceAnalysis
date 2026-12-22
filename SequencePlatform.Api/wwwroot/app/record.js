@@ -1,7 +1,7 @@
 import { get, send } from "./api.js";
 import { genBankAccept, genBankType, genesSummary } from "./upload.js";
 import { ZCurvePath } from "./zcurve3d.js";
-import { GeneLayerSignature, GeneView, GenesPanel } from "./genes.js";
+import { GeneLayerSignature, GeneNeighbours, GeneView, GenesPanel, geneLabel } from "./genes.js";
 import { compareHref } from "./compare.js";
 import { Help, Message, PageHeader, PanelBar, PlotCaption, PlotPair, Segmented, Workspace, usePlotSettings, formatBp, formatGc, helpText, html, useEffect, useState } from "./html.js";
 
@@ -215,13 +215,14 @@ export function RecordPage({ id }) {
     hasChromosomes=${hasChromosomes} hasGenes=${hasGenes} sequences=${geneLayer?.sequences ?? []} gene=${gene}
     viewSet=${plots.viewSet} drift=${plots.drift} />`;
   const geneSlot = gene
-    ? html`<${PlotCaption} title=${`Gene #${gene.index + 1}: ${gene.name ?? gene.product ?? gene.familyId ?? "no family"}`}>
+    ? html`<${PlotCaption} title=${`Gene #${gene.index + 1}: ${geneLabel(gene, gene.predicted, "no family")}`}>
         <button type="button" class="quiet" onClick=${() => setGene(null)}>Clear</button><//>
       <${GeneView} key=${gene.index} id=${s.id} index=${gene.index} viewSet=${plots.viewSet} drift=${plots.drift} />`
     : html`<${PlotCaption} title="Gene" /><div class="zpath empty">Click a gene in the list to draw its Z-curve here and mark it on the path.</div>`;
   const genesList = html`<section class="panel"><${PanelBar} title="Genes"
       help="The genes stored for this record (50 aa and up), each as Z-curve windows over codon positions 1 and 2: 27 numbers per window." />
-    <${GenesPanel} id=${s.id} selected=${gene?.index ?? null} onSelect=${setGene} /></section>`;
+    <${GenesPanel} id=${s.id} selected=${gene?.index ?? null} onSelect=${setGene} /></section>
+    ${gene && html`<${GeneNeighbours} key=${`${s.id}-${gene.index}`} id=${s.id} index=${gene.index} predicted=${!!gene.predicted} />`}`;
 
   return html`<${PageHeader} title=${s.name || s.recordId} lede=${lede} actions=${actions} />
     <div class="summarygrid">
@@ -245,9 +246,11 @@ export function RecordPage({ id }) {
       : html`${pathSlot && html`<${PlotPair} title="Z-curve path" toolbar=${plots.toolbar} left=${pathSlot} />`}
         ${(eukaryote || detail.owned) && html`<section class="panel"><${PanelBar} title="Genes" />
           ${detail.owned && detail.sequenceSha256 && html`<${AddGenes} id=${s.id} onAdded=${() => setLoaded(n => n + 1)} />`}
-          <${Message}>${detail.owned ? "No genes are stored for this upload: a FASTA file carries no gene annotation, and the platform doesn't " +
-              "predict genes. So it has no gene list, protein-search hits or gene pairs, and its relatives come from the dinucleotide signature."
-            : "No genes are stored for this genome: NCBI publishes no gene annotation for this assembly, and the platform doesn't predict genes."}<//></section>`}`}
+          <${Message}>${detail.owned ? "No genes are stored for this upload: a FASTA file carries no gene annotation. So it has no gene list, " +
+              "protein-search hits or gene pairs, and its relatives come from the dinucleotide signature. Add them from a GenBank file above, or, " +
+              "for a virus, upload it again with \"Predict genes\" to have them read from the bases."
+            : "No genes are stored for this genome: NCBI publishes no gene annotation for this assembly. Genes are read from the bases only for " +
+              "eukaryote-infecting RNA viruses, the families the rule was measured on."}<//></section>`}`}
     <section class="panel"><${PanelBar} title="Stored profile levels" help=${"The Z-curve profiles kept for this record, one per window " +
           "size: what searches compare. The DNA itself isn't kept."} />
         ${eukaryote && !detail.owned && html`<p class="hint">${chromosomeLevels?.status === "stored"

@@ -71,11 +71,7 @@ namespace SequencePlatform.Ingest
             await using var connection = await dataSource.OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             foreach (var (result, layer) in computed.Where(c => c.Layer is not null))
-            {
-                if (!await GeneProfiles.WriteAsync(connection, transaction, result.SequenceId, layer!.Genes, layer.Residues))
-                    throw new InvalidOperationException($"A gene profile bucket of record {result.SequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
-                await GeneNames.WriteAsync(connection, transaction, result.SequenceId, GenePrediction.Source, layer.Names);
-            }
+                await RecordGeneLayer.WriteAsync(connection, transaction, result.SequenceId, layer!, GenePrediction.Source, proteinKmers: false);
             await transaction.CommitAsync();
             return computed.Select(c => c.Result).ToList();
         }
@@ -101,9 +97,7 @@ namespace SequencePlatform.Ingest
                     continue;
                 }
                 // Eukaryotic viruses read their host's nuclear code; the Mycoplasma table is only for the bacteria that use it.
-                var predicted = GenePrediction.Genes(sequence);
-                var usable = RecordGeneLayer.Usable(predicted, sequence.Length);
-                var layer = usable.Count == 0 ? null : RecordGeneLayer.FromRecord(sequence, usable, ZCurveGeneProfile.standardCode);
+                var layer = GenePrediction.Layer(sequence);
                 results.Add((new PredictedGeneResult(record.SequenceId, recordId, layer is null ? "none" : ProteinKmers.Done,
                     layer?.Genes.Genes.Count ?? 0, GenePrediction.Candidates(sequence).Count), layer));
             }

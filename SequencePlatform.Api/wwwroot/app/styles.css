@@ -287,6 +287,11 @@ th .help { margin-left: 4px; }
 .showing button { min-height: 28px; padding: 0 10px; font-size: 13px; }
 .lede + .howto { margin-top: -6px; }
 
+/* One checkbox in a stacked form: the box beside its label, rather than the label-over-control of a .field. */
+.fieldcheck { display: flex; align-items: center; gap: 8px; min-width: 0; cursor: pointer; }
+.fieldcheck input { margin: 0; accent-color: var(--accent); }
+.fieldcheck > span { display: flex; align-items: center; gap: 6px; min-width: 0; }
+
 /* The catalogue's kind checkboxes, as toggles. */
 .kindpicks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .kindpicks legend { float: left; display: flex; align-items: center; gap: 6px; margin-right: 6px; font-size: 11px; letter-spacing: .08em;
@@ -386,6 +391,8 @@ td.clip { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-spa
 /* Rerunnable on this database: dashed until a rerun is published, then solid with its date. */
 .methodbadge.rerun { border-style: dashed; }
 .methodbadge.rerun.done { border-style: solid; color: var(--ink); }
+/* A gene layer read from the bases rather than annotated: dashed, like the rerun badge, because it is a guess. */
+.methodbadge.predicted { border-style: dashed; border-color: var(--p2); color: var(--p2); }
 /* The genes table fits its list column: a one-character strand column, and long product names break rather than widen the table. */
 table.genetable th, table.genetable td { padding-left: 6px; padding-right: 6px; }
 table.genetable .genemark { padding: 1px 6px; }

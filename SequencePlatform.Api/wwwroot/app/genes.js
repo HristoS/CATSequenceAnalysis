@@ -1,6 +1,33 @@
 import { get, loadGenes } from "./api.js";
-import { FilterBox, HowTo, Message, Pager, Segmented, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
+import { FilterBox, HowTo, Message, Pager, PanelBar, Segmented, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
 import { drawCurves, useZoom, views } from "./zcurve3d.js";
+
+// A gene layer read from the bases where no provider annotates any (GenePrediction, migration 0031): nameSource says so, and a predicted
+// layer is marked everywhere it is listed, because it is a guess and an annotated layer is not.
+export const isPredicted = list => list?.nameSource === "predicted";
+
+// What goes in a gene's name slot. A predicted gene has neither name nor family, so the slot says what it is instead of a dash: the
+// author's call, 2026-12-22 ("for name just display Predicted").
+export const geneLabel = (gene, predicted = false, fallback = "–") =>
+  gene.name ?? gene.product ?? gene.familyId ?? (predicted ? "Predicted" : fallback);
+
+export const PredictedBadge = () => html`<p class="badges"><span class="methodbadge predicted" title=${PREDICTED_TITLE}>Predicted</span>
+  <span class="hint">Read from the bases, not annotated by a provider.</span></p>`;
+
+const PREDICTED_TITLE = "No provider annotates genes on this record, so they were read from its bases: every ORF of 50 aa and up, from its " +
+  "first in-frame ATG to its stop.";
+
+// What the rule got on 200 annotated genomes of the same virus families (results/README.md §2, 2026-12-22), so a reader can judge the list.
+export const PredictedHowTo = () => html`<${HowTo} title="How these genes were found">
+  <p>No provider annotates genes on this record, so they were read from the bases alone: every ORF of 50 aa and up, from its first in-frame
+    ATG to its stop, kept longest first with any that buries one already kept dropped. There is no model, no catalogue and no external gene
+    finder in this.</p>
+  <p>On 200 annotated genomes of eukaryote-infecting RNA viruses (505 genes) the rule found 93.5% of the annotated genes, with 0.38 extra
+    genes for every real one, and gave 86.6% of them the annotated start; Prodigal on the same genomes found 90.5% with 0.17 extra and 72.4%
+    right starts. So expect a few genes to be missing, a few to be spurious, and some to start earlier or later than a curator would put
+    them.</p>
+  <p>A predicted gene carries no name and no protein family. It joins protein search and gene pairing, but it is deliberately left out of the
+    protein null's statistics and of the amino-acid CVTree signatures, so relatives and trees stay on curated proteins.</p><//>`;
 
 const rowsPerPage = 25;
 const samplesPerWindow = 24;
@@ -52,7 +79,8 @@ export function GeneLayerSignature({ id }) {
   if (!list) return html`<${Message}>Loading the gene layer…<//>`;
   if (list.geneCount === 0) return html`<${Message}>No genes are stored for this record: the gene layer covers BV-BRC genomes and NCBI-annotated eukaryotes.<//>`;
   const peak = Math.max(...list.meanWindow.map(v => Math.abs(v.value)), 1e-9);
-  return html`<div class="bars">${list.meanWindow.map(v => html`<div class="bar" key=${v.name} title=${v.meaning}>
+  return html`${isPredicted(list) && html`<${PredictedBadge} />`}
+    <div class="bars">${list.meanWindow.map(v => html`<div class="bar" key=${v.name} title=${v.meaning}>
       <span class="mono">${v.name}</span>
       <div class="track"><i class=${v.value < 0 ? "negative" : "positive"} style=${{ width: `${(Math.abs(v.value) / peak) * 50}%` }}></i></div>
       <span class="mono num">${v.value.toFixed(3)}</span>
@@ -83,7 +111,8 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
   const paged = usePaged(genes, { size: rowsPerPage,
     text: g => `${g.name ?? ""} ${g.product ?? ""} ${g.familyId ?? ""} ${sequences[g.sequence] ?? ""} ${marked(g) ? "membrane-like" : ""}` });
   useEffect(() => { paged.setNeedle(""); }, [id]);
-  const pick = g => onSelect(g);
+  // The page draws the picked gene and captions it, so it is told whether this layer is predicted along with the gene.
+  const pick = g => onSelect({ ...g, predicted: isPredicted(list) });
   const clear = () => onSelect(null);
   const onPage = selected != null && paged.rows.some(g => g.index === selected);
 
@@ -91,8 +120,11 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
   if (!list) return html`<${Message}>Loading the genes…<//>`;
   if (list.geneCount === 0) return html`<${Message}>No genes are stored for this record: the gene layer covers BV-BRC genomes and NCBI-annotated eukaryotes, genes of 50 aa and up.<//>`;
 
-  return html`<${FilterBox} paged=${paged} label=${sequences.length ? "Product or sequence contains" : "Product or family contains"}
-      placeholder=${sequences.length ? "e.g. NC_ or kinase" : cut != null ? "e.g. gyrase or membrane-like" : "e.g. gyrase"} />
+  // Nothing to filter on in a layer whose genes have no name, product or family, which is every predicted one: the box would match nothing.
+  const filterable = sequences.length > 0 || genes.some(g => g.name || g.product || g.familyId);
+  return html`${isPredicted(list) && html`<${PredictedBadge} />`}
+    ${filterable && html`<${FilterBox} paged=${paged} label=${sequences.length ? "Product or sequence contains" : "Product or family contains"}
+      placeholder=${sequences.length ? "e.g. NC_ or kinase" : cut != null ? "e.g. gyrase or membrane-like" : "e.g. gyrase"} />`}
     <div class="tablewrap"><table class="genetable">
       <thead><tr><th class="num">#</th><th class="num" title=${sequences.length > 0 ? "Position, and under it the sequence the gene lies on" : null}>Position</th><th class="strand" title="Strand: + forward, − reverse" aria-label="Strand">±</th><th class="num">aa</th><th>Product</th>${cut != null && html`<th>Profile</th>`}</tr></thead>
       <tbody>${paged.rows.map(g => html`<tr key=${g.index}
@@ -102,7 +134,7 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
         <td class="num">${formatBp(g.startBp)}${sequences.length > 0 && html`<span class="seqname mono">${sequences[g.sequence] ?? "–"}</span>`}</td>
         <td class="strand">${g.strand === "Reverse" ? "−" : "+"}</td>
         <td class="num">${g.residues.toLocaleString()}</td>
-        <td class="product" title=${g.familyId ?? ""}>${g.name ?? g.product ?? g.familyId ?? "–"}</td>
+        <td class="product" title=${g.familyId ?? ""}>${geneLabel(g, isPredicted(list))}</td>
         ${cut != null && html`<td title=${hydropathyTitle(g)}>${marked(g) && html`<span class="genemark" title=${`${scoreTitle(g)}; ${hydropathyTitle(g)}`}>membrane-like</span>`}</td>`}
       </tr>`)}</tbody>
     </table></div>
@@ -110,6 +142,7 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
     <${Pager} paged=${paged} noun="genes" />
     ${cut != null && html`<p class="hint">${membraneHint(rule, cut)} A hint from the profile, not an annotation. Hover a gene's Profile
       cell for its hydropathy.</p>`}
+    ${isPredicted(list) && html`<${PredictedHowTo} />`}
     ${selected != null && !onPage && html`<p class="showing">Drawn: gene #${selected + 1}, which isn't on this page.
       <button type="button" onClick=${() => paged.locate(g => g.index === selected)}>Show it in the table</button>
       <button type="button" class="quiet" onClick=${clear}>Clear</button></p>`}`;
@@ -131,6 +164,51 @@ function membraneHint(rule, cut) {
     three in four marked named genes are membrane proteins; in GC-rich genomes it marks more soluble genes (8.5%). Checked on bacteria
     and archaea.`;
 }
+
+// A gene's neighbours: its best match in each of the record's nearest genomes. For a gene its provider never named — a predicted one above
+// all — this is what can still be said about it. Asked for on request, because the server reads each neighbouring record's gene layer.
+export function GeneNeighbours({ id, index, predicted = false }) {
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  useEffect(() => { setResult(null); setError(null); }, [id, index]);
+
+  async function find() {
+    setBusy(true);
+    setError(null);
+    try { setResult(await get(`/api/sequences/${id}/genes/${index}/neighbours`)); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+
+  return html`<section class="panel"><${PanelBar} title="Similar genes elsewhere" help=${NEIGHBOURS_HELP} />
+    ${!result && html`<p>${predicted
+      ? html`This gene was read from the bases, so nothing names it. Its best match in each of this record's nearest genomes is the closest
+        thing to an identification the platform can give.`
+      : html`The best match of gene #${index + 1} in each of this record's nearest genomes, by the same score as protein search.`}</p>
+      <p class="actions"><button type="button" onClick=${find} disabled=${busy}>${busy ? "Searching…" : "Find similar genes"}</button></p>`}
+    ${error && html`<${Message} error>${error}<//>`}
+    ${result && (result.neighbours.length === 0
+      ? html`<${Message}>No comparable gene in the ${result.genomes.toLocaleString()} nearest genomes with a gene layer: none is within
+          ±10% of this gene's length${result.gene.residues >= 500 ? " of 500 aa or more" : ""}.<//>`
+      : html`<ol class="relatives">${result.neighbours.map(n => html`<li key=${n.sequence.id}>
+            <span>${n.gene.name ?? n.gene.product ?? (n.nameSource === "predicted" ? "another predicted gene" : "unnamed")}
+              ${n.reciprocal && html`<span class="ok" title="This gene is its best match back, which is how orthologs are usually paired">✓ reciprocal</span>`}
+              <span class="hint"><a href="#/sequences/${n.sequence.id}">${n.sequence.name || n.sequence.recordId}</a>${
+                n.gene.familyId ? html` · ${n.gene.familyId}` : ""}</span></span>
+            <span class="mono">${n.score.toFixed(3)}</span>
+          </li>`)}</ol>
+        <p class="hint">Best first; the number is the gene score, 1 is identical. Searched the ${result.genomes.toLocaleString()} nearest
+          genomes that have a gene layer, ranked by ${result.signature}. <b>These names belong to the neighbours</b>, not to this gene:
+          a good match makes a shared function likely, it does not assign one.</p>`)}
+  </section>`;
+}
+
+const NEIGHBOURS_HELP = "The best-matching gene in each of this record's nearest genomes, scored on the stored gene windows exactly as " +
+  "protein search scores them. A reciprocal best hit — where the match's own best match back is this gene — is how orthologs are usually " +
+  "paired; between same-genus eukaryotes 93–99.8% of such pairs carry the same protein name. Nothing is stored, and no name or family is " +
+  "copied onto this gene. If this record has no amino-acid k-mers, its nearest genomes come from the dinucleotide signature, which is weak " +
+  "for small viruses, so a homolog may simply not be among them.";
 
 // The running sums inside a window at t in [-1, 1] (on the window of W positions), from scaled Legendre moments m0, m1, m2 of one axis
 // averaged over `count` bases: count / 2 * (m0 (t + 1) + sqrt(3) m1 (t^2 - 1) / 2 + sqrt(5) m2 (t^3 - t) / 2). Exact at the window's ends.

@@ -309,6 +309,55 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
+        public async Task AnUnnamedGenesNeighboursComeFromItsRecordsNearestGenomes()
+        {
+            var (_, client) = await NewClientAsync("neighbours");
+            // One gene per record and a decoy, as the matching test plants them; the query record's genes carry no name and no family.
+            string Gene(int aa, int seed) => "ATG" + Generator.GetRandomDNA(3 * (aa - 1), seed).Replace("TAA", "TAC").Replace("TAG", "TAC")
+                .Replace("TGA", "TGC") + "TAA";
+            string Mutate(string gene) => string.Concat(gene.Select((b, i) => i % 50 == 25 ? (b == 'A' ? 'C' : 'A') : b));
+            var query = Gene(600, 81);
+            ZCurveCodonProfile Profile(string[] dna) => ZCurveCodonProfile.FromCodingSequences(
+                dna.Select((g, i) => (0, 10_000 * i, 10_000 * i + g.Length, false, ZCurveGeneProfile.NoFamily, g)));
+
+            long a = await ThrowawayDatabase.InsertRecordAsync("api-neighbours", "nb-query", 50_000);
+            long near = await ThrowawayDatabase.InsertRecordAsync("api-neighbours", "nb-near", 50_000);
+            long far = await ThrowawayDatabase.InsertRecordAsync("api-neighbours", "nb-far", 50_000);
+            // a and near share a distinctive dinucleotide signature, so near is a's closest by log rho*; far is nowhere near it.
+            var close = Enumerable.Repeat(777_777L, 16).ToArray();
+            var distant = Enumerable.Range(0, 16).Select(i => (long)(i * 500_000 + 1)).ToArray();
+            foreach (var (id, counts) in new[] { (a, close), (near, close), (far, distant) })
+                await ExecuteAsync("update sequence_record set dinucleotide_counts = $1 where id = $2", counts, id);
+            await using (var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                await GeneProfiles.WriteAsync(connection, transaction, a, Profile([query]));
+                await GeneProfiles.WriteAsync(connection, transaction, near, Profile([Gene(610, 82), Mutate(query)]));
+                await GeneProfiles.WriteAsync(connection, transaction, far, Profile([Mutate(query)]));
+                await GeneNames.WriteAsync(connection, transaction, near, GeneNames.BvBrc, ["a decoy", "capsid protein"]);
+                await GeneNames.WriteAsync(connection, transaction, a, GenePrediction.Source, [null]);
+                await transaction.CommitAsync();
+            }
+
+            var found = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{a}/genes/0/neighbours?relatives=3&top=3"))!;
+
+            Assert.That(found.GetProperty("nameSource").GetString(), Is.EqualTo(GenePrediction.Source), "the queried layer is predicted");
+            Assert.That(found.GetProperty("gene").TryGetProperty("name", out _), Is.False, "the queried gene still has no name of its own");
+            Assert.That(found.GetProperty("signature").GetString(), Is.EqualTo(SignatureIndex.Description), "no 4-mers, so the genomes come from log rho*");
+            var neighbours = found.GetProperty("neighbours").EnumerateArray().ToList();
+            Assert.That(neighbours, Is.Not.Empty, "its nearest genomes hold a copy of the gene");
+            var best = neighbours[0];
+            Assert.That(best.GetProperty("sequence").GetProperty("id").GetInt64(), Is.EqualTo(near), "the nearest genome by signature comes first");
+            Assert.That(best.GetProperty("gene").GetProperty("name").GetString(), Is.EqualTo("capsid protein"), "the neighbour's own name");
+            Assert.That(best.GetProperty("reciprocal").GetBoolean(), Is.True, "the copy's best match back is this gene");
+            Assert.That(best.GetProperty("nameSource").GetString(), Is.EqualTo(GeneNames.BvBrc), "and the neighbour's layer is annotated, not predicted");
+
+            Assert.That((await client.GetAsync($"/api/sequences/{a}/genes/0/neighbours?relatives=2")).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That((await client.GetAsync($"/api/sequences/{a}/genes/0/neighbours?top=0")).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That((await client.GetAsync($"/api/sequences/{a}/genes/9/neighbours")).StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+        }
+
+        [Test]
         public async Task AEukaryotesChromosomesListAndServeTheirOwnLevels()
         {
             var (_, client) = await NewClientAsync("alice");

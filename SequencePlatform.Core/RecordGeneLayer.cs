@@ -52,11 +52,18 @@ namespace SequencePlatform.Core
         /// Writes a finished layer in the caller's transaction, replacing any the record had: its gene profile rows (codon and residue),
         /// its names from <paramref name="nameSource"/> and its amino-acid k-mer counts.
         /// </summary>
-        public static async Task WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, RecordGenes layer, string nameSource)
+        /// <param name="proteinKmers">
+        /// Whether to store the amino-acid k-mer counts. False for a predicted layer (<see cref="GenePrediction"/>), which leaves whatever
+        /// the record already had: the counts are what <see cref="CvTreeSignature"/> reads, and the signatures, relatives and trees stay on
+        /// curated proteins.
+        /// </param>
+        public static async Task WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, RecordGenes layer,
+            string nameSource, bool proteinKmers = true)
         {
             if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Genes, layer.Residues))
                 throw new InvalidOperationException($"A gene profile bucket of record {sequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
             await GeneNames.WriteAsync(connection, transaction, sequenceId, nameSource, layer.Names);
+            if (!proteinKmers) return;
             foreach (var k in ProteinKmers.Ks)
                 await ProteinKmers.WriteAsync(connection, transaction, sequenceId, k, ProteinKmers.Done, layer.Genes.Genes.Count, layer.ProteinCounts[k]);
         }

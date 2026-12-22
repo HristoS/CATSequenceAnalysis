@@ -29,8 +29,12 @@ namespace SequencePlatform.Api
     /// <param name="MembraneRule">Which score the record's kind uses, all read at codon position 2: "mean" (bacteria, archaea: the mean
     /// -(x + y), equal to Hydropathy), "peak" (viruses: the most water-repelling window's -(x + y)) or "model" (eukaryotes: weights on
     /// the whole 27-number profile, membrane-like from 0).</param>
+    /// <param name="NameSource">Where the layer comes from (<see cref="GeneNames"/>): "bvbrc", "ncbi" or "upload" for a provider's
+    /// annotation, "predicted" for genes read from the bases alone because no provider annotates any (<see cref="GenePrediction"/>), which
+    /// is a prediction and not an annotation. Absent for a record whose names aren't stored.</param>
     public sealed record GeneListResponse(long Id, int GeneCount, int WindowCount, IReadOnlyList<SignatureValueResponse> MeanWindow,
-        IReadOnlyList<GeneResponse> Genes, IReadOnlyList<string> Sequences, double? MembraneLikeCut = null, string? MembraneRule = null);
+        IReadOnlyList<GeneResponse> Genes, IReadOnlyList<string> Sequences, double? MembraneLikeCut = null, string? MembraneRule = null,
+        string? NameSource = null);
 
     /// <summary>One gene's stored windows, from which its Z-curve over codon positions 1 and 2 can be redrawn without any bases.</summary>
     /// <param name="WindowPositions">Codon positions 1 and 2 per window.</param>
@@ -67,6 +71,24 @@ namespace SequencePlatform.Api
     /// on one scale.</param>
     public sealed record GeneMatchListResponse(long Id, GeneResponse Gene, long In, int Compared, IReadOnlyList<GeneMatchResponse> Matches,
         string Layer = "classic");
+
+    /// <summary>One neighbour of a gene: the best-matching gene in one of the record's nearest genomes.</summary>
+    /// <param name="Sequence">The genome the neighbour lies in.</param>
+    /// <param name="SignatureDistance">How far that genome is from this one by the signature <see cref="GeneNeighbourListResponse.Signature"/>
+    /// names; smaller is closer.</param>
+    public sealed record GeneNeighbourResponse(GeneResponse Gene, double Score, bool Reciprocal, SequenceSummaryResponse Sequence,
+        double SignatureDistance, int Compared, string? NameSource = null);
+
+    /// <summary>
+    /// A gene's best matches among the genes of its record's nearest genomes, best first: what a gene without a name or a family can still
+    /// be told about. Each neighbour is a gene somewhere else that this gene's stored windows score well against, by the same codon score
+    /// and length rule as <c>/genes/{index}/matches</c>; a reciprocal best hit is how orthologs are usually paired. Nothing is stored, and a
+    /// neighbour's name and family stay the neighbour's: they are never copied onto this gene.
+    /// </summary>
+    /// <param name="Signature">What ranked the genomes searched (<see cref="Relatives.Signature"/>).</param>
+    /// <param name="Genomes">Nearest genomes that had a gene layer to search.</param>
+    public sealed record GeneNeighbourListResponse(long Id, GeneResponse Gene, string Signature, int Genomes,
+        IReadOnlyList<GeneNeighbourResponse> Neighbours, string? NameSource = null);
 
     /// <summary>One reciprocal best pair: a gene of record <c>Id</c> and its reciprocal best hit in record <c>In</c>.</summary>
     /// <param name="Score">As <see cref="GeneMatchResponse.Score"/>, gene against other.</param>

@@ -145,8 +145,10 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   (93.5% of annotated genes found, 0.38 extra per gene, 86.6% with the annotated start, 90.9% right gene first, against Prodigal's
   90.5% / 0.17 / 72.4% / 85.8%; `results/README.md` §2); bacteria, archaea and phages start at a Shine-Dalgarno sequence, where Prodigal is far
   better (88–98% of starts confirmed in the lab, against 87.2% for our best model) and this rule was not measured. Predicted genes carry no
-  family, so the protein null skips them, and their amino-acid k-mers are deliberately not written, so the CVTree signatures, relatives and
-  trees stay on curated proteins; what they do join is protein search and gene matching.
+  family, so the protein null skips them, and their amino-acid k-mers are deliberately not written (`RecordGeneLayer.WriteAsync(...,
+  proteinKmers: false)`), so the CVTree signatures, relatives and trees stay on curated proteins; what they do join is protein search and
+  gene matching. A FASTA upload can ask for the same with `predict=true` (`kind=virus`, ≤ 100,000 bases a record; opt-in because the API
+  can't tell whether an upload is in scope), and `/genes` reports `nameSource`, which the UI shows as a dashed "Predicted" badge.
 - `SequencePlatform.Api/`: ASP.NET Core minimal API on localhost:5080 (P4; see its README). Per-user API keys (`Users` in Core,
   only the SHA-256 stored); `CatalogueFilter.ViewerId` makes an upload visible to its owner only, and no viewer means public records
   only. The neighbour graph and score null are built from public records only. Uploads (`POST /api/sequences`) take the raw

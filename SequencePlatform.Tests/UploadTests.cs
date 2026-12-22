@@ -40,6 +40,23 @@ namespace SequencePlatform.Tests
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
+        private static async Task<long> ProteinKmerRowsAsync(long sequenceId)
+        {
+            await using var command = ThrowawayDatabase.DataSource.CreateCommand("select count(*) from protein_kmer where sequence_id = $1");
+            command.Parameters.AddWithValue(sequenceId);
+            return (long)(await command.ExecuteScalarAsync())!;
+        }
+
+        // A gene of `codons` sense codons between ATG and TAA, from codons that are never a stop and never ATG, as GenePredictionTests plants them.
+        private static string Gene(int codons, int seed)
+        {
+            var random = new Random(seed);
+            const string sense = "GCTGAAAAACTGTTTCCGTGGCATATTAGCACCGTT";
+            var gene = new StringBuilder("ATG");
+            for (int i = 0; i < codons; i++) gene.Append(sense, 3 * random.Next(sense.Length / 3), 3);
+            return gene.Append("TAA").ToString();
+        }
+
         [Test]
         public async Task FastaUploadStoresEachRecordAsTheIngestWouldVisibleToItsOwnerOnly()
         {
@@ -114,6 +131,53 @@ namespace SequencePlatform.Tests
             }
             Assert.That((await tooLong.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString(),
                 Is.EqualTo("A length of 21000 bp gives 42 windows of 500 bp, but the profile has 40."));
+        }
+
+        [Test]
+        public async Task AFastaVirusUploadCanAskForItsGenesToBeReadFromTheBases()
+        {
+            var (_, client) = await factory.NewClientAsync("alice");
+            var dna = Generator.GetRandomDNA(400, seed: 41) + Gene(600, 42) + Generator.GetRandomDNA(400, seed: 43);
+
+            var response = await client.PostAsync("/api/sequences?kind=virus&predict=true", Fasta($">predicted-virus\n{Wrap(dna, 70)}\n"));
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created));
+            var record = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0];
+            var predicted = record.GetProperty("predicted");
+            int genes = predicted.GetProperty("genes").GetInt32();
+            Assert.That(genes, Is.GreaterThan(0), "the planted gene is among those kept");
+            Assert.That(predicted.GetProperty("candidates").GetInt32(), Is.GreaterThanOrEqualTo(genes), "the kept genes come from the candidate ORFs");
+
+            long id = record.GetProperty("id").GetInt64();
+            var list = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes"))!;
+            Assert.That(list.GetProperty("nameSource").GetString(), Is.EqualTo("predicted"), "the layer says it is predicted, which is what the UI labels");
+            Assert.That(list.GetProperty("geneCount").GetInt32(), Is.EqualTo(genes));
+            foreach (var gene in list.GetProperty("genes").EnumerateArray())
+            {
+                Assert.That(gene.TryGetProperty("familyId", out _), Is.False, "a predicted gene carries no family, so the protein null skips it");
+                Assert.That(gene.TryGetProperty("name", out _), Is.False, "and no name");
+            }
+            Assert.That(await ProteinKmerRowsAsync(id), Is.Zero, "no amino-acid k-mers, so the CVTree signatures stay on curated proteins");
+        }
+
+        [Test]
+        public async Task PredictIsRefusedWhereTheRuleWasNotMeasured()
+        {
+            var (alice, client) = await factory.NewClientAsync("alice");
+            var dna = Generator.GetRandomDNA(2_000, seed: 44);
+            var fasta = $">r\n{Wrap(dna, 70)}\n";
+
+            var bacterium = await client.PostAsync("/api/sequences?kind=bacterium&predict=true", Fasta(fasta));
+            var profile = await client.PostAsync("/api/sequences?kind=virus&lengthBp=2000&predict=true", Zcwp(new ZCurveWindowedProfile(dna).ToBinary()));
+            var tooLong = await client.PostAsync("/api/sequences?kind=virus&predict=true",
+                Fasta($">big\n{Wrap(Generator.GetRandomDNA(120_000, seed: 45), 70)}\n"));
+
+            foreach (var (what, refused) in new[] { ("a bacterium", bacterium), ("a profile body", profile), ("a record over the cap", tooLong) })
+            {
+                Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), what);
+                Assert.That(refused.Content.Headers.ContentType!.MediaType, Is.EqualTo("application/problem+json"), what);
+            }
+            Assert.That(await UploadCountAsync(alice.Id), Is.Zero, "a refused upload stores nothing, so none of them became a record without genes");
         }
 
         [Test]

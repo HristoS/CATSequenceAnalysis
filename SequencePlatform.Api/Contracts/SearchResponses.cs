@@ -45,9 +45,12 @@ namespace SequencePlatform.Api
     /// record itself.</param>
     /// <param name="GeneName">Protein search: the hit gene's own name as its provider gives it (<see cref="GeneNames"/>), also for genes
     /// without a family; absent where none is stored.</param>
+    /// <param name="GeneNameSource">Protein search: where the hit record's gene layer comes from, as <see cref="GeneListResponse.NameSource"/>
+    /// gives it; "predicted" marks a hit on a gene read from the bases rather than annotated, which has no name and no family.</param>
     public sealed record SearchHitResponse(int Position, long SequenceId, SequenceSummaryResponse? Sequence, Strand? Strand, double? Score,
         double? CoarseScore, long? OffsetBp, double? Log10P, PValueKind? PKind, double? Log10E, int? SharedNeighbours, bool Rotated,
-        int? GeneStartBp, int? GeneEndBp, string? FamilyId, string? Product, string? GeneSequence = null, string? GeneName = null);
+        int? GeneStartBp, int? GeneEndBp, string? FamilyId, string? Product, string? GeneSequence = null, string? GeneName = null,
+        string? GeneNameSource = null);
 
     /// <summary>One page of one hit list.</summary>
     /// <param name="List">Ranked; Identical (records whose sequence equals the query's on either strand, by SHA-256); or NotComparable

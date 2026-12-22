@@ -59,6 +59,30 @@ namespace SequencePlatform.Core
             await write.ExecuteNonQueryAsync();
         }
 
+        /// <summary>
+        /// Who named the record's genes: <see cref="BvBrc"/>, <see cref="Ncbi"/>, <see cref="Upload"/> or <see cref="GenePrediction.Source"/>
+        /// (migration 0031), which is what tells a predicted layer from an annotated one. Null when the record has no stored names.
+        /// </summary>
+        public static async Task<string?> SourceAsync(NpgsqlDataSource dataSource, long sequenceId, CancellationToken cancellationToken = default)
+        {
+            await using var command = dataSource.CreateCommand("select source from gene_name where sequence_id = $1");
+            command.Parameters.AddWithValue(sequenceId);
+            return await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+
+        /// <summary>The same for several records; records without stored names are left out.</summary>
+        public static async Task<Dictionary<long, string>> SourcesAsync(NpgsqlDataSource dataSource, IReadOnlyCollection<long> ids,
+            CancellationToken cancellationToken = default)
+        {
+            var sources = new Dictionary<long, string>();
+            if (ids.Count == 0) return sources;
+            await using var command = dataSource.CreateCommand("select sequence_id, source from gene_name where sequence_id = any($1)");
+            command.Parameters.AddWithValue(ids.ToArray());
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) sources[reader.GetInt64(0)] = reader.GetString(1);
+            return sources;
+        }
+
         /// <summary>The record's names in its gene profile's order; null when none are stored.</summary>
         public static async Task<string?[]?> ReadAsync(NpgsqlDataSource dataSource, long sequenceId, CancellationToken cancellationToken = default) =>
             (await ReadManyAsync(dataSource, [sequenceId], cancellationToken)).GetValueOrDefault(sequenceId);

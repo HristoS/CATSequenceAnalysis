@@ -23,7 +23,9 @@ namespace SequencePlatform.Api
                 .WithSummary("A record's stored genes and its mean gene window")
                 .WithDescription("Genes of at least 50 aa that BV-BRC annotates on the record, with family and product, or that NCBI annotates on " +
                     "a eukaryote's nuclear sequences (no family), or that an upload's GenBank file gives (no family), in order of sequence and " +
-                    "start. Records without a gene layer (FASTA uploads, unannotated eukaryotes) answer with no genes. Each gene carries its hydropathy, -(x + y) over its windows. For bacteria, " +
+                    "start. nameSource says which, and \"predicted\" marks a layer read from the bases alone where no provider annotates any " +
+                    "(eukaryote-infecting RNA viruses): a prediction, not an annotation, with no family and no name per gene. " +
+                    "Records without a gene layer (FASTA uploads, unannotated eukaryotes) answer with no genes. Each gene carries its hydropathy, -(x + y) over its windows. For bacteria, " +
                     "archaea, viruses and eukaryotes each gene also carries membraneScore, membrane-like from membraneLikeCut; membraneRule " +
                     "names the score: mean -(x + y) (bacteria, archaea), the most water-repelling window (viruses) or a model on the whole " +
                     "profile (eukaryotes) (results/README.md section 2).")
@@ -54,6 +56,19 @@ namespace SequencePlatform.Api
                     "match back is this gene) is how orthologs are usually paired; between same-genus eukaryotes 93–99.8% of them carry the same " +
                     "protein name (results/GeneMatch_Check.csv). For records without families, such as NCBI eukaryotes. With in=ID equal to " +
                     "the gene's own record, the gene itself is left out, so the matches are its closest paralogs.")
+                .ProducesValidationProblem()
+                .ProducesProblem(StatusCodes.Status404NotFound);
+
+            sequences.MapGet("/{id:long}/genes/{index:int}/neighbours", NeighboursAsync)
+                .WithName("GetGeneNeighbours")
+                .WithSummary("A gene's best matches among the genes of its record's nearest genomes")
+                .WithDescription("For a gene with no name and no protein family — a predicted gene, or an NCBI eukaryote's — this is what can " +
+                    "still be said about it: the best-matching gene in each of the record's nearest genomes (as /relatives ranks them), by the " +
+                    "same codon score and length rule as /genes/{index}/matches, best first. relatives (3–25, default 10) how many genomes to " +
+                    "search, top (1–20, default 5) how many neighbours to return. A reciprocal best hit is how orthologs are usually paired. " +
+                    "A neighbour's name and family are the neighbour's: nothing is copied onto this gene, and nothing is stored. Note that for a " +
+                    "record without amino-acid k-mers the genomes come from the dinucleotide signature, which is weak for small viruses, so a " +
+                    "homolog may simply not be among them.")
                 .ProducesValidationProblem()
                 .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -92,7 +107,7 @@ namespace SequencePlatform.Api
                     MembraneScore = rule is { } r ? Math.Round(GeneProfiles.MembraneScore(codon, i, r.Score), 3) : null,
                 }).ToList(),
                 names.GetValueOrDefault(id) ?? [],
-                rule?.Cut, rule?.Score));
+                rule?.Cut, rule?.Score, await GeneNames.SourceAsync(dataSource, id, cancellationToken)));
         }
 
         private static async Task<Results<Ok<GenePathResponse>, ProblemHttpResult>> PathAsync(NpgsqlDataSource dataSource, ClaimsPrincipal user,
@@ -160,6 +175,55 @@ namespace SequencePlatform.Api
             return TypedResults.Ok(new GeneMatchListResponse(id, Gene(profile.Genes[index], index, products, geneNames.GetValueOrDefault(id)), target, compared,
                 matches.Select(m => new GeneMatchResponse(Gene(searched.Genes[m.Gene], m.Gene, products, geneNames.GetValueOrDefault(target)),
                     Math.Round(m.Score, 6), m.Reciprocal)).ToList(), "codon"));
+        }
+
+        /// <summary>
+        /// A gene's best match in each of its record's nearest genomes. For a gene the provider never named — a predicted one above all —
+        /// this is what can still be said about it, and it is said as a neighbour: the hit's name and family stay the hit's. Bounded work,
+        /// so it answers on request: a virus of three genes against ten relatives is a few thousand window comparisons.
+        /// </summary>
+        private static async Task<Results<Ok<GeneNeighbourListResponse>, ValidationProblem, ProblemHttpResult>> NeighboursAsync(
+            NpgsqlDataSource dataSource, SignatureIndex signatures, ClaimsPrincipal user, long id, int index, int relatives = 10, int top = 5,
+            CancellationToken cancellationToken = default)
+        {
+            if (relatives is < 3 or > 25)
+                return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["relatives"] = ["relatives is 3 to 25."] });
+            if (top is < 1 or > 20) return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["top"] = ["top is 1 to 20."] });
+            var detail = await Catalogue.DetailAsync(dataSource, id, user.UserId(), cancellationToken);
+            if (detail is null) return TypedResults.Problem($"No sequence {id}.", statusCode: StatusCodes.Status404NotFound);
+            if (await GeneProfiles.ReadAsync(dataSource, id) is not { } profile || index < 0 || index >= profile.Genes.Count)
+                return TypedResults.Problem($"Sequence {id} has no gene {index}.", statusCode: StatusCodes.Status404NotFound);
+            if (SignatureIndex.GroupOf(detail.Record.Kind) is not string group)
+                throw new ArgumentException($"Sequence {id} is a {detail.Record.Kind}: its genomes aren't ranked by signature, so it has no nearest genomes to search.");
+            var (_, counts) = (await SignatureIndex.ReadCountsAsync(dataSource, [id], cancellationToken))[id];
+            if (counts is null)
+                throw new ArgumentException($"Sequence {id} was uploaded as a profile, so it has no dinucleotide counts and no nearest genomes.");
+
+            await signatures.RefreshAsync(cancellationToken);
+            var nearest = await signatures.RelativesAsync(id, counts, group, user.UserId(), relatives, cancellationToken);
+            // One match per neighbouring genome, so a single gene-rich genome can't fill the list; the best across them are kept.
+            var found = new List<(Relative Relative, GeneMatching.Match Match, ZCurveCodonProfile Other, int Compared)>();
+            foreach (var relative in nearest.Items)
+            {
+                if (await GeneProfiles.ReadAsync(dataSource, relative.Id) is not { } other) continue;
+                var (matches, compared) = GeneMatching.Find(profile, index, other, 1);
+                if (matches.Count > 0) found.Add((relative, matches[0], other, compared));
+            }
+            var best = found.OrderByDescending(f => f.Match.Score).ThenBy(f => f.Relative.Id).Take(top).ToList();
+
+            var records = await Catalogue.ByIdsAsync(dataSource, best.Select(b => b.Relative.Id).ToList(), cancellationToken);
+            var families = best.Select(b => b.Other.Genes[b.Match.Gene].Family).Append(profile.Genes[index].Family)
+                .Where(f => f != ZCurveGeneProfile.NoFamily).Distinct().ToList();
+            var products = families.Count == 0 ? new Dictionary<int, string>() : await ProteinFamilies.ProductsAsync(dataSource, families, cancellationToken);
+            var names = await GeneNames.ReadManyAsync(dataSource, best.Select(b => b.Relative.Id).Append(id).ToHashSet(), cancellationToken);
+            var sources = await GeneNames.SourcesAsync(dataSource, best.Select(b => b.Relative.Id).Append(id).ToHashSet(), cancellationToken);
+            return TypedResults.Ok(new GeneNeighbourListResponse(id, Gene(profile.Genes[index], index, products, names.GetValueOrDefault(id)),
+                nearest.Signature, found.Count,
+                best.Where(b => records.ContainsKey(b.Relative.Id)).Select(b => new GeneNeighbourResponse(
+                    Gene(b.Other.Genes[b.Match.Gene], b.Match.Gene, products, names.GetValueOrDefault(b.Relative.Id)),
+                    Math.Round(b.Match.Score, 6), b.Match.Reciprocal, SequenceSummaryResponse.From(records[b.Relative.Id]),
+                    Math.Round(b.Relative.Distance, 6), b.Compared, sources.GetValueOrDefault(b.Relative.Id))).ToList(),
+                sources.GetValueOrDefault(id)));
         }
 
         // Half the cores, as the CVTree index builds: a pairing shouldn't hold up the searches and pages the API serves meanwhile.

@@ -35,6 +35,16 @@ namespace SequencePlatform.Core
         ];
 
         /// <summary>
+        /// The gene layer of a record's bases from its predicted genes, ready for <see cref="RecordGeneLayer.WriteAsync"/>; null when the rule
+        /// kept no ORF. The one definition of a predicted layer, shared by the Ingest's backfill and an upload that asks for prediction.
+        /// </summary>
+        public static RecordGenes? Layer(string sequence, string geneticCode = ZCurveGeneProfile.standardCode)
+        {
+            var usable = RecordGeneLayer.Usable(Genes(sequence, geneticCode), sequence.Length);
+            return usable.Count == 0 ? null : RecordGeneLayer.FromRecord(sequence, usable, geneticCode);
+        }
+
+        /// <summary>
         /// The predicted coding sequences, in order of start, each with no family and no name. Coordinates are 0-based, end exclusive and
         /// include the stop codon, as <see cref="PlacedCds"/> wants.
         /// </summary>

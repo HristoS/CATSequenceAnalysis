@@ -17,14 +17,23 @@ export function genesSummary(g) {
     (out.length ? `; left out: ${out.join(", ")}` : "");
 }
 
+// What reading the genes from the bases gave (PredictedGenesResponse), in one line.
+export const predictedSummary = p => p.genes === 0
+  ? `no genes predicted from ${p.candidates.toLocaleString()} candidate ORFs`
+  : `${p.genes.toLocaleString()} genes predicted from the bases, of ${p.candidates.toLocaleString()} candidate ORFs`;
+
 export function UploadPage() {
   const [file, setFile] = useState(null);
   const [kind, setKind] = useState("virus");
   const [name, setName] = useState("");
   const [taxid, setTaxid] = useState("");
+  const [predict, setPredict] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [records, setRecords] = useState(null);
+
+  // Prediction is offered only where the API takes it: FASTA, and a virus, because the rule was measured on eukaryote-infecting RNA viruses.
+  const canPredict = kind === "virus" && (!file || !isGenBank(file.name));
 
   async function submit(event) {
     event.preventDefault();
@@ -35,7 +44,8 @@ export function UploadPage() {
     try {
       // The file itself is the body: the API profiles it and keeps no DNA.
       const contentType = isGenBank(file.name) ? genBankType : "text/x-fasta";
-      const result = await send(`/api/sequences${queryString({ kind, name, taxid })}`, { method: "POST", body: file, contentType });
+      const asked = canPredict && predict ? { kind, name, taxid, predict: "true" } : { kind, name, taxid };
+      const result = await send(`/api/sequences${queryString(asked)}`, { method: "POST", body: file, contentType });
       setRecords(result.records);
     } catch (e) {
       setError(e.message);
@@ -57,6 +67,12 @@ export function UploadPage() {
       <label class="field"><span>Name (optional)</span><input value=${name} onInput=${e => setName(e.target.value)} /></label>
       <label class="field"><span>NCBI taxid (optional)<${Help}>The NCBI Taxonomy id of the organism, if you know it: the record page then
           shows NCBI's lineage for it.<//></span><input type="number" min="1" value=${taxid} onInput=${e => setTaxid(e.target.value)} /></label>
+      ${canPredict && html`<label class="fieldcheck"><input type="checkbox" checked=${predict} onChange=${e => setPredict(e.target.checked)} />
+        <span>Predict genes from the bases<${Help}>A FASTA file carries no gene annotation. This reads genes from the bases instead: every ORF
+          of 50 aa and up, from its first in-frame ATG to its stop. It was measured on eukaryote-infecting RNA viruses (picornaviruses,
+          flaviviruses, coronaviruses and the like), where it found 93.5% of the annotated genes with 0.38 extra per gene and the annotated
+          start for 86.6% of them. For a phage or any DNA virus it was not measured and translation starts differently, so leave it off.
+          Records over 100,000 bases are refused.<//></span></label>`}
       <button class="primary" type="submit" disabled=${busy || !file}>${busy ? "Uploading…" : "Upload"}</button>
     </form>
     ${error && html`<${Message} error>${error}<//>`}
@@ -64,6 +80,7 @@ export function UploadPage() {
       <ul class="plain">${records.map(r => html`<li key=${r.id}>
         <a href="#/sequences/${r.id}">${r.recordId}</a> · ${formatBp(r.lengthBp)} · ${r.windowCount.toLocaleString()} windows
         ${r.genes && html`<div class="hint">${genesSummary(r.genes)}</div>`}
+        ${r.predicted && html`<div class="hint">${predictedSummary(r.predicted)}</div>`}
       </li>`)}</ul>
     </section>`}`;
 
@@ -72,14 +89,17 @@ export function UploadPage() {
         and only your searches can find them.</p></section>
     <section class="panel"><h2>What is kept</h2>
       <p>Each record's Z-curve profile, its dinucleotide and 6-mer counts, its hashes and the details you give here; from a GenBank file
-        also each gene's Z-curve windows, its name and the amino-acid 4-mer counts of its proteins. The DNA itself is discarded as it is
-        read, and no protein is kept.</p></section>
+        also each gene's Z-curve windows, its name and the amino-acid 4-mer counts of its proteins; from predicted genes their Z-curve windows
+        alone. The DNA itself is discarded as it is read, and no protein is kept.</p></section>
     <section class="panel"><h2>What you get</h2><ul>
       <li>Find-similar and localize search your records along with the catalogue, and Compare draws them beside any other record.</li>
       <li>For a virus: a guess at its bacterial or archaeal host genus from its 6-mers, on its record page. On phages with a known host the right
         genus comes first about one time in five, and is among the five guesses one time in three.</li>
-      <li>From FASTA, no genes: the platform doesn't predict genes, so relatives and trees use the dinucleotide signature, and there is no gene
-        list, protein-search hit or gene pair. A GenBank file of the same sequence can add the genes later, from the record's page.</li>
+      <li>From FASTA, no genes unless you ask: relatives and trees then use the dinucleotide signature, and there is no gene list,
+        protein-search hit or gene pair. A GenBank file of the same sequence can add the genes later, from the record's page.</li>
+      <li>With <b>Predict genes</b> (FASTA viruses): the genes are read from the bases, marked "Predicted" wherever they are listed. They join
+        the gene list, your protein searches and gene pairs. They carry no name and no family, and they are left out of the amino-acid CVTree
+        signatures, so relatives and trees still come from the dinucleotide signature.</li>
       <li>From GenBank, the genes too: the gene list with names and membrane-like marks, your protein searches over them, gene pairs with any
         catalogue genome on Compare, and relatives by protein content, which find the genus more often than the dinucleotide signature.
         CDS in several parts, partial or pseudo are left out, as for catalogue genomes.</li></ul></section>

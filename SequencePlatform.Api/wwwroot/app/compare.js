@@ -1,6 +1,6 @@
 import { get, getBytes, loadGenes, saveText } from "./api.js";
 import { FilterBox, Help, HowTo, Message, PageHeader, PanelBar, PlotCaption, PlotPair, Popover, Pager, Segmented, Workspace, usePlotSettings, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
-import { HeatStrip, formatGc12, genePath, positionPaths, rememberPositions, rememberedPositions } from "./genes.js";
+import { HeatStrip, formatGc12, genePath, geneLabel, isPredicted, positionPaths, rememberPositions, rememberedPositions } from "./genes.js";
 import { drawCurves, genePathOf, lineFits, parse, path, useZoom, views, windowRanges } from "./zcurve3d.js";
 
 // Two or three records side by side on one set of plots: Z-curve paths, matching genes, signatures. Each record keeps its colour on
@@ -582,12 +582,13 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
         <div class="pickrow">
           <select id=${id} value=${picked[r.id] ?? ""} onChange=${e => setPicked(old => ({ ...old, [r.id]: e.target.value === "" ? undefined : Number(e.target.value) }))}>
             <option value="">none</option>
-            ${options.map(g => html`<option key=${g.index} value=${g.index}>${`#${g.index + 1} · ${g.name ?? g.product ?? g.familyId ?? "no family"} · ${g.residues} aa`}</option>`)}
+            ${options.map(g => html`<option key=${g.index} value=${g.index}>${`#${g.index + 1} · ${geneLabel(g, isPredicted(lists[r.id]), "no family")} · ${g.residues} aa`}</option>`)}
             ${more > 0 && html`<option disabled value="more">${`… ${more.toLocaleString()} more: narrow them with the filter above`}</option>`}
           </select>
           <button type="button" disabled=${chosen == null} onClick=${() => matchFrom(r)}
             title=${chosen == null ? "Pick a gene first" : `Pick the gene that best matches this one in the other ${others}`}>Find match</button>
         </div>
+        ${isPredicted(lists[r.id]) && html`<span class="hint">Predicted genes, read from this record's bases rather than annotated.</span>`}
         ${matchNote(r) && html`<span class="hint">${matchNote(r)}</span>`}
       </div>`;
     })}</div>
@@ -595,7 +596,8 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
     <${GenePairs} records=${withGenes} picked=${picked} onPick=${(a, b) => { setPicked({ [withGenes[0].id]: a, [withGenes[1].id]: b }); setMatched({}); }} />`;
   // The picked genes: their curves beside the genome paths, and one heat strip per record in the row beneath both plots.
   const first = selected[0]?.gene.gene;
-  const geneTitle = !first ? "Picked gene" : `Picked gene: ${first.name ?? first.product ?? first.familyId ?? "#" + (first.index + 1)}`;
+  const geneTitle = !first ? "Picked gene"
+    : `Picked gene: ${geneLabel(first, isPredicted(lists[selected[0].id]), "#" + (first.index + 1))}`;
   const right = selected.length > 0
     ? html`<${PlotCaption} title=${geneTitle}><button type="button" class="quiet" onClick=${() => { setPicked({}); setMatched({}); }}>Clear</button><//>
       <${CurveCanvas} curves=${curves} unit="bases" viewSet=${plots.viewSet}
