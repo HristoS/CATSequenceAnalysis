@@ -329,6 +329,187 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     1/(N+1), and E = p × genes scored ≈ 1 / (proteins in the bucket's sample). Here that's 1/15. In the stored null (30 per bucket)
     it's about 0.03. So a corrected E reads "< 0.03" for nearly every homolog. Going lower needs a much bigger sample or a fitted tail.
   - Rule (fixed before the run; stop if most buckets' median homolog misses p ≤ 0.01): **0 of 52 buckets miss. Fix the grid.**
+- **Starts by catalogue homology, rerun with the fixed null: better than Prodigal on viral genes that have a relative, but too few
+  have one** (2026-12-21, `gene_finding_check.cs --homology-starts`, the same 1,157 half-B genes, 15,042 candidate starts; 120 min; the
+  per-candidate scores are kept in the scratchpad only).
+  - *Rules fixed before the run* (genus removed). Covered = some start has a hit at E ≤ 0.1, and the picker takes the lowest E.
+    - On covered viral genes: ≥ 90% and ≥ Prodigal + 3.
+    - The combined route (Prodigal's start, homology's where covered): ≥ 90% of viral starts, ≥ Prodigal + 5, ≥ 50% covered.
+  - *PATRIC's start picked, genus removed:*
+
+    | | Covered | Homology, lowest E (covered) | Homology, best score (covered) | Prodigal (covered) | Prodigal (all) | Combined (all) |
+    |---|---|---|---|---|---|---|
+    | Viruses (657) | 45.4% | 85.6% | **90.3%** | 79.5% | 73.8% | 76.6% |
+    | Bacteria (400) | 16.3% | 83.1% | 86.2% | 98.5% | 94.8% | 92.2% |
+    | Archaea (100) | 20.0% | 65.0% | 80.0% | 95.0% | 94.0% | 88.0% |
+
+    With only the species removed, 84.2% of viral genes are covered, and homology by best score picks 92.8% of their starts.
+  - **Both rules fail:** covered viral 85.6% (+6.1 over Prodigal, rule 90%); combined 76.6% (+2.8, coverage 45.4%).
+  - Exploratory, picker chosen after the run: best score where covered, else Prodigal, gives 78.5% on viral genes (Prodigal 73.8%).
+    This is the first signal that beats Prodigal on viral starts, but only where a relative from another genus is stored. Bacteria and
+    archaea should keep Prodigal's starts.
+  - Prodigal's start counts as wrong here when Prodigal has no gene on PATRIC's stop, so its viral 73.8% is below the 83.3% of
+    2026-12-11, which counted only genes whose stop it found.
+- **The ribosome's clues: the Shine-Dalgarno sequence and an open fold mark real starts, but they add only 1–3 points** (2026-12-21,
+  `gene_finding_check.cs --start-signals`, the author's questions; the same 181,714 candidates; RNAfold 2.6.4 for 754,393 windows in 6.8
+  min; 11 min in all). Shine-Dalgarno (SD) = the best ungapped duplex of the 22 nt upstream with the 16S rRNA 3' end (Turner 2004 stacks).
+  - *At PATRIC's starts* against the other candidates:
+
+    | | ATG / GTG / TTG | SD ΔG, spacer 5–10 (median) | SD ΔG ≤ −5 | Fold ±30 nt (median) |
+    |---|---|---|---|---|
+    | Viruses (1,480) | 91 / 7 / 2% | −8.6 vs −3.5 | 74% vs 30% | −10.1 vs −15.4 |
+    | Bacteria (7,717) | 89 / 7 / 4% | −7.6 vs −3.5 | 62% vs 28% | −6.8 vs −13.8 |
+    | Archaea (2,000) | 82 / 17 / 1% | −4.4 vs −3.7 | 41% vs 32% | −15.2 vs −19.8 |
+
+    Real starts carry a Shine-Dalgarno sequence at the right spacing far more often than other candidates, and they sit in markedly
+    less folded RNA. Both differ in every kind. These archaea barely use an SD.
+  - *Start picking* (half B, PATRIC's start picked):
+    - C: viruses 79.5%, bacteria 79.6%, archaea 62.9%.
+    - C+SD: 81.1 / 80.9 / 63.9%.
+    - C+SD+fold: 80.4 / 82.1 / 66.5%.
+    - Per genome, fitted on half the genome's own genes (a ceiling): bacteria 86.4%, archaea 74.2%, viruses 75.5% (too few genes to fit).
+    - Host model: C+SD+fold fitted on 2 genomes of the host genus (6 phages, 366 genes): 83.3%, against the pooled 85.8% on the same
+      genes.
+    - Prodigal: 73.8 / 95.4 / 95.6%.
+  - Rule (fixed before the run; the best deployable arm must pick ≥ 85% of viral starts): pooled 80.4%, host model 83.3%.
+    **Dropped.** The host's ribosome model doesn't beat a pooled one.
+  - Even fitted on a genome's own genes, these clues stay 9 points under Prodigal in bacteria (86.4% vs 95.4%). So Prodigal's lead isn't
+    only per-genome training. A likely missing piece is the coding score of the stretch between two candidate starts, which Prodigal
+    weighs (unchecked).
+- **The coding model between starts and a simulated ribosome both fail; Prodigal is right on starts confirmed in the lab** (2026-12-22,
+  `gene_finding_check.cs --start-model`, the author: "build both, then decide which branch to take"; 14 min).
+  - *Arms:*
+    - Coding: each genome's own hexamer coding model, learned from its long ORFs without annotation. Per candidate, the log-odds from it
+      to the most downstream candidate, plus means over 20 codons after it and 12 before.
+    - Binding: RBS-Calculator form, with constants as recalled. RNAcofold of the 35 nt upstream with the 16S tail ACCUCCUUA, plus RNAfold
+      of what lies downstream of the ribosome's footprint, minus RNAfold of the ±35 nt; then the start codon's and the spacer's energies.
+      The first run let the tail pair anywhere in the ±35 nt and gave "binding alone" 31% on E. coli; this corrected run gives 69%.
+    - The test sets: the 40-genome half B (PATRIC's starts), and the StartLink authors' starts confirmed by N-terminal sequencing
+      (github.com/gatech-genemark/StartLink-exp, read into memory; 2,832 genes in five genomes, median 17 candidates per gene).
+  - *Starts picked:*
+
+    | | Viruses (PATRIC) | Bacteria (PATRIC) | E. coli (confirmed) | M. tuberculosis | H. salinarum | All 5 confirmed |
+    |---|---|---|---|---|---|---|
+    | C+SD+fold | 80.4% | 82.1% | 86.2% | 74.2% | 73.2% | 79.9% |
+    | + coding | 81.6% | 80.6% | 83.4% | 74.0% | 75.0% | 79.2% |
+    | + binding | 80.5% | 81.9% | 86.7% | 75.6% | 72.3% | 80.2% |
+    | Coding alone | 59.8% | 61.9% | 71.9% | 72.3% | 77.8% | 74.6% |
+    | Binding alone (unfitted) | 60.3% | 53.1% | 69.3% | 34.7% | 30.0% | 48.0% |
+    | Prodigal | 73.8% | 95.4% | 97.7% | 88.4% | 97.2% | 94.8% |
+    | NCBI annotation | – | – | 100% | 100% | 99.8% | 99.2% |
+
+  - Rules (fixed before the run, on the fitted arms): (1) viral ≥ 85% and ≥ C+SD+fold + 3; (2) E. coli confirmed ≥ C+SD+fold + 3 and
+    ≥ Prodigal − 3. Coding: 81.6% / 83.4%; binding: 80.5% / 86.7%. **Both fail both rules.**
+  - **Prodigal's lead is real.** It picks 88–98% of starts confirmed in the lab, so its 95% against PATRIC wasn't self-agreement.
+    NCBI's 99% isn't independent: its annotation was curated with these same lab data.
+  - The simulated ribosome alone reaches 69% in E. coli and 35% or less in the two archaea, which mostly start without an SD. In
+    the fitted model it adds 0.5 points over the SD duplex and fold it largely repeats.
+  - The coding model alone is the best of our arms in the archaea (78–86%), and helps nowhere else.
+  - Our own start picking stays about 15 points under Prodigal in bacteria and archaea, with or without these two.
+- **One self-trained start model for every kind: 87.2% of the lab-confirmed starts, and it reads each genome's mode correctly, but it
+  fails on eukaryotic viruses** (2026-12-22, `gene_finding_check.cs --unified-starts`, the author: "one mechanism for all kinds of DNA,
+  not only bacteria and phages"; 8,274 judged genes, 10,300 training ORFs, 391,434 start sites, RNAfold 322,307 windows in 15.1 min;
+  26 min). Shine-Dalgarno (SD) and Kozak are one mechanism with two arrival steps and a shared choosing step, so the model is
+  `coding + log Σ_m π_m · P_m(start)`: two arrival components per genome, over one shared discrete description of a start (the bases
+  at −30..+14, so Kozak's −3/+4 and a leaderless upstream box both fall in it; the start codon; the SD duplex and its spacer; the fold
+  of ±30 nt; the distance to the nearest upstream stop; the start's place among the ORF's starts; its distance from the strand's 5′ end).
+  **No annotation is used:** each genome starts from its own long coding ORFs and runs EM until its picks stop changing; genomes with
+  under 300 training ORFs borrow their group's counts.
+  - *Starts picked:*
+
+    | | Half B viruses | Half B bacteria | Half B archaea | E. coli (confirmed) | All 5 confirmed | Eukaryotic RNA viruses |
+    |---|---|---|---|---|---|---|
+    | Longest ORF | 58.4% | 63.3% | 51.3% | 64.2% | 59.5% | 73.5% |
+    | Coding alone | 59.8% | 65.4% | 76.8% | 74.2% | 73.5% | 35.3% |
+    | First ATG in a Kozak context | 68.9% | 56.1% | 61.5% | 60.4% | 57.0% | **82.4%** |
+    | **Unified** | **75.2%** | 86.1% | 80.2% | 92.4% | **87.2%** | 41.2% |
+    | Prodigal | 73.8% | 94.6% | 95.5% | 97.7% | 94.8% | 69.1% |
+
+  - Rules (fixed before the run): stage 1 ≥ 86% of the confirmed starts to go on and ≥ 91.8% (Prodigal − 3) for a card: **87.2%, so it
+    goes on without a card.** Stage 2 ≥ 90% and ≥ Prodigal meta + 5 on eukaryotic RNA viruses: **41.2% vs 69.1%, fail.**
+  - **It is the best start picker we have built: +7 points on the confirmed starts over C+SD+fold+binding (80.2%), and the first to beat
+    Prodigal on viruses (75.2% vs 73.8%).** Self-training without labels also beat training on labels (86.4% in bacteria, 2026-12-21).
+  - **The mode detection works.** The SD component's weight per genome: E. coli 77%, R. denitrificans 61%, M. tuberculosis 53%,
+    H. salinarum 39%, N. pharaonis 35% — the two haloarchaea are the known leaderless genomes, and M. tuberculosis the known mixture.
+    Where the SD weight is low, the coding model alone is the strongest single arm (76.8% in half B's archaea, 86.3% in N. pharaonis).
+  - **Why stage 2 fails:** these genomes are 1.5–32 kbp, giving a median of 6 training ORFs each, so almost nothing is learned and the
+    coding term, worth 35.3% alone, misleads. Pooling gave every one of them the same 25% SD weight.
+  - *Exploratory* (an arm not named in the rule): the scanning rule **first ATG in a Kozak context reaches 82.4% on eukaryotic RNA
+    viruses, over Prodigal meta's 69.1% and the longest ORF's 73.5%**, and it needs no training at all. For a card it would need its own
+    rule and a larger sample than 68 genes.
+  - Within one ORF's candidates, "first from the 5′ end" is always the most upstream start, so that arm equals the longest ORF exactly;
+    only the Kozak context tells them apart.
+  - **Chasing the remaining 7.6 points failed: neither piece is worth anything** (`--unified-starts --chase`, the author: "then lets
+    chase the 7.6 points"; 31 min). The two pieces Prodigal has and this model lacked, each fitted alone and together: "+ length" bins the
+    gene's length in codons against the quantiles of the genome's own long ORFs; "+ neighbour" bins how the start sits against the nearest
+    gene called upstream on its strand in pass 1 (gap over 50 nt, gap, short overlap as in an ATGA, deep overlap), which is what calling a
+    whole genome at once buys over one ORF at a time.
+
+    | Confirmed starts | unified | + length | + neighbour | + both | Prodigal |
+    |---|---|---|---|---|---|
+    | All 5 genomes | **87.2%** | 86.9% | 87.1% | 86.8% | 94.8% |
+    | E. coli | 92.4% | 92.4% | 92.4% | 92.4% | 97.7% |
+    | Half B, all kinds | 83.9% | 83.8% | 83.8% | 83.7% | 93.1% |
+
+    Every difference is within ±0.4 points and all three are slightly negative, so the gap to Prodigal is neither the gene-length
+    distribution nor the neighbouring gene. The guess behind this run was wrong.
+  - The best remaining hypothesis, untested: the model treats the upstream positions as independent (naive Bayes), which cannot represent
+    a contiguous motif that moves, such as an SD at a variable spacing. The thermodynamic SD energy only partly stands in for it; Prodigal
+    instead learns a table of RBS motif strings against spacer bins, per genome.
+- **Scanning picks eukaryotic viral starts, but the Kozak context filter hurts: the plain first ATG wins at 92.7% against Prodigal's
+  72.4%** (2026-12-22, `gene_finding_check.cs --kozak-scan`, the author: "first give the Kozak scanning rule its own proper check";
+  200 BV-BRC genomes of eukaryote-infecting RNA virus families with a codon gene layer, 505 genes, 24,861 in-frame starts, median 21 per
+  gene; 232 test genes after splitting the genomes by parity; 8 min). Each arm takes the first in-frame ATG from the strand's 5′ end that
+  passes its test, else the first ATG.
+  - **The truth here is curated, not predicted:** PATRIC's viral CDS are identical to a RefSeq CDS for 502 of 505 genes (99.4%), unlike
+    the bacterial case, where PATRIC's own calls come from a predictor.
+  - *The Kozak consensus is in the data.* Annotated starts against the other in-frame ATGs: at −3 **A 55% vs 31%** (and G 20% vs 31%, so
+    it is A, not any purine), at −4 C 32% vs 22%, at −1 A 35% vs 25%. 97.6% of annotated starts are ATG and **92.5% are the most upstream
+    in-frame ATG**, which is the ceiling for plain scanning.
+  - *The annotated start picked* (test half / all 505 genes):
+
+    | Longest ORF | First ATG | Kozak −3 | Kozak +4 | −3 or +4 | −3 and +4 | Learned matrix | Prodigal |
+    |---|---|---|---|---|---|---|---|
+    | 72.4% / 72.1% | **92.7% / 92.5%** | 78.4% / 76.6% | 48.7% / 54.5% | 84.9% / 84.2% | 47.8% / 52.3% | 92.2% / fitted | 72.4% / 70.7% |
+
+  - Rule (unchanged from `--unified-starts` stage 2, so the bar was not moved after the 82.4% of that run): the best scanning arm must
+    pick ≥ 90% and ≥ Prodigal + 5: **92.7% against 72.4%, +20.3 points. Pass.** The pre-registered secondary question (≥ Prodigal + 5 on
+    ≥ 500 genes) stays unanswered: these viruses are mostly single-gene segments, so 200 genomes gave only 232 test genes.
+  - **Every context filter loses to no filter at all.** Only 55% of annotated starts have A at −3, so a −3 test rejects nearly half of
+    them and pushes the pick downstream; the learned matrix survives only because its fitted threshold keeps 95% of all ATGs, which makes
+    it the plain first ATG again. The scanning *mechanism* is right; the leaky part of it, skipping a weak context, is not worth modelling
+    here. This corrects the 2026-12-22 `--unified-starts` entry, where "first ATG in a Kozak context" at 82.4% on 68 genes looked like the
+    winning arm.
+  - As in every start check here, the ORF is given (PATRIC's stop), so this measures start choice within an ORF, not finding the ORF.
+- **Finding the ORFs too: length with overlaps dropped passes, beating Prodigal, and the catalogue adds nothing** (2026-12-22,
+  `gene_finding_check.cs --orf-finding`, the author: "probbaly we shold find a way to find ORF"; the same 200 genomes, 505 annotated genes,
+  3,191 candidate ORFs, median 13 per genome; catalogue scan 983,014 rows in 13.2 min; 31 min). A candidate is any ORF of ≥ 50 aa on either
+  strand in any frame, read from its first in-frame ATG to its stop; one with no in-frame ATG is not a candidate.
+  - **The ceiling:** 99.6% of annotated genes are among the candidates by stop and **91.7% with the same start too**, which matches
+    `--kozak-scan`'s 92.5% and caps every arm below.
+  - *Test genomes:*
+
+    | Arm | Found | Same start | Extra per gene | Right gene first |
+    |---|---|---|---|---|
+    | Every ORF | 99.1% | 91.4% | 5.45 | **95.7%** |
+    | Longest per record | 39.7% | 37.5% | 0.03 | 38.8% |
+    | ≥ 150 codons (cut fitted on the training genomes) | 89.2% | 84.1% | 0.27 | 87.5% |
+    | **Greedy by length, overlaps dropped** | **93.5%** | **86.6%** | 0.38 | **90.9%** |
+    | Prodigal (anonymous) | 90.5% | 72.4% | 0.17 | 85.8% |
+    | Catalogue hit at E ≤ 0.1, species removed | 22.8% | 22.0% | 0.04 | 22.8% |
+    | Catalogue hit, genus removed | 10.8% | 9.9% | 0.03 | 10.8% |
+    | Hit or ≥ 150 codons, genus removed | 90.9% | 85.3% | 0.28 | 89.2% |
+
+  - Rule (fixed before the run): ≥ 90% found at ≤ 0.5 extra per gene and ≥ 85% right gene first, homology judged with the genus removed.
+    **Greedy by length: 93.5% found, 0.38 extra, 90.9% right gene first. Pass.**
+  - **It beats Prodigal on the same genomes** by 14 points of right starts (86.6% vs 72.4%) and 5 of right gene first, and it needs no
+    external tool, no model and no catalogue — only ORF lengths and overlap resolution.
+  - **The catalogue arm fails badly**, 10.8% with the genus removed: most genes of these viruses have no relative stored at E ≤ 0.1, since
+    the catalogue is bacteria-heavy. Added to the length cut it gains 1.7 points, still under greedy alone. The expectation in the card,
+    that catalogue homology would be the strongest signal here, was wrong.
+  - **Extra predictions barely hurt retrieval:** every ORF, at 5.45 extra genes per real one, still gives the best right gene first
+    (95.7%), because a spurious gene rarely outscores the real one. A permissive layer retrieves better and browses worse, so how strict to
+    be is a product choice, not an accuracy one.
 - **A translation layer: every ORF at every start finds orthologs better, but is 30× the rows; translated windows change nothing**
   (2026-12-11, `translation_layer_check.cs`, the author's idea; no CSV kept). The script's scorer equals `ZCurveCodonProfile.Score`
   exactly (largest difference 0 over 4,000 pairs).
