@@ -20,13 +20,32 @@ using SequencePlatform.Core;
 // - Rule (card): per group, CVTree's mean same-genus share among the 10 nearest beats log rho*'s by >= 5 points; also build <= 5 min on
 //   the server (4 local threads x 2, extrapolated) and 16-bit memory <= 1 GB. Bootstrap 95% CI of the paired difference as context.
 // Arg: output path (default CvTreeRelatives_Check.csv).
+//
+// --by-genes (2026-12-22, the author: "you may run the Check A"): Check A of the predicted-CVTree card. Does CVTree still beat log rho*
+// when a virus has only a few genes? The 329 predicted layers average 2.9 genes and 219 of them have one or two, so the question is
+// whether a composition vector over two short proteins carries any signal at all. It is answerable on the curated vectors the index
+// already holds, with no prediction in it. Fixed before the run:
+// - Genomes: the viral members only (public virus records with stored 4-mers). The candidate pool stays all of them, as a relatives
+//   request scans; only the query sample is split by band, so each band is judged against the same catalogue.
+// - Bands by protein_kmer.gene_count, as the catalogue splits (2026-12-22): 1-2 (9,925 records), 3-5 (3,468), 6-20 (3,058), over 20 (12,188).
+// - Arms: the platform's own vectors (CvTreeSignature, 16-bit fixed point: what the index serves) and log rho*, ranked as SignatureIndex
+//   ranks them. NCBI genus and family as the key, own species kept.
+// - Queries: up to 400 per band with an NCBI genus (seed 20261222).
+// - Rule, fixed before the run: CVTree's mean same-genus share must beat log rho*'s by >= 5 points in BOTH the 1-2 and 3-5 gene bands.
+//   Under that, a predicted vector over 2-3 proteins cannot help the 329 predicted records either, and the experimental view is dropped.
+//   A negative difference in those bands is a finding about the live relatives service, which hands every virus with a gene layer to
+//   CVTree however few genes it has.
+// Arg with --by-genes: output path (default CvTreeByGenes_Check.csv).
 const int k = 10, queries = 500, dimensions = 8192, batch = 1000, threads = 4, bootstraps = 1000, seed = 20261122;
-var output = args.Length > 0 ? args[0] : "CvTreeRelatives_Check.csv";
+const int bandQueries = 400, bandSeed = 20261222;
+bool byGenes = args.Contains("--by-genes");
+var output = args.FirstOrDefault(a => !a.StartsWith("--")) ?? (byGenes ? "CvTreeByGenes_Check.csv" : "CvTreeRelatives_Check.csv");
 await using var dataSource = NpgsqlDataSource.Create(ConnectionString.Resolve());
 
 var genomes = new List<Genome>();
 await using (var command = dataSource.CreateCommand(
-    "select r.id, r.kind, r.dinucleotide_counts, g.tax_family, g.tax_genus, g.tax_species, t.tax_family, t.tax_genus, t.tax_species " +
+    "select r.id, r.kind, r.dinucleotide_counts, g.tax_family, g.tax_genus, g.tax_species, t.tax_family, t.tax_genus, t.tax_species, " +
+    "p.gene_count " +
     "from (select r.*, row_number() over (partition by r.source_id, r.kind in ('bacterium', 'archaeon') order by r.length_bp desc, r.id) as n" +
     "      from sequence_record r join sequence_source s on s.id = r.source_id" +
     "      where s.owner_id is null and r.dinucleotide_counts is not null and r.kind in ('bacterium', 'archaeon', 'virus')) r " +
@@ -42,8 +61,15 @@ await using (var reader = await command.ExecuteReaderAsync())
         var kind = reader.GetString(1);
         genomes.Add(new Genome(reader.GetInt64(0), kind == "virus" ? SignatureIndex.Viral : SignatureIndex.Cellular,
             SignatureIndex.Signature(reader.GetFieldValue<long[]>(2)),
-            new Taxa(Text(3), Text(4), Text(5)), new Taxa(Text(6), Text(7), Text(8))));
+            new Taxa(Text(3), Text(4), Text(5)), new Taxa(Text(6), Text(7), Text(8)),
+            reader.IsDBNull(9) ? 0 : reader.GetInt32(9)));
     }
+
+if (byGenes)
+{
+    await ByGenesAsync();
+    return;
+}
 
 var rows = new List<string> { "group,key,arm,ownSpecies,queries,genusShare,familyShare,genusMinusRho,genusMinusRhoLow,genusMinusRhoHigh" };
 var notes = new List<string>();
@@ -143,6 +169,59 @@ foreach (var group in new[] { SignatureIndex.Cellular, SignatureIndex.Viral })
 await File.WriteAllLinesAsync(output, rows);
 foreach (var row in rows) Console.WriteLine(row);
 foreach (var note in notes) Console.WriteLine(note);
+
+// Check A (--by-genes): CVTree against log rho* by gene-count band, on the curated viral vectors the index itself serves. The pool is
+// every viral genome with a vector in both arms, so the two rank the same candidates; only the query sample is split by band.
+async Task ByGenesAsync()
+{
+    var members = genomes.Where(g => g.Group == SignatureIndex.Viral).ToArray();
+    var watch = Stopwatch.StartNew();
+    var stored = await CvTreeSignature.ReadAsync(dataSource, members.Select(g => g.Id).ToArray(), threads);
+    var vectors = members.Select(g => stored.GetValueOrDefault(g.Id)).ToArray();
+    int pool = vectors.Count(v => v is not null);
+    Console.Error.WriteLine($"{members.Length:N0} viral genomes, {pool:N0} with a vector, built in {watch.Elapsed.TotalSeconds:F1} s on {threads} threads");
+    stored = null!;
+
+    var bands = new (string Name, Func<int, bool> Holds)[]
+        { ("1-2", c => c <= 2), ("3-5", c => c is >= 3 and <= 5), ("6-20", c => c is >= 6 and <= 20), ("over 20", c => c > 20) };
+    var byGenesRows = new List<string>
+        { "band,recordsWithVector,queries,cvtreeGenus,rhoGenus,genusMinusRho,genusMinusRhoLow,genusMinusRhoHigh,cvtreeFamily,rhoFamily,medianQueryMs" };
+    var random = new Random(bandSeed);
+    foreach (var band in bands)
+    {
+        var inBand = Enumerable.Range(0, members.Length).Where(i => vectors[i] is not null && band.Holds(members[i].Genes)).ToArray();
+        var picked = inBand.Where(i => members[i].Ncbi.Genus is not null).OrderBy(_ => random.Next()).Take(bandQueries).ToArray();
+        if (picked.Length == 0)
+        {
+            byGenesRows.Add($"{band.Name},{inBand.Length},0,,,,,,,,");
+            continue;
+        }
+
+        watch.Restart();
+        var cvtree = NearestAll(picked, members.Length, (a, b) => CvTreeSignature.Distance(vectors[a]!, vectors[b]!), (_, j) => vectors[j] is null);
+        double queryMs = watch.Elapsed.TotalMilliseconds * threads / picked.Length;
+        var rho = NearestAll(picked, members.Length, (a, b) => Euclidean(members[a].Rho, members[b].Rho), (_, j) => vectors[j] is null);
+
+        double Share(int[][] lists, int i, Func<Taxa, string?> rank) => rank(members[picked[i]].Ncbi) is { } name
+            ? lists[i].Count(j => rank(members[j].Ncbi) == name) / (double)k
+            : double.NaN;
+        double Mean(int[][] lists, Func<Taxa, string?> rank) =>
+            Enumerable.Range(0, picked.Length).Select(i => Share(lists, i, rank)).Where(x => !double.IsNaN(x)).DefaultIfEmpty(double.NaN).Average();
+        var paired = Enumerable.Range(0, picked.Length).Select(i => Share(cvtree, i, t => t.Genus) - Share(rho, i, t => t.Genus))
+            .Where(x => !double.IsNaN(x)).ToArray();
+        var boot = new Random(bandSeed);
+        var means = Enumerable.Range(0, bootstraps).Select(_ => Enumerable.Range(0, paired.Length).Average(_ => paired[boot.Next(paired.Length)])).Order().ToArray();
+        byGenesRows.Add(string.Join(",", band.Name, inBand.Length, paired.Length, F(Mean(cvtree, t => t.Genus)), F(Mean(rho, t => t.Genus)),
+            F(paired.Average()), F(means[(int)(0.025 * bootstraps)]), F(means[(int)(0.975 * bootstraps)]),
+            F(Mean(cvtree, t => t.Family)), F(Mean(rho, t => t.Family)), F(queryMs)));
+        Console.Error.WriteLine(byGenesRows[^1]);
+    }
+
+    await File.WriteAllLinesAsync(output, byGenesRows);
+    foreach (var row in byGenesRows) Console.WriteLine(row);
+    Console.WriteLine($"Pool: {pool:N0} viral genomes with a CVTree vector; both arms rank the same candidates, own species kept, " +
+        $"NCBI genus and family as the key, up to {bandQueries} queries a band (seed {bandSeed}).");
+}
 
 static string F(double x) => x.ToString("F4", CultureInfo.InvariantCulture);
 
@@ -251,4 +330,4 @@ static float[] Normalize(float[] vector)
 
 record Taxa(string? Family, string? Genus, string? Species);
 
-record Genome(long Id, string Group, double[] Rho, Taxa Gtdb, Taxa Ncbi);
+record Genome(long Id, string Group, double[] Rho, Taxa Gtdb, Taxa Ncbi, int Genes = 0);

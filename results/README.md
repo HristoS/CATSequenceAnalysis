@@ -1632,6 +1632,24 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   (`CvTreeSignature`, 16-bit fixed point): the same shares to the fourth decimal, 10-nearest lists identical to float32 for 499 / 500
   and 493 / 500 (overlap 100.0%); in the index all 43,883 vectors (one virus row holds no word) build in 115 s on 4 threads (0.74 GB managed), and one relatives
   query takes 18 ms (bacteria and archaea) or 31 ms (viruses) median with AVX2, 150–170 ms before the AVX2 dot product and top-k scan.
+- **CVTree gains most where the genome is smallest** (2026-12-22, `cvtree_relatives_check.cs --by-genes`, Check A of the predicted-CVTree
+  card; 28,638 public virus vectors as the pool, 400 queries a band, NCBI genus, own species kept). Same-genus share among the 10 nearest,
+  CVTree vs log ρ\*, by stored gene count: **1–2 genes 0.468 vs 0.286 (+18.2, CI 14.9–21.4; 9,924 records), 3–5 genes 0.586 vs 0.269
+  (+31.7, CI 28.5–35.1; 3,468), 6–20 genes 0.666 vs 0.423 (+24.3, CI 21.5–27.3), over 20 genes 0.682 vs 0.631 (+5.1, CI 3.2–7.0;
+  12,188)**. Family share follows (1–2 genes 0.550 vs 0.391; 3–5 genes 0.737 vs 0.434). So a composition vector over two or three
+  proteins is not noise: it is log ρ\* that collapses on small viruses (0.27–0.29), while CVTree holds, and the two converge only on
+  large genomes where log ρ\* has enough dinucleotide statistics of its own. The check's own prediction — that CVTree would be worthless
+  with so few proteins — was wrong, and the opposite is true. Caveat: `protein_kmer.gene_count` counts stored genes (50 aa and up) while
+  the k-mers are counted over every usable CDS, so a band's vectors may rest on more proteins than its label says.
+- **A CVTree vector from predicted proteins ranks like one from annotated proteins** (2026-12-22, `gene_finding_check.cs
+  --cvtree-predicted`, Check B of the same card; 160 records of the 200 annotated eukaryote-infecting RNA virus genomes, ranked over the
+  28,638 public viral vectors, own record and own species excluded). Same-genus share among the 10 nearest: **annotated 0.572, predicted
+  0.597, the record's own stored vector 0.572, log ρ\* 0.305**; same-family 0.655 / 0.686 / 0.662 / 0.482. So the predicted vector beats
+  the fallback by **+29.2 points** and is level with the annotated one (+2.6, no CI computed, so read the two as equal on this sample).
+  With the species kept, the predicted vector puts the record's **own curated vector first for 97.5%** of records and in the 10 nearest
+  for 100%: it points at its own genome. Prediction finds more ORFs than PATRIC's judged set (median 2 against 1 per record), which is why
+  it is not behind. The `stored` arm ranking identically to `annotated` (0.572 both) shows the short-CDS caveat above changes the vector
+  but not the ranking.
 - **Eukaryote pilot**: on 297 assemblies (one per family) the signature keeps classes and orders together (5-nearest purity 0.53 and
   0.21 against shuffles 0.08 and 0.014) and beats GC + length at every rank.
 

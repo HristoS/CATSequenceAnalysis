@@ -125,9 +125,24 @@ using SequencePlatform.Core;
 // stop), found with the same start too, extra predictions per annotated gene, and right gene first for each annotated protein against the
 // arm's predicted genes. Rule fixed before the run: an arm must find >= 90% of the annotated genes at <= 0.5 extra per gene, and reach
 // >= 85% right gene first; the homology arms are judged with the genus removed. Below either, eukaryotic RNA viruses keep no gene layer.
+// --cvtree-predicted (2026-12-22, the author: "Run Check B"): Check B of the predicted-CVTree card. Check A (cvtree_relatives_check.cs
+// --by-genes) showed CVTree beats log rho* most where a virus has fewest genes (+18.2 points at 1-2 genes, +31.7 at 3-5), so the signal is
+// not empty. This asks the half still unmeasured: does a CVTree vector built from PREDICTED proteins behave like the one built from the
+// same record's annotated proteins? Fixed before the run:
+// - Corpus: the same 200 annotated eukaryote-infecting RNA virus genomes as --kozak-scan, taken per RECORD, which is the unit protein_kmer
+//   stores and a predicted layer is written on.
+// - Pool: every public virus record with stored 4-mers, as a relatives request scans. The query's own record and every record of its own
+//   species are excluded in every arm, so nothing finds itself.
+// - Arms: annotated (amino-acid 4-mers of the PATRIC CDS translations), predicted (of GenePrediction's genes), stored (the record's own
+//   catalogue vector - the gap to annotated is the short-CDS caveat Check A recorded, since the backfill counts every usable CDS while
+//   PATRIC's judged genes are >= 50 aa), and rho (log rho*, the signature these records fall back to today).
+// - Measures: same-genus and same-family share among the 10 nearest; and, with the species kept, how often the predicted vector's nearest
+//   neighbour is the record's own stored vector.
+// - Rule: the predicted arm's mean same-genus share must beat log rho*'s by >= 10 points AND come within 10 points of the annotated arm's.
+//   Below either, a predicted vector is not a usable relatives signal and the experimental CVTree view is dropped.
 // Run from the repo root with SEQUENCE_PLATFORM_DB set: dotnet run scripts/platform-checks/gene_finding_check.cs [--starts] [--l41]
 // [--residue-pattern] [--homology-starts [candidates.csv]] [--start-signals] [--start-model] [--unified-starts] [--kozak-scan]
-// [--orf-finding]
+// [--orf-finding] [--cvtree-predicted]
 const int seed = 20261211, queriesPerGenome = 250, maxUpstreamCodons = 100;
 const int startGenesPerGenome = 1000, maxCandidateUpstream = 300, contextCodons = 10, contextFlank = 40;
 const string rnafoldImage = "cat-rnafold:check";
@@ -271,6 +286,11 @@ if (args.Contains("--kozak-scan"))
 if (args.Contains("--orf-finding"))
 {
     await OrfFindingAsync();
+    return 0;
+}
+if (args.Contains("--cvtree-predicted"))
+{
+    await CvTreePredictedAsync();
     return 0;
 }
 int homologyArg = Array.IndexOf(args, "--homology-starts");
@@ -1544,6 +1564,145 @@ async Task KozakScanAsync()
         $"({prodigal:P1}) + 5: {(bestShare >= 0.90 && bestShare - prodigal >= 0.05 ? "pass" : "fail")}");
     Console.WriteLine($"Secondary (decides nothing): >= Prodigal + 5 on >= 500 genes: {bestShare - prodigal:+0.0%;-0.0%} on {test.Count:N0} test genes: " +
         $"{(bestShare - prodigal >= 0.05 && test.Count >= 500 ? "yes, the best tool we have here" : "no")}");
+}
+
+// --cvtree-predicted: Check B. A CVTree vector from predicted proteins against one from the record's annotated proteins, both ranked over
+// the catalogue's viral vectors, with log rho* (what these records use today) as the floor.
+async Task CvTreePredictedAsync()
+{
+    const int genomeCount = 200, nearest = 10;
+    string[] families = GenePrediction.Families;
+
+    // The pool: every public virus record with stored 4-mers, as SignatureIndex holds them.
+    var poolIds = new List<long>();
+    var poolRho = new List<double[]>();
+    var poolGenus = new List<string?>();
+    var poolFamily = new List<string?>();
+    var poolSpecies = new List<string?>();
+    var poolAt = new Dictionary<(string Accession, string Record), int>();
+    await using (var command = dataSource.CreateCommand(
+        "select r.id, r.record_id, s.accession, r.dinucleotide_counts, t.tax_genus, t.tax_family, t.tax_species " +
+        "from sequence_record r join sequence_source s on s.id = r.source_id " +
+        "join protein_kmer p on p.sequence_id = r.id and p.k = 4 and p.status = 'done' " +
+        "left join taxon t on t.taxid = r.ncbi_taxid " +
+        "where s.owner_id is null and r.kind = 'virus' and r.dinucleotide_counts is not null order by r.id"))
+    await using (var reader = await command.ExecuteReaderAsync())
+        while (await reader.ReadAsync())
+        {
+            string? Text(int i) => reader.IsDBNull(i) || reader.GetString(i).Length == 0 ? null : reader.GetString(i);
+            poolAt[(reader.GetString(2), reader.GetString(1))] = poolIds.Count;
+            poolIds.Add(reader.GetInt64(0));
+            poolRho.Add(SignatureIndex.Signature(reader.GetFieldValue<long[]>(3)));
+            poolGenus.Add(Text(4));
+            poolFamily.Add(Text(5));
+            poolSpecies.Add(Text(6));
+        }
+    var watch = Stopwatch.StartNew();
+    var storedVectors = await CvTreeSignature.ReadAsync(dataSource, poolIds, Environment.ProcessorCount / 2);
+    var pool = poolIds.Select(id => storedVectors.GetValueOrDefault(id)).ToArray();
+    Console.WriteLine($"Pool: {poolIds.Count:N0} public virus records with 4-mers, {pool.Count(v => v is not null):N0} with a vector, " +
+        $"built in {watch.Elapsed.TotalSeconds:F0} s");
+    storedVectors = null!;
+
+    var loaded = await LoadEukaryoticVirusesAsync(families, genomeCount);
+    // One row per record of those genomes that the pool holds: the unit a predicted layer is written on.
+    var queries = new List<(int Genome, string Record, int Pool, short[]? Annotated, short[]? Predicted, int AnnotatedGenes, int PredictedGenes)>();
+    foreach (int gi in loaded)
+        foreach (var (recordId, bases) in genomes[gi].Records)
+        {
+            if (!poolAt.TryGetValue((genomes[gi].Accession, recordId), out int at) || pool[at] is null) continue;
+            string code = genomes[gi].CodeOf[recordId];
+            var annotated = genomes[gi].Truth.Where(c => c.Record == recordId)
+                .Select(c => ZCurveGeneProfile.Translate(c.GeneOf(bases), code)).ToList();
+            var predicted = GenePrediction.Genes(bases, code)
+                .Select(c => ZCurveGeneProfile.Translate(ZCurveGeneProfile.CodingSequence(bases, c.Start, c.End, c.Reverse), code)).ToList();
+            queries.Add((gi, recordId, at,
+                annotated.Count == 0 ? null : CvTreeSignature.FromFourMers(AminoAcidKmers.Count(annotated, CvTreeSignature.K)),
+                predicted.Count == 0 ? null : CvTreeSignature.FromFourMers(AminoAcidKmers.Count(predicted, CvTreeSignature.K)),
+                annotated.Count, predicted.Count));
+        }
+    var judged = queries.Where(q => q.Annotated is not null && q.Predicted is not null && poolGenus[q.Pool] is not null).ToList();
+    Console.WriteLine($"\n{queries.Count:N0} records of {loaded.Count} genomes are in the pool; {judged.Count:N0} have an annotated and a " +
+        $"predicted vector and an NCBI genus. Genes per record: annotated {Median(judged.Select(q => (double)q.AnnotatedGenes)):F0}, " +
+        $"predicted {Median(judged.Select(q => (double)q.PredictedGenes)):F0}");
+
+    // The 10 nearest of one query vector over the pool, with a skip; ties by pool index, as SignatureIndex breaks them.
+    int[] NearestOf(Func<int, double> distance, Func<int, bool> skip)
+    {
+        var best = new List<(int At, double D)>(nearest + 1);
+        for (int j = 0; j < pool.Length; j++)
+        {
+            if (pool[j] is null || skip(j)) continue;
+            double d = distance(j);
+            if (best.Count == nearest && d >= best[^1].D) continue;
+            int slot = best.Count;
+            while (slot > 0 && best[slot - 1].D > d) slot--;
+            best.Insert(slot, (j, d));
+            if (best.Count > nearest) best.RemoveAt(nearest);
+        }
+        return best.Select(b => b.At).ToArray();
+    }
+
+    var arms = new (string Name, Func<(int Genome, string Record, int Pool, short[]? Annotated, short[]? Predicted, int AnnotatedGenes, int PredictedGenes), Func<int, double>> Distance)[]
+    {
+        ("annotated", q => j => CvTreeSignature.Distance(q.Annotated!, pool[j]!)),
+        ("predicted", q => j => CvTreeSignature.Distance(q.Predicted!, pool[j]!)),
+        ("stored", q => j => CvTreeSignature.Distance(pool[q.Pool]!, pool[j]!)),
+        ("rho", q => j => Euclid(poolRho[q.Pool], poolRho[j])),
+    };
+    var shares = new Dictionary<string, (double Genus, double Family)>();
+    var rows = new List<string> { "arm,queries,genusShare,familyShare,genusMinusRho" };
+    var lists = new Dictionary<string, int[][]>();
+    foreach (var arm in arms)
+    {
+        var found = new int[judged.Count][];
+        Parallel.For(0, judged.Count, i =>
+        {
+            var q = judged[i];
+            // Its own record and every record of its own species are out, in every arm: otherwise a vector finds itself or its twin.
+            found[i] = NearestOf(arm.Distance(q), j => j == q.Pool
+                || (poolSpecies[q.Pool] is { } s && poolSpecies[j] == s));
+        });
+        lists[arm.Name] = found;
+        double genus = Enumerable.Range(0, judged.Count)
+            .Average(i => found[i].Count(j => poolGenus[j] == poolGenus[judged[i].Pool]) / (double)nearest);
+        var withFamily = Enumerable.Range(0, judged.Count).Where(i => poolFamily[judged[i].Pool] is not null).ToList();
+        double family = withFamily.Count == 0 ? double.NaN
+            : withFamily.Average(i => found[i].Count(j => poolFamily[j] == poolFamily[judged[i].Pool]) / (double)nearest);
+        shares[arm.Name] = (genus, family);
+        Console.WriteLine($"  {arm.Name,-10} same-genus {genus:P1}  same-family {family:P1}");
+    }
+    foreach (var arm in arms)
+        rows.Add(string.Join(",", arm.Name, judged.Count, F(shares[arm.Name].Genus), F(shares[arm.Name].Family),
+            F(shares[arm.Name].Genus - shares["rho"].Genus)));
+
+    // With the species kept: does the predicted vector put the record's own stored vector first?
+    int ownFirst = 0, ownTop10 = 0;
+    Parallel.For(0, judged.Count, i =>
+    {
+        var q = judged[i];
+        var found = NearestOf(arm2 => CvTreeSignature.Distance(q.Predicted!, pool[arm2]!), _ => false);
+        if (found.Length > 0 && found[0] == q.Pool) Interlocked.Increment(ref ownFirst);
+        if (found.Contains(q.Pool)) Interlocked.Increment(ref ownTop10);
+    });
+    rows.Add($"ownStoredFirst,{judged.Count},{F(ownFirst / (double)judged.Count)},{F(ownTop10 / (double)judged.Count)},");
+
+    double predictedVsRho = shares["predicted"].Genus - shares["rho"].Genus;
+    double predictedVsAnnotated = shares["predicted"].Genus - shares["annotated"].Genus;
+    Console.WriteLine($"\nPredicted vector's own stored vector first for {ownFirst}/{judged.Count} ({ownFirst / (double)judged.Count:P1}), " +
+        $"among its 10 nearest for {ownTop10 / (double)judged.Count:P1} (species kept)");
+    Console.WriteLine($"Rule: predicted - rho = {predictedVsRho:P1} (needs >= 10 points), predicted - annotated = {predictedVsAnnotated:P1} " +
+        $"(needs >= -10 points): {(predictedVsRho >= 0.10 && predictedVsAnnotated >= -0.10 ? "PASS" : "FAIL")}");
+    await File.WriteAllLinesAsync("CvTreePredicted_Check.csv", rows);
+    foreach (var row in rows) Console.WriteLine(row);
+
+    static double Euclid(double[] a, double[] b)
+    {
+        double sum = 0;
+        for (int i = 0; i < a.Length; i++) sum += (a[i] - b[i]) * (a[i] - b[i]);
+        return Math.Sqrt(sum);
+    }
+    static string F(double x) => x.ToString("F4", CultureInfo.InvariantCulture);
 }
 
 // --orf-finding: the other half of predicting a gene. Which ORFs of an unannotated eukaryotic RNA virus are genes at all, the start
