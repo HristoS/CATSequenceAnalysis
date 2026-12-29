@@ -17,5 +17,12 @@ Checks train on one genome of a pair and test on its relative, so the genomes co
 | *Podospora bellae-mahoneyi* / *P. pseudocomata* | 28677 / 31652 | ~35 Mbp each | compact fungus, genes ~1.5 kbp, short introns |
 | *Nelumbo nucifera* / *N. lutea* | 61826 / 53150 | ~820 Mbp each | plant, long introns, ~5% of windows coding |
 
-Per genome: `*_genomic.fna.gz` (NCBI genome FASTA), `*_cds_from_genomic.fna.gz` (annotated coding sequences, spliced) and
+Two fungi of other orders are kept as test genomes for the *Podospora* models (`EukaryoteFiles.Distant`, 2026-12-29):
+
+| Genome | Record | Size | Why |
+|---|---|---|---|
+| *Trichoderma semiorbis* | 27085 | 42 Mbp | same class as *Podospora*, another order |
+| *Venturia effusa* | 25321 | 45 Mbp | another class; its annotation has no UTRs |
+
+Per genome: `*_genomic.fna.gz` (NCBI genome FASTA), `*_cds_from_genomic.fna.gz` (annotated coding sequences, spliced), `*_genomic.gff.gz` (transcript ends) and
 `*_assembly_report.txt` (which sequences are nuclear), all from NCBI's FTP tree.

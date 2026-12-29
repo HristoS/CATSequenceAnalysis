@@ -47,6 +47,9 @@ using SequencePlatform.Core;
 // isoforms (Nelumbo has two proteins a gene). The features moved to prefix sums and the loops to all cores; the control and composition
 // arms read neither fix on Podospora, which has one protein a gene, so there they must reproduce the 2026-12-23 numbers.
 //
+// Distant (2026-12-29, step B of the cross-species card): both Podospora models on two fungi of other orders. Rule 3 must hold in all four
+// cases. An end with under 500 labels in a genome is untestable there, not failed. Run as: eukaryote_boundary_check.cs [output.csv] Distant
+//
 // Pwm, Score, Fit, Solve and Logit are copied from splice_join_check.cs rather than shared, so that script's six arms keep reproducing
 // 2026-11-12 to four decimals. Run from the repo root with SEQUENCE_PLATFORM_DB set (the GFF is fetched once into the git-ignored corpus):
 //   dotnet run -c Release scripts/platform-checks/eukaryote_boundary_check.cs [output.csv] [Podospora|Nelumbo]
@@ -444,10 +447,12 @@ static (byte[] Strand, int At)? Window(Genome genome, string record, int positio
 
 // ---- the run -------------------------------------------------------------------------------------------------------------------------------
 var rows = new List<Row>();
-foreach (var pair in EukaryoteFiles.Pairs)
+const int minLabels = 500;
+var groups = EukaryoteFiles.Pairs.Select(p => (Name: p[0].Label.Split(' ')[0], Genomes: p, Directions: new[] { (0, 1), (1, 0) }))
+    .Append((Name: "Distant", Genomes: [.. EukaryoteFiles.Pairs[0], .. EukaryoteFiles.Distant], Directions: [(0, 2), (1, 2), (0, 3), (1, 3)]));
+foreach (var (pairName, pair, directions) in groups)
 {
-    string pairName = pair[0].Label.Split(' ')[0];
-    if (only is not null && !pairName.Equals(only, StringComparison.OrdinalIgnoreCase)) continue;
+    if (only is null ? pairName == "Distant" : !pairName.Equals(only, StringComparison.OrdinalIgnoreCase)) continue;
 
     // Pass 1: each genome's own coding model, its labels, and the motif PWMs its relative will be scored with.
     async Task<Prepared> PrepareAsync(long id, string label)
@@ -518,7 +523,7 @@ foreach (var pair in EukaryoteFiles.Pairs)
 
     // Pass 2: each genome is scored under its relative's motif PWMs and its own coding model. Both genomes of a pair stay loaded (1.7 GB
     // for Nelumbo), which is cheaper than reloading one of them per direction and per end.
-    foreach (var (trainIndex, testIndex) in new[] { (0, 1), (1, 0) })
+    foreach (var (trainIndex, testIndex) in directions)
     {
         var train = prepared[trainIndex];
         var test = prepared[testIndex];
@@ -530,6 +535,12 @@ foreach (var pair in EukaryoteFiles.Pairs)
 
         foreach (var end in ends)
         {
+            int labels = reloaded.Transcripts.Count(t => Position(t, end) >= 0);
+            if (labels < minLabels)
+            {
+                Log($"   {Name(end),-9} {test.Genome.Label,-26} UNTESTABLE: {labels:N0} labelled ends, under {minLabels}");
+                continue;
+            }
             // The decoys are drawn in transcript order, so the draws don't depend on the threads; only the features run in parallel.
             var trainJobs = new List<(byte[] Strand, int At, int Decoy)>();
             var trainRandom = new Random(seed);
@@ -642,15 +653,16 @@ foreach (var group in rows.GroupBy(r => (r.Pair, r.End)))
     // Both conditions hold per direction, so the gain is against the control of the same test genome,
     // never the other direction's: taking the two minima apart would compare an arm with a control the
     // arm never ran against, and could pass a pair where neither direction does.
-    var control = group.Where(r => r.Arm == "control").ToDictionary(r => r.Test, r => r.NearAuc);
+    var control = group.Where(r => r.Arm == "control").ToDictionary(r => (r.Test, r.TrainedOn), r => r.NearAuc);
     if (control.Count == 0) continue;
     var best = group.Where(r => r.Arm != "control").GroupBy(r => r.Arm)
-        .Select(a => (Arm: a.Key, Min: a.Min(r => r.NearAuc), Gain: a.Min(r => r.NearAuc - control[r.Test])))
+        .Select(a => (Arm: a.Key, Min: a.Min(r => r.NearAuc), Gain: a.Min(r => r.NearAuc - control[(r.Test, r.TrainedOn)])))
         .MaxBy(a => a.Min);
     if (best.Arm is null) continue;
     bool pass = best.Min >= aucBar && best.Gain >= controlMargin;
+    int cases = groups.First(g => g.Name == group.Key.Pair).Directions.Length;
     Log($"   {group.Key.Pair,-10} {group.Key.End,-9} best arm {best.Arm,-12} near AUC {best.Min:F4} (worse direction), " +
-        $"gain over its own control {best.Gain:+0.000;-0.000} (worse direction): {(pass ? "PASS" : "FAIL")}");
+        $"gain over its own control {best.Gain:+0.000;-0.000} (worse direction): {(!pass ? "FAIL" : control.Count < cases ? $"PASS where testable, INCOMPLETE ({control.Count} of {cases} cases)" : "PASS")}");
 }
 
 if (output is not null)

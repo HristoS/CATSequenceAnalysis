@@ -372,6 +372,54 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     the run: ≥ 50% of introns, both directions; pass). The cut-offs carry over almost exactly (94.8–95.2% of real sites kept), and keeping
     the relative's table under them gives 58.5% / 57.3%. The gene's two ends are still given, and this is still one genus. A plain run
     reproduces 2026-11-12 on all six reference rows. *Nelumbo* was not rerun this way.
+  - **It carries to fungi of other orders, as long as the coding table is the genome's own** (step B, 2026-12-29, `--distant`, 1.7 min; no
+    CSV kept). Both *Podospora* site models, under `--unannotated`, on two unseen genomes picked by rule before any sequence was read (lowest
+    record id among annotated filamentous ascomycetes): *Trichoderma semiorbis* (same class, Hypocreales) and *Venturia effusa* (another
+    class, Venturiales). Rule fixed before the run: ≥ 50% of introns and ≥ 40% exact genes in all four cases. **Pass, 4 of 4.** Introns found
+    / exact genes, the two *Podospora* models:
+
+    | Arm | *T. semiorbis* | *V. effusa* |
+    |---|---|---|
+    | **own bootstrapped hexamers, *Podospora* sites** | **60.1–60.3% / 54.1–54.2%** | **52.5–52.6% / 42.2–42.3%** |
+    | *Podospora*'s bootstrapped hexamers | 48.1–48.5% / 44.9–45.3% | 35.4–35.6% / 28.2–28.5% |
+    | *Podospora*'s annotated codon table | 46.7–46.8% / 45.6–45.7% | 36.7–37.1% / 32.4–32.7% |
+    | ceiling: sites trained on its own annotation | 62.3% / 58.0% | 58.4% / 48.2% |
+
+    Within a genus the choice of table made no difference; across orders the genome's own is worth 12 points and 17. The borrowed sites cost
+    2 points and 6 against the ceiling, and *Podospora*'s cut-offs keep 95.6–96.6% and 92.5–93.6% of real sites. *Limits:* the gene's two
+    ends are given, only complete spliced genes are scored, all four genomes are filamentous ascomycetes with short introns (medians
+    55–67 bp), and *Venturia* passes by 2.5 points. It says nothing about long introns.
+- **Whole fungal genomes with nothing given: 41–50% of genes exact, 83–94% touched, and what was missing was calibration, not better
+  models** (2026-12-29, `splice_join_check.cs --genome` with `shared/GeneDecoder.cs`, 2.8 min; an exploration without a rule, no CSV kept).
+  The joiner is told each gene's two ends; this decodes whole chromosomes. *Podospora bellae-mahoneyi* gives the splice-site, start and
+  intron-length models and the tuning (three chromosomes, exact-gene F1); each genome learns its own hexamers. Every nuclear gene counts,
+  single-exon ones too. The decoder's scores match an independent scorer on every gene, and no strand scores under its own annotation.
+
+  | Exact genes / missed altogether | *P. pseudocomata* | *T. semiorbis* | *V. effusa* |
+  |---|---|---|---|
+  | 1 the joiner's scores as they were | 35.8% / 14.5% | 43.9% / 7.1% | 32.3% / 4.3% |
+  | 2 + site bonus | 38.4% / 17.0% | 45.7% / 9.4% | 32.2% / 6.7% |
+  | 3 + start model (12 nt before, 6 after) | 40.6% / 16.9% | 47.1% / 9.9% | 36.7% / 6.5% |
+  | **4 + intron lengths** | **43.5% / 17.0%** | **50.1% / 10.1%** | **41.1% / 6.1%** |
+  | 5 + sites at a 99% cut-off | 43.1% / 17.6% | 48.9% / 11.5% | 41.1% / 6.7% |
+  | 6 = 5 + coding table from its own annotation | 43.8% | 49.0% | 42.7% |
+  | 7 = 5 + splice sites from its own annotation | 43.0% | 50.3% | 40.4% |
+
+  - **Every real intron was overcharged.** The site score carries the odds that any GT or AG of the genome is real (about 1 in 230), but
+    inside a gene it is far likelier. Before the fix the wrong reading beat the true one by 6–9 units on sites alone and had fewer exons
+    61–64% of the time. A bonus of 2 a site, tuned on *Podospora*, fixes most of it. The joiner has the same fault.
+  - **Annotation would add little:** the genome's own annotated coding table or splice sites change exact genes by −0.7 to +1.6 points.
+    A second round that relearns both from the genome's own first calls doesn't help (−2.5 / −2.1 / −7.3 points with both) and was removed.
+  - **Which genes are found (arm 5):** single-exon 64–73% exact, two exons 43–57%, 4–5 exons 20–30%, ten or more 0–6%. Length decides
+    whether a gene is seen at all: under 100 aa 53–83% are missed, from 1,000 aa at most 1.1%.
+  - **Why the rest aren't exact:** another reading outscored the true one for 33–47% of all genes, by a median of only 3.5–3.8 units; 6–16%
+    score under zero (short or weakly coding); 4–7% can't be formed under the rules (non-GT..AG introns, filtered sites and the like).
+    The commonest visible error is the start (12–18% of genes, a median 209–231 nt off), then a wrong inside with both ends right (10–15%).
+  - **Some misses may not be genes.** In *P. pseudocomata* 92% of the genes with nothing called have no known function (70% of the exact
+    ones), and their coding score is 0.07 a codon against 0.27; named genes are missed 7.0% of the time, unnamed 21.1%. In the same way 7–14%
+    of calls lie on no annotated gene. Neither side can be settled from these files.
+  - *Limits:* ends of transcripts aren't modelled, genes that overlap across strands are settled by score, and all four are filamentous
+    ascomycetes. The arms were chosen while looking at these genomes, so **a finder built from this needs unseen genomes to be judged on**.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
@@ -453,6 +501,12 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     UTR field and gene windows are anchored at the start codon, so a predicted end changes no stored number. All four genomes have now been
     used for choosing, and this is still the same-genus case (of the 469 unannotated eukaryotes, 14 share a genus with an annotated one, 28 a
     family and 198 only an order), so cross-species transfer is untested and is what a build would need first.
+  - **Across orders the ends still rank above nearby positions, but not above random intergenic ones** (step B, 2026-12-29, `Distant`, 18 s).
+    Both *Podospora* models on *Trichoderma semiorbis*: TSS 0.7529 / 0.7456 (+0.226 / +0.219 over control), cleavage 0.8618 / 0.8554 (+0.177 /
+    +0.171), which passes rule 3; within ±500 nt for 53.6–55.3% and 59.6–60.6%. *Venturia effusa*'s annotation has no UTRs at all, so it
+    is untestable and **the rule, set for both fungi, is met on one only.** Against random intergenic positions the full model falls to
+    0.52–0.55, near chance, where *Nelumbo* within its genus gave 0.82–0.88. A model from another order can place an end near a known gene; it
+    can't find genes in a genome.
   - *Corrected 2026-12-29, verdicts unchanged:* the TATA seed had spelled `ATATWAWR`, and transcripts were grouped by protein accession, so
     *Nelumbo*'s two isoforms a gene (46,910 proteins, 23,380 genes) were counted apart. Every number here is from the corrected run. It
     moved the *Nelumbo* columns and the TSS motif, and it replaces the first version's finding that the motif is worth nothing at any TSS.

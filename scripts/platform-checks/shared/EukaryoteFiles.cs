@@ -17,11 +17,18 @@ internal static class EukaryoteFiles
         [(61826, "Nelumbo nucifera"), (53150, "Nelumbo lutea")],
     ];
 
-    // The pairs' assembly file prefixes, so a genome already on disk is read without asking the database for its URL.
+    /// <summary>
+    /// Fungi of other orders than Podospora's, scored with its models only (cross-species step B, 2026-12-29). Picked by rule before any
+    /// sequence was read: the lowest record id among annotated filamentous ascomycetes, one of Podospora's class, one of another class.
+    /// </summary>
+    public static readonly (long Id, string Label)[] Distant = [(27085, "Trichoderma semiorbis"), (25321, "Venturia effusa")];
+
+    // The assembly file prefixes, so a genome already on disk is read without asking the database for its URL.
     private static readonly Dictionary<long, string> prefixes = new()
     {
         [28677] = "GCF_035222275.1_CBS112042p_1.0", [31652] = "GCF_035222375.1_CBS415.72m_1.0",
         [61826] = "GCF_055504915.1_China_Antique-T2T", [53150] = "GCF_056320005.1_American_lotus-T2T",
+        [27085] = "GCA_020045945.2_ASM2004594v2", [25321] = "GCA_007735645.1_ASM773564v1",
     };
 
     private const string genomeSuffix = "_genomic.fna.gz";
