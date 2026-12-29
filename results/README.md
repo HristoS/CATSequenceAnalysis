@@ -615,6 +615,27 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     By length difference, under 500 aa: 87 / 87% right within 2%, 68 / 69% at 2-10%; from 500 aa 79 / 78% and 48 / 45%. More distant genes also differ more in length, so
     this doesn't yet say how much is the windows shifting.
   - *Limits:* one genome searched at a time, not the catalogue; ascomycetes of two classes, so distant relatives; relatives and trees not tested.
+- **A query cut along its real alignment puts the right gene first for 68 / 69%, so the shifted windows are most of the loss: step 0 of the
+  insertion-tolerant score passes its 65% rule** (2026-12-29, `aligned_cut_ceiling.cs`, 2.3 min, no CSV kept). The ceiling of any per-window
+  shift rule, on the annotated genes of *P. oryzae* and *A. fumigatus* searched by each other's proteins: every gene keeps today's score
+  except the right one, whose query is laid on the gene's residue coordinates and cut so that each stored window sees the query stretch a
+  Smith-Waterman alignment (BLOSUM62, 11 + 1) puts there, of that window's own length, X where the query has no residue. The number of
+  windows compared stays today's. Rule, fixed before the run: stop under 65% on either fungus.
+  - **Right gene first 54.9 → 67.9% and 55.2 → 68.8%** (+13.0 / +13.6 points), against a cap of 84.3 / 84.7%, the share whose right gene the
+    length band compares at all. So the cut recovers 44% of the gap to that cap. In the first 50: 72.1 → 79.6% and 73.4 → 80.8%, so the gain
+    is not only a reordering of today's top 50; in the first 5, 64.5 → 74.4% and 63.7 → 75.6%. First place is lost for 50 / 54 queries and
+    won for 733 / 762.
+  - **The alignment is what pays, not the window size.** A control that recuts the query at the gene's window size with no shift *loses* 4.5
+    / 4.2 points (50.4 / 51.0%). It is a no-op from 500 aa (same 333-base windows) and costs 8.3 / 8.4 points under 500 aa, where the five
+    equal windows scale with the query's own length: any rule that recuts a short query at the gene's size starts that far behind.
+  - **The gain sits where the loss was**, at distance: by identity 9 → 19% and 13 → 23% under 30%, 53 → 71% and 55 → 71% at 40-50%, 90 → 92%
+    and 89 → 92% from 80%. By length: under 500 aa 57.5 → 65.7% and 59.8 → 67.8%, from 500 aa 51.8 → 70.4% and 50.5 → 69.8%. The alignment
+    moved 95.5% of queries and 87% of windows, so a real rule has to find those shifts, not merely allow them.
+  - *Checks:* the unshifted arm reproduces `official_gene_losses.cs` to the digit (54.9 / 55.2%) and its scores match the stored row's for
+    every query; no gene protein differed from its stored length; 2 / 4 queries fell back to no shift because the alignment matrix was capped.
+  - *Limits:* a ceiling, not a search — the right gene alone is given the freedom and the alignment hands it the answer. It bounds step 1
+    from above and says nothing about how much of the 13 points a profile search can find on its own. The 15 / 16% never compared need the
+    length band, which this card doesn't touch.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
