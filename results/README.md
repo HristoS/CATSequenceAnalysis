@@ -570,7 +570,22 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - The candidate scores are the decoder's own (no reading one change away beats a call at w 0), and the quick estimate that skips hopeless changes
     lost none of 142,000 readings on a sample.
   - *Limits:* the two error classes were chosen after seeing these three genomes, and an annotation made with protein evidence would favour the relative.
-    Only step 2, two unseen fungi, can confirm it.
+    Step 2 below tests the first of these, not the second.
+- **Confirmed on two unseen fungi: exact genes +3.9 / +3.2 points with nothing tuned, step 2 passed** (2026-12-29, `splice_join_check.cs --relatives --unseen`,
+  12 min, no CSV kept). Settings as step 1 chose them. Rule, fixed before the run: exact genes ≥ +2.0 points on both.
+
+  | | *Pyricularia oryzae* | *Aspergillus fumigatus* |
+  |---|---|---|
+  | Exact genes before / after | 33.2 / 37.1% | 35.9 / 39.2% |
+  | Genes fixed / broken | 538 / 33 | 377 / 60 |
+  | Exact calls with a relative, share broken | 1.2% | 2.2% |
+  | Genes missed before | 26.5% | 16.4% |
+
+  - The gain carries over, but the decoder itself does worse here than on the three fungi that shaped it (42 to 50% exact), so 33 to 36% before and
+    37 to 39% after is the fairer picture for a new fungus.
+  - *How they were chosen:* lowest accession among annotated reference genomes, in a new genus of Sordariomycetes and in Eurotiomycetes, before any
+    sequence was read. The decoder's own scores on them were known before this run; no setting of the relatives step was tuned on them. An annotation
+    made with known proteins is still possible here.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the

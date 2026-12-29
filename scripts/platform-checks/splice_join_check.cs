@@ -96,7 +96,9 @@ using SequenceAnalyses;
 // replaced or moved at one end, the start kept and the stop following; the change is taken if decoder score + w x relative score rises, two
 // rounds. w, the form of the relative score and how many relatives are averaged are tuned on Podospora bellae-mahoneyi. Rule fixed before
 // the run (--sample: every tenth call only, to try the code out): exact genes rise by >= 2.0 points in two of the three other genomes and fall in none, and for every gene broken four are fixed.
-bool relatives = args.Contains("--relatives"), improve = args.Contains("--improve"), again = args.Contains("--again"), genomeWide = relatives || improve || args.Contains("--genome");
+// --relatives --unseen (step 2, the same day): the settings step 1 chose (shared score, one relative, w 160), nothing tuned, on two fungi of
+// orders not used before. Rule fixed before the run: exact genes rise by >= 2.0 points on both, or the decoder line closes.
+bool unseen = args.Contains("--unseen"), relatives = args.Contains("--relatives"), improve = args.Contains("--improve"), again = args.Contains("--again"), genomeWide = relatives || improve || args.Contains("--genome");
 bool branch = args.Contains("--branch"), distant = args.Contains("--distant"), unannotated = distant || args.Contains("--unannotated");
 var positional = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
 var folder = positional.Length > 0 ? positional[0] : "data/genomes/eukaryotes";
@@ -104,6 +106,7 @@ var output = positional.Length > 1 ? positional[1] : "results/SpliceJoin_Check.c
 var only = positional.Length > 2 ? positional[2] : null;
 (string Label, string Prefix)[] distantGenomes =
     [("Trichoderma semiorbis", "GCA_020045945.2_ASM2004594v2"), ("Venturia effusa", "GCA_007735645.1_ASM773564v1")];
+(string Label, string Prefix)[] unseenGenomes = [("Pyricularia oryzae", "GCF_000002495.2_MG8"), ("Aspergillus fumigatus", "GCF_000002655.1_ASM265v1")];
 var pairs = new[]
 {
     ("Podospora", ("Podospora bellae-mahoneyi", "GCF_035222275.1_CBS112042p_1.0"), ("Podospora pseudocomata", "GCF_035222375.1_CBS415.72m_1.0")),
@@ -991,7 +994,7 @@ List<Outcome> Classify(Genome g, List<Called> calls)
 
 if (genomeWide)
 {
-    var labels = new[] { pairs[0].Item2, pairs[0].Item3 }.Concat(distantGenomes).ToArray();
+    var labels = unseen ? [pairs[0].Item2, .. unseenGenomes] : new[] { pairs[0].Item2, pairs[0].Item3 }.Concat(distantGenomes).ToArray();
     var ready = await Task.WhenAll(labels.Select(l => Task.Run(() =>
     {
         var genome = Load(l.Item1, l.Item2);
@@ -1086,7 +1089,7 @@ if (genomeWide)
         var workers = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
         var changes = new List<string> { "genome\tseq\tstrand\tcalled\tchosen\tbefore\tafter\tdecoder\trelative" };
 
-        var sides = ready.Select(r =>
+        var sides = ready.Skip(unseen ? 1 : 0).Select(r =>
         {
             var (genome, own) = r;
             var strands = KeptStrands(genome, source, cuts);
@@ -1299,6 +1302,13 @@ if (genomeWide)
         }).ToArray();
 
         static string ExonsText((int Start, int End)[] exons) => string.Join(";", exons.Select(e => $"{e.Start}-{e.End}"));
+        if (unseen)
+        {
+            var results = sides.Select(s => { Log(""); Log($"==== {s.Label}"); var r = s.Choose((false, 1, 160), true); Log($"   {r.Text}; {r.Fixed / Math.Max(1.0, r.Broken):F1} fixed for one broken"); return r; }).ToArray();
+            Log($"Step 2 {(results.All(r => r.Exact >= 2.0) ? "PASSES" : "FAILS")}: exact genes {string.Join(" / ", results.Select(r => $"{r.Exact:+0.00;-0.00}"))} points (rule: >= 2.0 on both)");
+            if (positional.Length > 1) File.WriteAllLines(output, changes);
+            return;
+        }
         Log("");
         Log($"==== Tuning on {sides[0].Label}");
         var tried = new List<((bool Total, int Relatives, double W) P, (int Fixed, int Broken, double Exact, string Text) Result)>();

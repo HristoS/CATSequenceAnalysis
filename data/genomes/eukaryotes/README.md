@@ -24,6 +24,14 @@ Two fungi of other orders are kept as test genomes for the *Podospora* models (`
 | *Trichoderma semiorbis* | 27085 | 42 Mbp | same class as *Podospora*, another order |
 | *Venturia effusa* | 25321 | 45 Mbp | another class; its annotation has no UTRs |
 
+Two more fungi were unseen test genomes for the gene decoder (2026-12-29, `splice_join_check.cs --relatives --unseen`); after that run they are used up for
+choosing settings. They were downloaded from NCBI by hand and checked against its MD5 only, so `fetch_eukaryotes.cs` doesn't know them:
+
+| Genome | Accession | Size | Why |
+|---|---|---|---|
+| *Pyricularia oryzae* 70-15 | GCF_000002495.2 | ~41 Mbp | lowest-numbered annotated reference genome in a new genus of *Podospora*'s class |
+| *Aspergillus fumigatus* Af293 | GCF_000002655.1 | ~29 Mbp | lowest-numbered annotated reference genome in Eurotiomycetes |
+
 Per genome: `*_genomic.fna.gz` (NCBI genome FASTA), `*_cds_from_genomic.fna.gz` (annotated coding sequences, spliced), `*_genomic.gff.gz` (transcript ends) and
 `*_assembly_report.txt` (which sequences are nuclear), all from NCBI's FTP tree.
 
