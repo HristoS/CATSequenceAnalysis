@@ -1031,6 +1031,9 @@ if (genomeWide)
     var p5 = TuneArm("5 + sites at the 99% cut-off", homeLoose, homeTables, true, true, true, [3, 4, 3]);
 
     var csv = new List<string> { "genome,gene,seq,strand,start,end,exons,cds_bases,partial,product,class,reason,coding_per_codon,masked,true_score,called_score" };
+    // Every annotated gene and every call with its exons, for the checks that need the sequences themselves (shared/GeneStructures.cs).
+    var structures = new List<string> { "genome\tkind\tseq\tstrand\texons\tclass\treason\tpartial\tproduct\tname" };
+    string ExonText((int Start, int End)[] exons) => string.Join(";", exons.Select(e => $"{e.Start}-{e.End}"));
     for (int index = 1; index < ready.Length; index++)
     {
         var (genome, own) = ready[index];
@@ -1127,8 +1130,12 @@ if (genomeWide)
         var moved = outcomes.Where(o => o.Class == "start wrong").Select(o => o.Gene.Reverse ? o.Best!.Exons[^1].End - o.Gene.Exons[^1].End : o.Gene.Exons[0].Start - o.Best!.Exons[0].Start).ToList();
         Log($"   Start wrong ({moved.Count:N0}): called too early {moved.Count(m => m > 0) / (double)Math.Max(1, moved.Count):P0}, median distance {Median(moved.Select(m => (double)Math.Abs(m))):F0} nt");
         csv.AddRange(outcomes.Select(o => string.Create(CultureInfo.InvariantCulture, $"{genome.Label},{o.Gene.Name.Replace(',', ' ')},{o.Gene.SeqId},{(o.Gene.Reverse ? '-' : '+')},{o.Gene.Exons[0].Start},{o.Gene.Exons[^1].End},{o.Gene.Exons.Length},{o.Gene.Bases},{o.Gene.Partial},\"{o.Gene.Product}\",{o.Class.Replace(',', ';')},{o.Reason},{o.PerCodon:F3},{o.Masked:F2},{o.Truth?.Total:F1},{o.Best?.Score:F1}")));
+        structures.AddRange(outcomes.Select(o => $"{genome.Label}\tannotated\t{o.Gene.SeqId}\t{(o.Gene.Reverse ? '-' : '+')}\t{ExonText(o.Gene.Exons)}\t{o.Class}\t{o.Reason}\t{o.Gene.Partial}\t{o.Gene.Product.Replace('\t', ' ')}\t{o.Gene.Name}"));
+        var extra = loose.ToHashSet();
+        structures.AddRange(calls.Select(c => $"{genome.Label}\tcalled\t{c.SeqId}\t{(c.Reverse ? '-' : '+')}\t{ExonText(c.Exons)}\t{(extra.Contains(c) ? "extra" : "on a gene")}\t{(exonLookup[(c.SeqId, !c.Reverse)].Any(x => Shared(x.Exons, c.Exons) > 0) ? "opposite a gene" : "")}\tFalse\t\t"));
     }
     File.WriteAllLines(output, csv);
+    File.WriteAllLines(Path.ChangeExtension(output, ".genes.tsv"), structures);
     Log($"wrote {output}");
     return;
 }

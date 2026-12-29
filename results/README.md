@@ -417,9 +417,60 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     The commonest visible error is the start (12–18% of genes, a median 209–231 nt off), then a wrong inside with both ends right (10–15%).
   - **Some misses may not be genes.** In *P. pseudocomata* 92% of the genes with nothing called have no known function (70% of the exact
     ones), and their coding score is 0.07 a codon against 0.27; named genes are missed 7.0% of the time, unnamed 21.1%. In the same way 7–14%
-    of calls lie on no annotated gene. Neither side can be settled from these files.
+    of calls lie on no annotated gene. For *P. pseudocomata* the next entry settles both sides, on average if not gene by gene.
   - *Limits:* ends of transcripts aren't modelled, genes that overlap across strands are settled by score, and all four are filamentous
     ascomycetes. The arms were chosen while looking at these genomes, so **a finder built from this needs unseen genomes to be judged on**.
+- **More than half of the *Podospora* genes the decoder misses don't behave like coding sequence; protein search is too weak a judge to say so
+  for every fungus** (2026-12-29, `podospora_codon_check.cs`, 20 s, and `fungal_gene_evidence_check.cs`, 70 s; no CSV kept). Queries are the
+  decoder's exact genes, misses and calls on no annotated gene (≥ 50 aa).
+  - **Codon position, *P. pseudocomata* laid on *P. bellae-mahoneyi*** (no annotation or catalogue trusted). Real genes put their
+    differences on codon position 3, noncoding DNA on all three alike. Exact genes 65%, their exon structures dropped at random clear places
+    33%. The real share of a group is read between those two, from pooled differences and gene by gene at equal numbers of differences:
+
+    | | Genes | Differences on position 3 | Real share, pooled [95%] | Real share, by gene [95%] |
+    |---|---|---|---|---|
+    | Exact, no known function | 3,414 | 60.9% | 87% [84–90] | 94% [91–96] |
+    | **Missed** | 1,958 | 47.4% | **45% [42–48]** | **41% [37–44]** |
+    | Missed, named | 196 | 70.0% | 116% [106–125] | 98% [90–105] |
+    | Missed, no known function | 1,762 | 45.4% | 39% [35–42] | 34% [30–37] |
+    | Missed, scores under zero | 1,385 | 42.9% | 31% [27–34] | 29% [24–33] |
+    | Missed, outscored by another reading | 280 | 61.0% | 88% [80–95] | 93% [86–99] |
+    | Missed, under 100 aa | 519 | 38.8% | 18% [11–24] | 17% [11–25] |
+    | **Extra calls, clear of genes** | 630 | 40.4% | **23% [13–35]** | **17% [10–24]** |
+
+    65% of the extra calls have no counterpart that could be aligned (absent or repeated; 9% of misses, 3% of exact genes), so their row rests
+    on 221. If the misses that don't look coding were dropped from the annotation, exact genes would go from 43% to about 48%.
+  - **Protein search, step 0 fails its rule.** Best score on the residue layer against 57 annotated fungi, own genus left out, with the cut at
+    5% of decoys per length band. Exact genes past it: 60.9% / 67.0% / **45.4%** (*Podospora* / *Trichoderma* / *Venturia*; rule 50% in all
+    three). Likely why: *Venturia*'s class has 3 other genera in the catalogue, the other two's class 9. The pass in the first two also leans
+    on pooling the decoys: against opposite-strand decoys alone it is 44% / 49% / 18%.
+  - *Read as description only, since step 0 failed:* misses pass at 0.36 / 0.84 / 0.78 of the rate of exact genes of the same lengths, extra
+    calls at 0.10 / 0.35 / 0.15. So the *Podospora* finding on misses isn't general: *Trichoderma*'s look mostly real.
+  - **The two methods agree:** *Podospora* misses with a homolog have 64% of their differences on position 3, those without 43%.
+  - *Limits:* a real gene evolving without constraint looks noncoding here, so no single gene is proven false, and only one genus was tested.
+    The per-gene cut passes 5% of controls overall but 21–34% of those with under ten differences, hence the correction.
+- **Lined up at the start codon, the missed genes show the ordinary Kozak context and the ordinary codon pattern, only diluted; no
+  Shine-Dalgarno and no pattern of their own** (2026-12-29, `missed_gene_signals_check.cs`, 15 s; an exploration without a rule, no CSV kept).
+  The control is chance ORFs (≥ 50 aa, first ATG after a stop) in DNA clear of genes. "Share" places a group's mean score between the
+  control's and the exact genes'.
+
+  | Missed genes | *P. pseudocomata* | *T. semiorbis* | *V. effusa* |
+  |---|---|---|---|
+  | Genes; ATG, stop, no stop inside | 1,953; 100% | 1,178; 99.8% | 722; 100% |
+  | Kozak: A or G at −3 (exact / chance ORFs) | 75% (95 / 52) | 83% (93 / 49) | 87% (91 / 52) |
+  | Kozak share [95%] | 53% [50–55] | 78% [75–81] | 82% [79–86] |
+  | Shine-Dalgarno 4-mer at −20..−5 / same span at −60..−45 | 8.8% / 8.0% | 6.1% / 7.1% | 4.3% / 6.5% |
+  | Codon share [95%] | 53% [51–55] | 85% [82–88] | 94% [91–97] |
+  | Codon preferences against the exact genes': correlation, slope | 0.96, 0.52 | 0.98, 0.85 | 0.94, 0.92 |
+  | AUC against chance ORFs, 49 codons: exact genes' table / table trained on the missed | 0.825 / 0.836 | 0.918 / 0.917 | 0.927 / 0.937 |
+
+  - The Kozak consensus is the fungal one, `CA` at −4, −3 and G at +4. Shine-Dalgarno is absent from the exact genes too (5.2% against 5.0%),
+    as expected: eukaryotic ribosomes don't use it.
+  - **The missed are a mixture.** Those with a homolog look like ordinary genes (Kozak 86–97%, codons 89–108%), and so do those outscored
+    by another reading (84–93%, 95–107%). Those without a homolog are at 43% / 43% in *Podospora*, 56% / 59% in *Trichoderma*, 75% / 86% in *Venturia*.
+  - **Why a real signal still isn't enough:** *Podospora*'s clear DNA holds 48,262 chance ORFs of ≥ 50 aa and 9,473 of ≥ 100 aa.
+  - *Limits:* the share is biased both ways (our exact genes were partly chosen by these scores; the annotation's own predictor favours
+    ORFs that have them). For *Podospora* the codon-position test, which has neither bias, says 41–45%.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
