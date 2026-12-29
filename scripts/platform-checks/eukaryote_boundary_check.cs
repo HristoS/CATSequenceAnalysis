@@ -43,6 +43,10 @@ using SequencePlatform.Core;
 //   3. Pass. On the near decoys, in both directions of a pair, the best arm must reach paired AUC >= 0.65 and beat control by >= 0.05.
 //   4. Practical, reported not gated: >= 50% of ends with the best-scoring position within +-500 nt.
 //
+// 2026-12-29: two defects fixed. The TATA seed spelled ATATWAWR, and transcripts were grouped by protein accession, which merges no
+// isoforms (Nelumbo has two proteins a gene). The features moved to prefix sums and the loops to all cores; the control and composition
+// arms read neither fix on Podospora, which has one protein a gene, so there they must reproduce the 2026-12-23 numbers.
+//
 // Pwm, Score, Fit, Solve and Logit are copied from splice_join_check.cs rather than shared, so that script's six arms keep reproducing
 // 2026-11-12 to four decimals. Run from the repo root with SEQUENCE_PLATFORM_DB set (the GFF is fetched once into the git-ignored corpus):
 //   dotnet run -c Release scripts/platform-checks/eukaryote_boundary_check.cs [output.csv] [Podospora|Nelumbo]
@@ -92,7 +96,7 @@ async Task<Genome> LoadAsync(long id, string label)
             if (parent is null || !parent.StartsWith("rna-", StringComparison.Ordinal)) continue;
             int lo = int.Parse(f[3], CultureInfo.InvariantCulture) - 1, hi = int.Parse(f[4], CultureInfo.InvariantCulture);
             if (!transcripts.TryGetValue(parent, out var t))
-                transcripts[parent] = t = new Transcript { Record = record, Reverse = f[6] == "-" };
+                transcripts[parent] = t = new Transcript { Record = record, Reverse = f[6] == "-", Gene = GeneOf(attributes) ?? parent };
             if (type == "exon") { t.ExonLo = Math.Min(t.ExonLo, lo); t.ExonHi = Math.Max(t.ExonHi, hi); }
             else
             {
@@ -111,7 +115,7 @@ async Task<Genome> LoadAsync(long id, string label)
     }
     var kept = transcripts.Values.Where(t => t.CdsHi >= 0 && !organelle.Contains(t.Record)).ToList();
     // One transcript per gene, the longest, as NcbiGeneLayer keeps the longest isoform.
-    var byGene = kept.GroupBy(t => t.Protein is null ? t.Record + t.ExonLo : t.Protein[..t.Protein.LastIndexOf('.')], StringComparer.Ordinal)
+    var byGene = kept.GroupBy(t => (t.Record, t.Gene))
         .Select(g => g.MaxBy(t => t.ExonHi - t.ExonLo)!).ToList();
 
     var sequences = new Dictionary<string, byte[]>(StringComparer.Ordinal);
@@ -122,9 +126,9 @@ async Task<Genome> LoadAsync(long id, string label)
             if (!wanted.Contains(recordId)) { sequence.ReadToEnd(); continue; }
             sequences[recordId] = Encode(sequence);
         }
-    var genome = new Genome { Label = label, Sequences = sequences, Transcripts = byGene, CdsOfProtein = cdsOfProtein, Files = files };
+    var genome = new Genome { Label = label, Sequences = sequences, Transcripts = byGene, Isoforms = kept, CdsOfProtein = cdsOfProtein, Files = files };
     Log($"{label}: {sequences.Count} nuclear sequences, {sequences.Values.Sum(s => (long)s.Length) / 1e6:F1} Mbp, " +
-        $"{byGene.Count:N0} genes with a CDS; labels {byGene.Count(t => Position(t, End.Tss) >= 0):N0} TSS, " +
+        $"{byGene.Count:N0} genes with a CDS ({kept.Count:N0} transcripts); labels {byGene.Count(t => Position(t, End.Tss) >= 0):N0} TSS, " +
         $"{byGene.Count(t => Position(t, End.Cleavage) >= 0):N0} cleavage");
     return genome;
 }
@@ -135,6 +139,16 @@ static string? Attribute(string attributes, string key)
     if (at < 0) return null;
     int from = at + key.Length, to = attributes.IndexOf(';', from);
     return to < 0 ? attributes[from..] : attributes[from..to];
+}
+
+// NCBI's gene id, or the locus tag where the annotation has none.
+static string? GeneOf(string attributes)
+{
+    int at = attributes.IndexOf("GeneID:", StringComparison.Ordinal);
+    if (at < 0) return Attribute(attributes, "locus_tag=");
+    int to = at + 7;
+    while (to < attributes.Length && char.IsAsciiDigit(attributes[to])) to++;
+    return attributes[at..to];
 }
 
 static byte[] Encode(TextReader sequence)
@@ -196,35 +210,38 @@ double[] CodingModel(Genome genome)
     const int minCodons = 300, skipCodons = 30;
     var coding = new double[4096];
     var all = new double[4096];
-    foreach (var forward in genome.Sequences.Values)
-        foreach (bool reverse in new[] { false, true })
+    var tasks = genome.Sequences.Values.SelectMany(s => new[] { (Forward: s, Reverse: false), (Forward: s, Reverse: true) }).ToArray();
+    Parallel.ForEach(tasks, task =>
+    {
+        var s = task.Reverse ? ReverseComplement(task.Forward) : task.Forward;
+        var partCoding = new long[4096];
+        var partAll = new long[4096];
+        int run = 0, hex = 0;
+        for (int i = 0; i < s.Length; i++)
         {
-            var s = reverse ? ReverseComplement(forward) : forward;
-            int run = 0, hex = 0;
-            for (int i = 0; i < s.Length; i++)
+            if (s[i] > 3) { run = 0; continue; }
+            hex = ((hex << 2) | s[i]) & 0xFFF;
+            if (++run >= 6) partAll[hex]++;
+        }
+        for (int frame = 0; frame < 3; frame++)
+        {
+            int open = -1;
+            for (int i = frame; i + 3 <= s.Length; i += 3)
             {
-                if (s[i] > 3) { run = 0; continue; }
-                hex = ((hex << 2) | s[i]) & 0xFFF;
-                if (++run >= 6) all[hex]++;
-            }
-            for (int frame = 0; frame < 3; frame++)
-            {
-                int open = -1;
-                for (int i = frame; i + 3 <= s.Length; i += 3)
+                int c = CodonAt(s, i);
+                if (c >= 0 && IsStopCodon(c))
                 {
-                    int c = CodonAt(s, i);
-                    if (c >= 0 && IsStopCodon(c))
-                    {
-                        if (open >= 0 && (i - open) / 3 >= minCodons)
-                            for (int k = open + 3 * skipCodons; k + 6 <= i; k += 3)
-                                if (KmerAt(s, k, 6) is int h and >= 0) coding[h]++;
-                        open = -1;
-                    }
-                    else if (open < 0 && IsStartCodon(s, i)) open = i;
+                    if (open >= 0 && (i - open) / 3 >= minCodons)
+                        for (int k = open + 3 * skipCodons; k + 6 <= i; k += 3)
+                            if (KmerAt(s, k, 6) is int h and >= 0) partCoding[h]++;
+                    open = -1;
                 }
+                else if (open < 0 && IsStartCodon(s, i)) open = i;
             }
         }
-    double codingTotal = coding.Sum() + coding.Length, allTotal = all.Sum() + all.Length;
+        lock (coding)
+            for (int k = 0; k < 4096; k++) { coding[k] += partCoding[k]; all[k] += partAll[k]; }
+    });    double codingTotal = coding.Sum() + coding.Length, allTotal = all.Sum() + all.Length;
     return coding.Select((c, k) => Math.Log((c + 1) / codingTotal) - Math.Log((all[k] + 1) / allTotal)).ToArray();
 }
 
@@ -306,8 +323,8 @@ static double[,] SeedPwm(End end, double[] background)
     double[][] counts = end == End.Tss
         ?
         [
-            [7, 1, 1, 1], [1, 1, 1, 7], [7, 1, 1, 1], [1, 1, 1, 7],   // T A T A, read on the strand as A T A T reversed below
-            [4, 1, 1, 4], [7, 1, 1, 1], [4, 1, 1, 4], [4, 1, 4, 1],
+            [1, 1, 1, 7], [7, 1, 1, 1], [1, 1, 1, 7], [7, 1, 1, 1],   // T A T A
+            [4, 1, 1, 4], [7, 1, 1, 1], [4, 1, 1, 4], [4, 1, 4, 1],   // W A W R
         ]
         :
         [
@@ -341,65 +358,79 @@ static (double Score, int At) BestMotif(byte[] strand, int at, double[,] pwm, En
 }
 
 // ---- features -----------------------------------------------------------------------------------------------------------------------------
-// One candidate position, read on the transcript's own strand: `strand` runs 5'->3' and `at` is the candidate's index in it.
-double[] Features(byte[] strand, int at, double[] hexamer, double[,] motif, End end)
+// One candidate position, read on the transcript's own strand: track.Strand runs 5'->3' and `at` is the candidate's index in it.
+void Fill(Track track, int at, double[,] motif, End end, double[] x)
 {
-    var x = new double[controlFeatures + motifFeatures + compositionFeatures];
-
     // Control: the best of the three frames, over the 300 nt on the coding side and over the best 300 nt window in the 1,200 beyond it.
     int sign = end == End.Tss ? 1 : -1;
-    x[0] = CodingScore(strand, at, codingNear, sign, hexamer);
+    x[0] = CodingScore(track, at, codingNear, sign);
     double far = -100;
     for (int step = codingNear; step <= codingNear + codingFar; step += codingNear)
-        far = Math.Max(far, CodingScore(strand, at + sign * step, codingNear, sign, hexamer));
+        far = Math.Max(far, CodingScore(track, at + sign * step, codingNear, sign));
     x[1] = far;
 
-    var (score, offset) = BestMotif(strand, at, motif, end);
+    var (score, offset) = BestMotif(track.Strand, at, motif, end);
     x[controlFeatures] = score;
     x[controlFeatures + 1] = offset;
 
-    int c = controlFeatures + motifFeatures;
+    int c = controlFeatures + motifFeatures, length = track.Strand.Length;
     for (int bin = 0; bin < bins; bin++)
     {
-        int lo = Math.Clamp(at + binFrom[bin], 0, strand.Length), hi = Math.Clamp(at + binTo[bin], 0, strand.Length);
-        double x0 = 0, y0 = 0, z0 = 0, cpg = 0;
-        int counted = 0, pairs = 0;
-        for (int i = lo; i < hi; i++)
-        {
-            byte b = strand[i];
-            if (b > 3) continue;
-            x0 += b is 0 or 2 ? 1 : -1;
-            y0 += b is 0 or 1 ? 1 : -1;
-            z0 += b is 0 or 3 ? 1 : -1;
-            counted++;
-            if (i + 1 < hi && strand[i] == 1 && strand[i + 1] == 2) cpg++;
-            if (i + 1 < hi) pairs++;
-        }
-        int at0 = c + bin * tracks;
-        x[at0] = counted == 0 ? 0 : x0 / counted;
-        x[at0 + 1] = counted == 0 ? 0 : y0 / counted;
-        x[at0 + 2] = counted == 0 ? 0 : z0 / counted;
-        x[at0 + 3] = pairs == 0 ? 0 : cpg / pairs;
+        int lo = Math.Clamp(at + binFrom[bin], 0, length), hi = Math.Clamp(at + binTo[bin], 0, length), at0 = c + bin * tracks;
+        int counted = track.Known[hi] - track.Known[lo], pairs = hi > lo ? track.Known[hi - 1] - track.Known[lo] : 0;
+        x[at0] = counted == 0 ? 0 : (track.X[hi] - track.X[lo]) / (double)counted;
+        x[at0 + 1] = counted == 0 ? 0 : (track.Y[hi] - track.Y[lo]) / (double)counted;
+        x[at0 + 2] = counted == 0 ? 0 : (track.Z[hi] - track.Z[lo]) / (double)counted;
+        x[at0 + 3] = pairs == 0 ? 0 : (track.CpG[hi - 1] - track.CpG[lo]) / (double)pairs;
     }
+}
+
+double[] Features(Track track, int at, double[,] motif, End end)
+{
+    var x = new double[controlFeatures + motifFeatures + compositionFeatures];
+    Fill(track, at, motif, end, x);
     return x;
 }
 
 // The mean in-frame hexamer log-odds over `length` nt from `at` in direction `sign`, taken as the best of the three frames.
-static double CodingScore(byte[] strand, int at, int length, int sign, double[] hexamer)
+static double CodingScore(Track track, int at, int length, int sign)
 {
     int from = sign > 0 ? at : at - length;
-    if (from < 0 || from + length + 6 > strand.Length) return -100;
+    if (from < 0 || from + length + 6 > track.Strand.Length) return -100;
     double best = -100;
     for (int frame = 0; frame < 3; frame++)
     {
-        double sum = 0; int n = 0;
-        for (int i = from + frame; i + 6 <= from + length; i += 3)
-            if (KmerAt(strand, i, 6) is int h and >= 0) { sum += hexamer[h]; n++; }
-        if (n > 0) best = Math.Max(best, sum / n);
+        int first = from + frame, past = first + ((length - 6 - frame) / 3 + 1) * 3, n = track.HexamerCount[past] - track.HexamerCount[first];
+        if (n > 0) best = Math.Max(best, (track.Hexamer[past] - track.Hexamer[first]) / n);
     }
     return best;
 }
 
+// Prefix sums over one window, so a candidate costs a few subtractions: the scan reads 401 candidates in each. The hexamer sums step by
+// three, one interleaved series per frame.
+static Track Prefix(byte[] strand, double[] hexamer)
+{
+    int n = strand.Length;
+    var track = new Track
+    {
+        Strand = strand, Known = new int[n + 1], X = new int[n + 1], Y = new int[n + 1], Z = new int[n + 1], CpG = new int[n + 1],
+        Hexamer = new double[n + 3], HexamerCount = new int[n + 3],
+    };
+    for (int i = 0; i < n; i++)
+    {
+        byte b = strand[i];
+        bool known = b < 4;
+        track.Known[i + 1] = track.Known[i] + (known ? 1 : 0);
+        track.X[i + 1] = track.X[i] + (!known ? 0 : b is 0 or 2 ? 1 : -1);
+        track.Y[i + 1] = track.Y[i] + (!known ? 0 : b is 0 or 1 ? 1 : -1);
+        track.Z[i + 1] = track.Z[i] + (!known ? 0 : b is 0 or 3 ? 1 : -1);
+        track.CpG[i + 1] = track.CpG[i] + (b == 1 && i + 1 < n && strand[i + 1] == 2 ? 1 : 0);
+        int h = KmerAt(strand, i, 6);
+        track.Hexamer[i + 3] = track.Hexamer[i] + (h >= 0 ? hexamer[h] : 0);
+        track.HexamerCount[i + 3] = track.HexamerCount[i] + (h >= 0 ? 1 : 0);
+    }
+    return track;
+}
 // The transcript's own strand around one end, and where the end sits in it.
 static (byte[] Strand, int At)? Window(Genome genome, string record, int position, bool reverse, int reach)
 {
@@ -419,8 +450,7 @@ foreach (var pair in EukaryoteFiles.Pairs)
     if (only is not null && !pairName.Equals(only, StringComparison.OrdinalIgnoreCase)) continue;
 
     // Pass 1: each genome's own coding model, its labels, and the motif PWMs its relative will be scored with.
-    var prepared = new List<Prepared>();
-    foreach (var (id, label) in pair)
+    async Task<Prepared> PrepareAsync(long id, string label)
     {
         var genome = await LoadAsync(id, label);
         var background = new double[4];
@@ -482,8 +512,9 @@ foreach (var pair in EukaryoteFiles.Pairs)
         Log($"{label}: CDS extent agrees with the CDS file for {(checkedProteins - differing) / (double)Math.Max(1, checkedProteins):P2} " +
             $"of {checkedProteins:N0} proteins (rule: over {1 - consistencyBar:P0})");
 
-        prepared.Add(new Prepared { Genome = genome, Hexamer = hexamer, Motif = motif, Background = background, Hits = hits, Checked = checkedProteins, Differing = differing });
+        return new Prepared { Genome = genome, Hexamer = hexamer, Motif = motif, Background = background, Hits = hits, Checked = checkedProteins, Differing = differing };
     }
+    var prepared = await Task.WhenAll(pair.Select(p => Task.Run(() => PrepareAsync(p.Id, p.Label))));
 
     // Pass 2: each genome is scored under its relative's motif PWMs and its own coding model. Both genomes of a pair stay loaded (1.7 GB
     // for Nelumbo), which is cheaper than reloading one of them per direction and per end.
@@ -494,40 +525,36 @@ foreach (var pair in EukaryoteFiles.Pairs)
         var trainGenome = train.Genome;
         var reloaded = test.Genome;
         var random = new Random(seed);
-        var spans = reloaded.Transcripts.GroupBy(t => t.Record, StringComparer.Ordinal)
+        var spans = reloaded.Isoforms.GroupBy(t => t.Record, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.Select(t => (t.ExonLo, t.ExonHi)).OrderBy(s => s.ExonLo).ToList(), StringComparer.Ordinal);
 
         foreach (var end in ends)
         {
-            var trainRows = new List<(double[] X, bool Y)>();
-            var testTrue = new List<double[]>();
-            var testNear = new List<double[]>();
-            // A far decoy carries the index of the end it is paired with: in a gene-dense genome there is often no position outside every
-            // transcript, and dropping that end from the far comparison is honest where substituting its near decoy would not be.
-            var testFar = new List<(int Index, double[] X)>();
-            int within = 0, scanned = 0;
-
+            // The decoys are drawn in transcript order, so the draws don't depend on the threads; only the features run in parallel.
+            var trainJobs = new List<(byte[] Strand, int At, int Decoy)>();
             var trainRandom = new Random(seed);
             foreach (var t in trainGenome.Transcripts)
             {
                 int position = Position(t, end);
                 if (position < 0 || Window(trainGenome, t.Record, position, t.Reverse, slice) is not { } w) continue;
-                trainRows.Add((Features(w.Strand, w.At, train.Hexamer, train.Motif[end], end), true));
                 int decoyAt = w.At + (trainRandom.Next(2) == 0 ? -1 : 1) * trainRandom.Next(nearFloor, nearDecoy);
-                if (decoyAt > slice / 2 && decoyAt < w.Strand.Length - slice / 2)
-                    trainRows.Add((Features(w.Strand, decoyAt, train.Hexamer, train.Motif[end], end), false));
+                trainJobs.Add((w.Strand, w.At, decoyAt));
             }
+            var trainPairs = trainJobs.AsParallel().AsOrdered().Select(j =>
+            {
+                var track = Prefix(j.Strand, train.Hexamer);
+                return (True: Features(track, j.At, train.Motif[end], end), Decoy: Features(track, j.Decoy, train.Motif[end], end));
+            }).ToList();
+            List<(double[] X, bool Y)> trainRows = [.. trainPairs.SelectMany(p => new[] { (p.True, true), (p.Decoy, false) })];
 
+            // A far decoy, a position on the same record outside every annotated transcript, is missing where a gene-dense record has no
+            // such position. Dropping that end from the far comparison is honest where substituting its near decoy would not be.
+            var testJobs = new List<(byte[] Strand, int At, int Decoy, (byte[] Strand, int At)? Far)>();
             foreach (var t in reloaded.Transcripts)
             {
                 int position = Position(t, end);
                 if (position < 0 || Window(reloaded, t.Record, position, t.Reverse, slice) is not { } w) continue;
-                testTrue.Add(Features(w.Strand, w.At, test.Hexamer, train.Motif[end], end));
                 int decoyAt = w.At + (random.Next(2) == 0 ? -1 : 1) * random.Next(nearFloor, nearDecoy);
-                if (decoyAt <= slice / 2 || decoyAt >= w.Strand.Length - slice / 2) { testTrue.RemoveAt(testTrue.Count - 1); continue; }
-                testNear.Add(Features(w.Strand, decoyAt, test.Hexamer, train.Motif[end], end));
-
-                // A far decoy: a position on the same record outside every annotated transcript.
                 var onRecord = spans[t.Record];
                 int tries = 0, far = -1;
                 while (tries++ < 50)
@@ -535,10 +562,17 @@ foreach (var pair in EukaryoteFiles.Pairs)
                     int candidate = random.Next(slice, Math.Max(slice + 1, reloaded.Sequences[t.Record].Length - slice));
                     if (!onRecord.Any(s => candidate >= s.ExonLo - nearDecoy && candidate <= s.ExonHi + nearDecoy)) { far = candidate; break; }
                 }
-                if (far >= 0 && Window(reloaded, t.Record, far, t.Reverse, slice) is { } fw)
-                    testFar.Add((testTrue.Count - 1, Features(fw.Strand, fw.At, test.Hexamer, train.Motif[end], end)));
+                testJobs.Add((w.Strand, w.At, decoyAt, far >= 0 ? Window(reloaded, t.Record, far, t.Reverse, slice) : null));
             }
-
+            var tested = testJobs.AsParallel().AsOrdered().Select(j =>
+            {
+                var track = Prefix(j.Strand, test.Hexamer);
+                return (True: Features(track, j.At, train.Motif[end], end), Near: Features(track, j.Decoy, train.Motif[end], end),
+                    Far: j.Far is { } f ? Features(Prefix(f.Strand, test.Hexamer), f.At, train.Motif[end], end) : null);
+            }).ToList();
+            var testTrue = tested.Select(r => r.True).ToList();
+            var testNear = tested.Select(r => r.Near).ToList();
+            var testFar = tested.Select((r, i) => (Index: i, X: r.Far!)).Where(f => f.X is not null).ToList();
             var arms = new (string Name, int[] Columns)[]
             {
                 ("control", [.. Enumerable.Range(0, controlFeatures)]),
@@ -565,21 +599,24 @@ foreach (var pair in EukaryoteFiles.Pairs)
             // The practical number, on the best arm only: where does its score peak in a +-2,000 nt scan?
             var bestArm = arms[^1];
             var bestFit = Fit([.. trainRows.Select(r => (r.X, r.Y))]);
-            foreach (var t in reloaded.Transcripts)
+            int within = 0, scanned = 0;
+            Parallel.ForEach(reloaded.Transcripts, () => new double[controlFeatures + motifFeatures + compositionFeatures], (t, _, x) =>
             {
                 int position = Position(t, end);
-                if (position < 0 || Window(reloaded, t.Record, position, t.Reverse, scanReach + slice) is not { } w) continue;
+                if (position < 0 || Window(reloaded, t.Record, position, t.Reverse, scanReach + slice) is not { } w) return x;
+                var track = Prefix(w.Strand, test.Hexamer);
                 double best = double.NegativeInfinity; int bestOffset = 0;
                 for (int offset = -scanReach; offset <= scanReach; offset += scanStep)
                 {
-                    double score = Logit(bestFit, Features(w.Strand, w.At + offset, test.Hexamer, train.Motif[end], end));
+                    Fill(track, w.At + offset, train.Motif[end], end, x);
+                    double score = Logit(bestFit, x);
                     if (score > best) { best = score; bestOffset = offset; }
                 }
-                scanned++;
-                if (Math.Abs(bestOffset) <= practical) within++;
-            }
-            double share = scanned == 0 ? 0 : within / (double)scanned;
-            rows[^1] = rows[^1] with { WithinPractical = share };
+                Interlocked.Increment(ref scanned);
+                if (Math.Abs(bestOffset) <= practical) Interlocked.Increment(ref within);
+                return x;
+            }, _ => { });
+            double share = scanned == 0 ? 0 : within / (double)scanned;            rows[^1] = rows[^1] with { WithinPractical = share };
             Log($"   {Name(end),-9} {test.Genome.Label,-26} best position within +-{practical} nt for {share:P1} of {scanned:N0} ends " +
                 $"(rule: 50%, reported not gated)");
         }
@@ -635,14 +672,22 @@ internal sealed class Transcript
     public string Record = "";
     public bool Reverse, StartIncomplete, EndIncomplete;
     public string? Protein;
+    public string Gene = "";
     public int ExonLo = int.MaxValue, ExonHi = -1, CdsLo = int.MaxValue, CdsHi = -1;
+}
+
+internal sealed class Track
+{
+    public byte[] Strand = [];
+    public int[] Known = [], X = [], Y = [], Z = [], CpG = [], HexamerCount = [];
+    public double[] Hexamer = [];
 }
 
 internal sealed class Genome
 {
     public string Label = "";
     public Dictionary<string, byte[]> Sequences = [];
-    public List<Transcript> Transcripts = [];
+    public List<Transcript> Transcripts = [], Isoforms = [];
     public Dictionary<string, (string Record, int Lo, int Hi)> CdsOfProtein = [];
     public EukaryoteGenome Files = null!;
 }

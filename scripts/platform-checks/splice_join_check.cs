@@ -58,7 +58,14 @@ using SequenceAnalyses;
 //      either pair is what makes the features worth keeping.
 //   3. Sanity. The learned PWM's strongest position must be the adenosine at index 5, and the modal branch distance must land in 18-40 nt;
 //      otherwise the bootstrap latched onto something else and the arm is untestable, not failed.
-bool branch = args.Contains("--branch");
+//
+// --unannotated (2026-12-29, step A of the cross-species card): a plain run still leans on two things a genome without an annotation
+// doesn't have. hexamer-self reads the table bootstrapped from the relative, not from the genome being scored, and the 95% recall cut-offs
+// are read off the test genome's own annotated sites. Here the self table is the scored genome's own and the cut-offs come from the
+// training genome; only the gene's two ends are still given. "hexamer-self-relative" keeps the relative's table under the new cut-offs, so the two corrections read apart. Only the
+// arms the rule needs run, and the test genome only at the weight tuned on the training one. Rule fixed before the run: hexamer-self finds
+// >= 50% of introns on Podospora in both directions, or the joiner closes for unannotated genomes.
+bool branch = args.Contains("--branch"), unannotated = args.Contains("--unannotated");
 var positional = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
 var folder = positional.Length > 0 ? positional[0] : "data/genomes/eukaryotes";
 var output = positional.Length > 1 ? positional[1] : "results/SpliceJoin_Check.csv";
@@ -677,7 +684,7 @@ ParseResult Parse(Gene gene, int[] dPos, double[] dSc, int[] aPos, double[] aSc,
 }
 
 // ---- running one gene set under one model ---------------------------------------------------------------------------------------------------
-List<Row> Evaluate(string pair, string set, Trained test, Trained model)
+List<Row> Evaluate(string pair, string set, Trained test, Trained model, Dictionary<string, double>? tuned = null)
 {
     var genes = test.Genes;
     var sites = ScoreGenes(genes, model);
@@ -688,6 +695,16 @@ List<Row> Evaluate(string pair, string set, Trained test, Trained model)
     }
     double thresholdD = Threshold((g, s) => g.Exons[..^1].Select(e => s.DScore[Array.BinarySearch(s.DPos, e.End)]));
     double thresholdA = Threshold((g, s) => g.Exons[1..].Select(e => s.AScore[Array.BinarySearch(s.APos, e.Start)]));
+    if (ReferenceEquals(test, model)) (model.DonorCut, model.AcceptorCut) = (thresholdD, thresholdA);
+    else if (unannotated)
+    {
+        (thresholdD, thresholdA) = (model.DonorCut, model.AcceptorCut);
+        int real = genes.Sum(g => g.Exons.Length - 1);
+        int donorsKept = genes.Zip(sites).Sum(x => x.First.Exons[..^1].Count(e => x.Second.DScore[Array.BinarySearch(x.Second.DPos, e.End)] >= thresholdD));
+        int acceptorsKept = genes.Zip(sites).Sum(x => x.First.Exons[1..].Count(e => x.Second.AScore[Array.BinarySearch(x.Second.APos, e.Start)] >= thresholdA));
+        Log($"   {test.Label}: the training genome's cut-offs keep {donorsKept / (double)real:P1} of its real donors and {acceptorsKept / (double)real:P1} of its acceptors");
+    }
+    var self = unannotated ? test : model;
     // An arm scores exon interiors by its own table and the codon spanning a join by a codon table from the same source, so the hexamer
     // arms differ from the codon arms in the interior alone.
     static Coding Scaled(double[] interior, double[] hexamer, double[] junction, double w) =>
@@ -699,12 +716,16 @@ List<Row> Evaluate(string pair, string set, Trained test, Trained model)
         configs.Add(("codon", w, Scaled(model.CodonTable, [], model.CodonTable, w)));
         configs.Add(("codon-self", w, Scaled(model.SelfCodonTable, [], model.SelfCodonTable, w)));
         configs.Add(("hexamer", w, Scaled(new double[64], model.HexamerTable, model.CodonTable, w)));
-        configs.Add(("hexamer-self", w, Scaled(new double[64], model.SelfHexamerTable, model.SelfCodonTable, w)));
+        configs.Add(("hexamer-self", w, Scaled(new double[64], self.SelfHexamerTable, self.SelfCodonTable, w)));
+        if (unannotated) configs.Add(("hexamer-self-relative", w, Scaled(new double[64], model.SelfHexamerTable, model.SelfCodonTable, w)));
     }
+    if (unannotated)
+        configs.RemoveAll(c => c.Table is "zcurve" or "codon-self" or "hexamer"
+            || (tuned is null ? c.Table == "hexamer-self-relative" : c.Table != "frame" && c.W != tuned[c.Table]));
     var rows = new List<Row>();
     long spanBp = genes.Sum(g => (long)(g.G1 - g.G0)), allD = sites.Sum(s => (long)s.DPos.Length), allA = sites.Sum(s => (long)s.APos.Length);
     long keptD = sites.Sum(s => (long)s.DScore.Count(x => x >= thresholdD)), keptA = sites.Sum(s => (long)s.AScore.Count(x => x >= thresholdA));
-    foreach (bool oracle in new[] { false, true })
+    foreach (bool oracle in unannotated && tuned is null ? new[] { false } : [false, true])
     {
         var candidates = new (int[] D, double[] DS, int[] A, double[] AS, bool AllKept)[genes.Count];
         for (int gi = 0; gi < genes.Count; gi++)
@@ -751,24 +772,26 @@ void Write()
 foreach (var (pair, (labelA, prefixA), (labelB, prefixB)) in pairs)
 {
     if (only is not null && !pair.Equals(only, StringComparison.OrdinalIgnoreCase)) continue;
-    var trained = new List<Trained>();
-    foreach (var (label, prefix) in new[] { (labelA, prefixA), (labelB, prefixB) })
+    Trained Learn(string label, string prefix)
     {
         var genome = Load(label, prefix);
         var tr = Prepare(genome);
         Train(genome, tr);
-        genome.Sequences.Clear(); trained.Add(tr);
-        GC.Collect();
+        genome.Sequences.Clear();
+        return tr;
     }
+    // Each genome is learned on its own, so the two can run together.
+    var trained = await Task.WhenAll(Task.Run(() => Learn(labelA, prefixA)), Task.Run(() => Learn(labelB, prefixB)));
+    GC.Collect();
     foreach (var (train, test) in new[] { (trained[0], trained[1]), (trained[1], trained[0]) })
     {
         var tune = Evaluate(pair, "tune", train, train);
-        var result = Evaluate(pair, "test", test, train);
-        foreach (var table in new[] { "zcurve", "codon", "codon-self", "hexamer", "hexamer-self" })
-        {
-            var best = tune.Where(r => r.Mode == "kept" && r.Table == table).OrderByDescending(r => r.ExactShare).ThenByDescending(r => r.IntronSn).First();
-            foreach (var r in result.Where(r => r.Table == table && r.W == best.W)) r.Chosen = true;
-        }
+        var tuned = new Dictionary<string, double>();
+        foreach (var table in unannotated ? new[] { "codon", "hexamer-self" } : ["zcurve", "codon", "codon-self", "hexamer", "hexamer-self"])
+            tuned[table] = tune.Where(r => r.Mode == "kept" && r.Table == table).OrderByDescending(r => r.ExactShare).ThenByDescending(r => r.IntronSn).First().W;
+        if (unannotated) tuned["hexamer-self-relative"] = tuned["hexamer-self"];
+        var result = Evaluate(pair, "test", test, train, tuned);
+        foreach (var r in result.Where(r => tuned.TryGetValue(r.Table, out double w) && r.W == w)) r.Chosen = true;
         foreach (var r in result.Where(r => r.Table == "frame")) r.Chosen = true;
         foreach (var r in tune.Concat(result)) r.Branch = branch;
         allRows.AddRange(tune); allRows.AddRange(result);
@@ -790,8 +813,8 @@ Write();
     ("Nelumbo", "Nelumbo lutea", "codon", 0.3343, 0.4833), ("Nelumbo", "Nelumbo nucifera", "frame", 0.1667, 0.0597),
     ("Nelumbo", "Nelumbo nucifera", "zcurve", 0.2648, 0.3231), ("Nelumbo", "Nelumbo nucifera", "codon", 0.3306, 0.4812),
 ];
-Log(branch
-    ? "Against 2026-11-12 (chosen test rows, kept sites). The acceptor model changed, so these are expected to move: this is the measurement."
+Log(branch || unannotated
+    ? "Against 2026-11-12 (chosen test rows, kept sites). The setup changed, so these are expected to move: this is the measurement."
     : "Regression against 2026-11-12 (chosen test rows, kept sites):");
 int drift = 0;
 foreach (var (pair, test, table, exact, sn) in reference)
@@ -801,9 +824,9 @@ foreach (var (pair, test, table, exact, sn) in reference)
     bool same = Math.Abs(row.ExactShare - exact) < 5e-4 && Math.Abs(row.IntronSn - sn) < 5e-4;
     if (!same) drift++;
     Log($"   {test,-26} {table,-6} exact {row.ExactShare:P2} (was {exact:P2}), intron Sn {row.IntronSn:P2} (was {sn:P2}): " +
-        $"{(same ? "same" : branch ? $"moved {row.IntronSn - sn:+0.0%;-0.0%} Sn" : "DRIFTED")}");
+        $"{(same ? "same" : branch || unannotated ? $"moved {row.IntronSn - sn:+0.0%;-0.0%} Sn" : "DRIFTED")}");
 }
-if (drift > 0 && !branch) Log($"   {drift} arm(s) DRIFTED: the dynamic programme changed, so this run is void.");
+if (drift > 0 && !branch && !unannotated) Log($"   {drift} arm(s) DRIFTED: the dynamic programme changed, so this run is void.");
 
 // Rule 1 of the --branch card: at the same 95% recall, does the sharper acceptor model let fewer false AG positions through?
 if (branch)
@@ -845,6 +868,13 @@ void Verdict(string pair)
             Log($"   Rule 2 {r.Test,-26} hexamer-self intron Sn {r.IntronSn:P1} against the control's {controlSn[r.Test]:P1}: " +
                 $"{change:+0.0%;-0.0%} ({(change >= 0.02 ? "worth keeping" : change < -0.005 ? "a loss past the 0.5-point line" : "no real change")})");
         }
+    }
+    if (unannotated)
+    {
+        Log(self.All(r => r.IntronSn >= 0.5)
+            ? $"Step A PASSES ({pair}: hexamer-self finds >= 50% of introns in both directions with only the gene's two ends read from the scored genome's annotation)"
+            : $"Step A FAILS ({pair}: hexamer-self finds < 50% of introns in a direction once only the gene's two ends are read from the scored genome's annotation)");
+        return;
     }
     if (pair == "Podospora")
     {
@@ -915,6 +945,7 @@ sealed class Trained
     public Model Donor = null!, Acceptor = null!;
     public double[] CodonTable = [], ZCurveTable = [], HexamerTable = [], SelfCodonTable = [], SelfHexamerTable = [];
     public int MinIntron;
+    public double DonorCut, AcceptorCut;
     public long GtCount, AgCount;
     public (string Id, int Index, bool Reverse)[] Tasks = [];
 }

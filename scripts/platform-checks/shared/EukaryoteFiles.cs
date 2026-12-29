@@ -17,6 +17,13 @@ internal static class EukaryoteFiles
         [(61826, "Nelumbo nucifera"), (53150, "Nelumbo lutea")],
     ];
 
+    // The pairs' assembly file prefixes, so a genome already on disk is read without asking the database for its URL.
+    private static readonly Dictionary<long, string> prefixes = new()
+    {
+        [28677] = "GCF_035222275.1_CBS112042p_1.0", [31652] = "GCF_035222375.1_CBS415.72m_1.0",
+        [61826] = "GCF_055504915.1_China_Antique-T2T", [53150] = "GCF_056320005.1_American_lotus-T2T",
+    };
+
     private const string genomeSuffix = "_genomic.fna.gz";
     private static readonly HttpClient http = CreateClient();
 
@@ -38,6 +45,14 @@ internal static class EukaryoteFiles
     public static async Task<EukaryoteGenome> GetAsync(NpgsqlDataSource dataSource, long id, string label, Action<string>? log = null,
         bool withGff = false)
     {
+        if (prefixes.TryGetValue(id, out var prefix))
+        {
+            string At(string suffix) => Path.Combine(Folder, prefix + suffix);
+            var local = new EukaryoteGenome(id, label, At(genomeSuffix), At("_cds_from_genomic.fna.gz"), At("_assembly_report.txt"),
+                withGff ? At("_genomic.gff.gz") : null);
+            // Complete files only: a download is renamed into place after its hash matched.
+            if (new[] { local.Fasta, local.Cds, local.Report, local.Gff }.All(p => p is null || File.Exists(p))) return local;
+        }
         string fastaUrl; byte[] fastaSha256; string? cdsUrl, cdsSha256;
         await using (var command = dataSource.CreateCommand(
             "select s.url, s.raw_sha256, r.annotations #>> '{ncbi,gene_layer,source}', r.annotations #>> '{ncbi,gene_layer,cds_sha256}' " +

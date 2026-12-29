@@ -365,6 +365,13 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - *Reading:* the route works where introns are short and fails where they are long, so "one rule for all DNA" does not reach eukaryotes
     as a class. Both *Podospora* genomes have now been used for choosing, so a fungus-scoped card would need its own rule fixed in advance
     and an unseen compact-genome pair to confirm on.
+  - **Without the relative's table and the scored genome's own cut-offs, the *Podospora* result stands** (2026-12-29, `--unannotated`,
+    2.2 min; no CSV kept). The table above leans on two things an unannotated genome lacks: `hexamer-self` used the table bootstrapped from
+    the *relative*, and the 95% recall cut-offs were read off the *scored* genome's annotated sites. With the scored genome's own table and
+    the training genome's cut-offs it finds **58.1% / 57.6%** of introns and gets 50.5% / 50.2% of genes exactly right (rule fixed before
+    the run: ≥ 50% of introns, both directions; pass). The cut-offs carry over almost exactly (94.8–95.2% of real sites kept), and keeping
+    the relative's table under them gives 58.5% / 57.3%. The gene's two ends are still given, and this is still one genus. A plain run
+    reproduces 2026-11-12 on all six reference rows. *Nelumbo* was not rerun this way.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
@@ -396,9 +403,9 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     restatement of distance, and distance does separate real spans from decoys.
   - Real spans are measurably straighter and more compact (*Podospora* intron spans: median bend 16° against 35°, compaction 0.99 against
     0.96), but the control captures all of it.
-- **Both ends of a eukaryotic gene are findable from the sequence, and it is composition that finds them, not motifs — the first result in
-  this line that carries the plant too** (2026-12-23, `eukaryote_boundary_check.cs`, new; 6 min on *Podospora*, 70 min on *Nelumbo*; no CSV
-  kept). Every intron number above assumes correct boundaries, because the joiner is handed the gene's true start and stop; this asks
+- **Both ends of a eukaryotic gene are findable from the sequence, and it is mostly composition that finds them, not motifs — the first result in
+  this line that carries the plant too** (2026-12-23, `eukaryote_boundary_check.cs`; corrected and rerun 2026-12-29, 47 s on *Podospora* and 3.3 min on *Nelumbo*;
+  no CSV kept). Every intron number above assumes correct boundaries, because the joiner is handed the gene's true start and stop; this asks
   whether the boundaries themselves are visible. Labels are the transcript's own ends from `_genomic.gff.gz`, which nothing in the repo read
   before (`EukaryoteFiles.GetAsync` gained an optional GFF, fetched once beside the genome): longest isoform per gene, nuclear sequences
   only, and an end is kept only where that side has a non-zero UTR and carries no `start_range=` / `end_range=` flag. One model per end is
@@ -409,32 +416,33 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
 
   | End | Arm | *P. pseudocomata* | *P. bellae-mahoneyi* | *N. lutea* | *N. nucifera* |
   |---|---|---|---|---|---|
-  | TSS | control (coding onset) | 0.6051 | 0.5930 | 0.6720 | 0.6717 |
-  | TSS | + motif (TATA-like, −40…−20) | 0.6049 | 0.5913 | 0.6979 | 0.6748 |
-  | TSS | + composition (x, y, z, CpG over ±500) | **0.7689** | **0.7741** | 0.7734 | 0.7739 |
-  | TSS | all | 0.7681 | 0.7719 | **0.7875** | **0.7800** |
-  | cleavage | control | 0.7447 | 0.7404 | 0.5822 | 0.5753 |
-  | cleavage | + motif (`AATAAA`-like, −40…−10) | 0.7863 | 0.7761 | 0.6903 | 0.6693 |
-  | cleavage | + composition | 0.8570 | 0.8522 | 0.8268 | 0.8087 |
-  | cleavage | all | 0.8540 | **0.8530** | **0.8494** | **0.8280** |
+  | TSS | control (coding onset) | 0.6051 | 0.5930 | 0.6645 | 0.6860 |
+  | TSS | + motif (TATA-like, −40…−20) | 0.6088 | 0.5888 | 0.7106 | 0.7018 |
+  | TSS | + composition (x, y, z, CpG over ±500) | 0.7689 | **0.7741** | 0.7727 | 0.7896 |
+  | TSS | all | **0.7697** | 0.7713 | **0.7984** | **0.7994** |
+  | cleavage | control | 0.7447 | 0.7404 | 0.5952 | 0.5928 |
+  | cleavage | + motif (`AATAAA`-like, −40…−10) | 0.7863 | 0.7761 | 0.7034 | 0.6792 |
+  | cleavage | + composition | **0.8570** | 0.8522 | 0.8448 | 0.8329 |
+  | cleavage | all | 0.8540 | **0.8530** | **0.8694** | **0.8485** |
 
   - **Rule 2, consistency: the GFF and the CDS file agree for 100.00% of proteins** in all four genomes (11,053 / 11,321 / 46,910 / 46,111),
     so the two annotations are read the same way and the labels are not a parsing artefact.
-  - **Rule 1, sanity: the poly(A) signal is there and TATA is not.** The `AATAAA` seed scores above zero at 96.6% of true cleavage sites
-    against 89.4–89.9% of near decoys in *Podospora*, and at 98.1–98.5% against 96.1–96.2% in *Nelumbo*. The TATA seed shows **no enrichment
-    at all** in *Podospora* (64.5% against 64.8%, 69.4% against 69.6%) and only a slight one in *Nelumbo* (90.8% against 88.6%, 94.2% against
-    90.8%). That is internally consistent with the `motif` arm, which moves the TSS by −0.002 to +0.003 in three of the four genomes.
+  - **Rule 1, sanity: the poly(A) signal is there; TATA is there in the plant only, and weakly.** The `AATAAA` seed scores above zero at
+    96.6% of true cleavage sites against 89.4–89.9% of near decoys in *Podospora*, and at 98.1–98.5% against 95.9–96.1% in *Nelumbo*. The
+    TATA seed shows next to nothing in *Podospora* (61.7% against 61.3%, 65.8% against 65.0%) and a modest enrichment in *Nelumbo* (89.6%
+    against 85.4%, 93.9% against 88.0%).
   - **Rule 3 (fixed before the run): AUC ≥ 0.65 and ≥ 0.05 over control, in both directions. Pass on both ends of both pairs.** TSS
-    *Podospora* 0.7689 at +0.164 and *Nelumbo* 0.7800 at +0.108; cleavage *Podospora* 0.8530 at +0.109 and *Nelumbo* 0.8280 at +0.253.
-  - **It is composition, not motif.** Composition alone is within 0.015 of the full model everywhere and is the best arm for the *Podospora*
-    TSS outright. The motif is worth +0.04 at the *Podospora* cleavage site and +0.09 to +0.11 at the *Nelumbo* one, and nothing at any TSS.
-  - **Rule 4, the practical number (reported, not gated): the best-scoring position in a ±2,000 nt window lands within ±500 nt** for 49.0%
-    and 46.6% of *Podospora* TSSs, 63.5% and 62.3% of its cleavage sites, 64.3% and 67.2% of *Nelumbo* TSSs, and 37.6% and 36.6% of its
+    *Podospora* 0.7697 at +0.165 and *Nelumbo* 0.7984 at +0.113; cleavage *Podospora* 0.8530 at +0.109 and *Nelumbo* 0.8485 at +0.256.
+  - **It is mostly composition.** Composition alone is within 0.003 of the best arm in *Podospora* and within 0.026 in *Nelumbo*. Over the
+    control, the motif is worth +0.04 at the *Podospora* cleavage site and +0.09 to +0.11 at the *Nelumbo* one; at the TSS nothing in
+    *Podospora* (−0.004 and +0.004) and +0.016 and +0.046 in *Nelumbo*.
+  - **Rule 4, the practical number (reported, not gated): the best-scoring position in a ±2,000 nt window lands within ±500 nt** for 48.7%
+    and 47.0% of *Podospora* TSSs, 63.5% and 62.3% of its cleavage sites, 68.0% and 65.1% of *Nelumbo* TSSs, and 40.1% and 41.2% of its
     cleavage sites. The inversion between the pairs is real and untraced: the rankings agree across all four genomes while the argmax over
-    some 4,000 competing positions does not, so what differs is how sharply the signal is localized, not which end is easier to rank.
+    401 competing positions does not, so what differs is how sharply the signal is localized, not which end is easier to rank.
   - **The far decoys split by direction in *Podospora*, also untraced.** Against random intergenic positions the TSS composition arm reaches
     0.8177 in one direction and 0.6736 in the other, while the near AUCs are 0.7689 and 0.7741 — so one of the two models separates true ends
-    from intergenic sequence much worse than from nearby sequence. In *Nelumbo* far exceeds near throughout (0.8020–0.8659).
+    from intergenic sequence much worse than from nearby sequence. In *Nelumbo* far exceeds near in every arm (0.8169–0.8787 for the full model).
   - **Label quality differs sharply between the pairs, in *Nelumbo*'s favour.** This annotation style carries no `five_prime_UTR` features,
     so a UTR is exon-minus-CDS; 48% of *Podospora bellae-mahoneyi*'s coding transcripts have no annotated 5′ UTR and 52% no 3′ UTR, against
     5.1% and 4.5% in *Nelumbo nucifera*. The *Podospora* numbers therefore rest on the better-expressed half of its genes and the *Nelumbo*
@@ -445,9 +453,11 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     UTR field and gene windows are anchored at the start codon, so a predicted end changes no stored number. All four genomes have now been
     used for choosing, and this is still the same-genus case (of the 469 unannotated eukaryotes, 14 share a genus with an annotated one, 28 a
     family and 198 only an order), so cross-species transfer is untested and is what a build would need first.
-  - *Fixed after the run, verdict unchanged:* the rule-3 report took the arm's worst direction and the control's worst direction
-    independently, which can compare an arm with a control it never ran against. Recomputed per direction from the same rows, every case
-    still passes; only the *Podospora* TSS gain moves, +0.176 → +0.164.
+  - *Corrected 2026-12-29, verdicts unchanged:* the TATA seed had spelled `ATATWAWR`, and transcripts were grouped by protein accession, so
+    *Nelumbo*'s two isoforms a gene (46,910 proteins, 23,380 genes) were counted apart. Every number here is from the corrected run. It
+    moved the *Nelumbo* columns and the TSS motif, and it replaces the first version's finding that the motif is worth nothing at any TSS.
+    The rewrite to prefix sums is checked by *Podospora*'s control and composition arms, which use neither fix and reproduce the first run
+    to four decimals. Earlier the rule-3 report was also changed to judge each direction against its own control.
 - **Every-start translation layers and start-tolerant search: closed** (2026-12-11 to 12-15, `translation_layer_check.cs` and
   `ProteinMomentCreditBenchmark.QueryCutConfirmation` / `BandConfirmation`; no CSV kept). Sets: E. coli K-12 against four
   Enterobacteriaceae, 3–10 tailed-phage genus pairs, two yeasts; the ortholog is the target gene sharing the most amino-acid 5-mers.
