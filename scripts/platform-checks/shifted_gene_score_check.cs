@@ -41,16 +41,24 @@ bool tuning = args.Contains("--tune"), withCalls = args.Contains("--calls");
 bool onlyTimed = args.Contains("--only-time"), timed = onlyTimed || args.Contains("--time");
 double Argument(string name, double fallback) => Array.IndexOf(args, name) is int i && i >= 0 ? double.Parse(args[i + 1], CultureInfo.InvariantCulture) : fallback;
 var fungi = tuning ? tuningFungi : judgedFungi;
+// The coarse grid walks the whole range; --fine refines around cost 0.05 with a charged start, where the first run left both corpora
+// closest, and makes the range the lever between them (+-15 favoured confirm64, +-50 the fungi).
 Setting[] settings = tuning
-    ? (from cost in new[] { 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 }
-       from start in new[] { 0.0, 1.0 }
-       from range in new[] { 15, 50 }
-       select new Setting(cost, start * cost, range)).ToArray()
+    ? args.Contains("--fine")
+        ? (from cost in new[] { 0.03, 0.05, 0.07, 0.1 }
+           from share in new[] { 0.5, 1.0, 1.5 }
+           from range in new[] { 15, 20, 25, 30, 35, 40, 50 }
+           select new Setting(cost, share * cost, range)).ToArray()
+        : (from cost in new[] { 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 }
+           from start in new[] { 0.0, 1.0 }
+           from range in new[] { 15, 50 }
+           select new Setting(cost, start * cost, range)).ToArray()
     : [new Setting(Argument("--cost", 0.05), Argument("--start", 0), (int)Argument("--range", 50))];
-int[] tops = tuning ? [50, 100, 200] : [(int)Argument("--top", 100)];
+int[] tops = tuning ? (args.Contains("--fine") ? [200] : [50, 100, 200]) : [(int)Argument("--top", 100)];
 int maxShift = settings.Max(s => s.Range), mostRescored = tops.Max(), cells = settings.Length * tops.Length;
 Cell CellAt(int c) => new(settings[c / tops.Length], tops[c % tops.Length]);
-var output = args.LastOrDefault(a => a.EndsWith(".csv", StringComparison.OrdinalIgnoreCase));
+var output = args.LastOrDefault(a => a.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+    ?? (tuning ? "ShiftedGeneScore_Tuning.csv" : null);
 
 var watch = Stopwatch.StartNew();
 var workers = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
@@ -73,7 +81,7 @@ Console.WriteLine($"read {loaded.Count} genomes in {watch.Elapsed.TotalSeconds:F
 var lines = new List<string> { "target,source,arm,cost per residue,start cost,range,rescored,queries,today,shifted,compared at all" };
 var verdicts = new List<(string Target, double Today, double Shifted)>();
 var tunedHits = new long[cells];
-long tunedQueries = 0;
+long tunedQueries = 0, tunedToday = 0;
 foreach (var target in onlyTimed ? Enumerable.Empty<Fungus>() : fungi.Select(f => loaded[f]))
 {
     var layers = new[] { new Layer(target, target.Annotated), withCalls ? new Layer(target, target.Calls) : null };
@@ -125,6 +133,7 @@ foreach (var target in onlyTimed ? Enumerable.Empty<Fungus>() : fungi.Select(f =
         if (tuning)
         {
             tunedQueries += asked.Length;
+            tunedToday += asked.Count(a => a.Today[0]);
             for (int c = 0; c < cells; c++) tunedHits[c] += asked.Count(a => a.Shifted[0][c]);
         }
     }
@@ -134,12 +143,14 @@ if (tuning)
 {
     var best = Enumerable.Range(0, cells).Select(c => (Cell: CellAt(c), First: tunedHits[c] / (double)tunedQueries))
         .OrderByDescending(x => x.First).ThenBy(x => x.Cell.Top).ThenBy(x => x.Cell.Setting.Range).ToArray();
-    Console.WriteLine($"\n==== the grid, pooled over the tuning fungi ({tunedQueries:N0} queries)");
+    double today = tunedToday / (double)tunedQueries;
+    Console.WriteLine($"\n==== the grid, pooled over the tuning fungi ({tunedQueries:N0} queries; today {today:P2}, rule +5 points)");
     lines.Add("");
-    lines.Add("cost per residue,start cost,range,rescored,right gene first");
+    lines.Add($"cost per residue,start cost,range,rescored,right gene first,vs today (pooled today {Format(today)})");
     foreach (var x in best)
-        lines.Add(string.Join(",", Format(x.Cell.Setting.PerResidue), Format(x.Cell.Setting.StartCost), x.Cell.Setting.Range, x.Cell.Top, Format(x.First)));
-    foreach (var x in best.Take(14)) Console.WriteLine($"   {x.Cell}  {x.First:P2}");
+        lines.Add(string.Join(",", Format(x.Cell.Setting.PerResidue), Format(x.Cell.Setting.StartCost), x.Cell.Setting.Range, x.Cell.Top,
+            Format(x.First), Format(100 * (x.First - today))));
+    foreach (var x in best.Take(18)) Console.WriteLine($"   {x.Cell}  {x.First:P2} ({100 * (x.First - today):+0.0;-0.0} points)");
     Console.WriteLine($"\nchosen: {best[0].Cell} at {best[0].First:P2}; judge it with --cost {Format(best[0].Cell.Setting.PerResidue)} " +
         $"--start {Format(best[0].Cell.Setting.StartCost)} --range {best[0].Cell.Setting.Range} --top {best[0].Cell.Top}");
 }

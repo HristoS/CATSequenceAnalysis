@@ -636,9 +636,10 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - *Limits:* a ceiling, not a search — the right gene alone is given the freedom and the alignment hands it the answer. It bounds step 1
     from above and says nothing about how much of the 13 points a profile search can find on its own. The 15 / 16% never compared need the
     length band, which this card doesn't touch.
-- **The shifted score finds most of that ceiling without the answer, and every rule of the card passes — but the fungal and the cross-genus
-  corpora want costs ten times apart, so there is no one setting yet** (2026-12-29, `shifted_gene_score_check.cs` and
-  `ProteinMomentCreditBenchmark.ShiftedWindows`; 18 min tuning, 6 min judging, 9 min cross-genus; no CSV kept). Step 1 of the insertion-tolerant score. Stored genes don't change;
+- **The shifted score finds most of that ceiling without the answer, every rule of the card passes, and one setting serves both corpora: a free
+  global offset with dear per-window wandering** (2026-12-29, `shifted_gene_score_check.cs` and
+  `ProteinMomentCreditBenchmark.ShiftedWindows`; about 2 h of runs over seven grids and four judgements; no CSV kept). Step 1 of the
+  insertion-tolerant score. Stored genes don't change;
   the query's windows may each slide along the protein, chosen by a dynamic programme over the windows that pays `cost` for every residue a
   window's shift moves from the window before it and `start` for the first window's own shift, with the cost inside the score, in the same
   whitened units as the distances (`scripts/platform-checks/shared/ShiftedWindowScore.cs`, shared by both harnesses). Only the best `top`
@@ -652,13 +653,27 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - **The cross-genus rule passes on confirm64c: homolog top-1 73.3 → 77.1%** (+3.7 points, 95% CI +1.2 to +6.2, rule +2 with the CI above 0),
     exact top-1 99.06% unchanged (+0.0, rule −0.5). By kind: bacteria +4.3 (CI +1.6 to +7.1), archaea −1.6 (62 queries), eukaryotes +14.3 (14
     queries, too few). Setting (cost 0.2, start 0.2, range ±15, top 200) tuned on confirm64.
-  - **No single setting passes both rules.** The fungal pick scores 67.8% on confirm64 against today's 68.6%, a loss of 0.8 points; the
-    confirm64 pick gains only +2.4 on the fungal corpus, under its +5 bar. The best compromise on the two seen corpora (cost 0.2, a free start,
-    range ±50) is +5.4 fungal and +2.0 cross-genus, but every free-start cell's cross-genus CI touches below 0, so it was not judged on the
-    unseen sets. Reading: the fungal corpus is one genome's genes in a narrow length band (about 11,000 candidates), confirm64 is 304,890 genes
-    of 64 genomes, and with 25× the candidates cheap freedom helps the impostors more than the right gene. So **the +7 points are measured
-    against one genome and are optimistic about how much freedom a catalogue of 1.98M genes can afford**; the catalogue's setting should be at
-    least as tight as confirm64's.
+  - **Neither corpus's own pick serves the other.** The fungal pick scores 67.8% on confirm64 against today's 68.6%, a loss of 0.8 points; the
+    confirm64 pick gains only +2.4 on the fungal corpus, under its +5 bar. The fungal corpus is one genome's genes in a narrow length band (about
+    11,000 candidates), confirm64 is 304,890 genes of 64 genomes, and with 25× the candidates cheap freedom helps the impostors more than the
+    right gene. So a setting tuned on one genome is optimistic about how much freedom a catalogue of 1.98M genes can afford.
+  - **One setting does serve both, and it is a free global offset with dear per-window wandering: cost 0.2 a residue, no charge for the first
+    window's own shift, range ±50, top 200** (searched on the seen corpora only, then confirmed once on each unseen set).
+    - *Unseen fungi:* right gene first 54.9 → **60.6%** and 55.2 → **60.9%** (+5.7 / +5.7, rule +5 on both).
+    - *confirm64c:* homolog top-1 72.2 → **76.7%** (**+4.4 points, 95% CI +0.8 to +7.8**, rule +2 with the CI above 0), exact top-1 99.06%
+      unchanged (+0.0, rule −0.5).
+    - It costs 1.4 points of the fungal gain against that corpus's own pick (+7.1 / +7.3 → +5.7 / +5.7) and buys a cross-genus gain the cheap
+      setting could not reach. Both unseen results came out *above* the seen estimates (+5.4 fungal, +2.0 cross-genus), so the zero margin on
+      the seen cross-genus bar did not carry over.
+    - **Why this shape.** A free first-window shift is a free global offset — exactly the moved start — while cost 0.2 makes each further
+      residue of per-window wandering expensive. Both corpora want the offset; only the fungal corpus wanted the wandering, and the wandering is
+      what cost the catalogue-like case. The windows still move for 86.7 / 87.5% of the compared fungal queries and 94.1% of confirm64c's, and
+      the ±50 edge binds for 0.7–1.0%, so the range is not what is doing the work — the cost is.
+  - *Finding the setting took two corrections to the search.* Today's confirm64 baseline moves between runs (0.6858, 0.6944, 0.7209 over three
+    grids) because a query counts as reachable only if some arm's winner was aligned, and the arms differ per grid — so only within-run paired
+    gains compare, which is what the bootstrap uses. And 32 test genomes cannot certify a gain of 2 to 3 points at all (±3.5 points at 400
+    queries); confirm64 and confirm64b pooled give 128 genomes and 808 to 817 reachable queries, narrowing it to about ±2.2, as `JointDrop`
+    pooled them for the same reason.
   - **Timing: a fixed 28.2 ms a query** (median, 200 genes rescored, one query at a time), of which 22.4 ms is rebuilding the query's windows
     once per shift and 5.8 ms is scoring the shortlist. Against a catalogue protein search of 2.8–7.8 s (`SearchBreakdown_*.csv`) that is
     1.004–1.010×, inside the 1.5× rule; against this harness's own in-memory search of one genome (0.17 ms) it is 171×. The 22.4 ms is an
