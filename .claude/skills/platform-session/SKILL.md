@@ -10,11 +10,12 @@ If it is missing, stop and say so. Don't reconstruct the plan from memory.
 
 ## Start
 1. Read `docs/platform/README.md`. It has the status and next-step candidates, the rules, what each phase built, the open work,
-   and the decisions in force.
+   the closed lines (don't retry without a new idea) and the decisions in force.
 2. Pick the item: the argument if one was given, otherwise ask which of the "Next step" candidates to take.
 3. Read only the code and `results/README.md` sections the item needs. Background that the plan no longer carries is in
-   `docs/_archive/docs-before-cleanup-2026-11-12.zip` (old phase documents and the full decision log); open it only when a question
-   needs it.
+   `docs/_archive/platform-plan-2026-12-23.md` (the dated status log and every card up to 2026-12-22) and
+   `docs/_archive/docs-before-cleanup-2026-11-12.zip` (old phase documents and the full decision log); open them only when a
+   question needs it.
 4. Before writing code, write the item's card (verdict, gain, cost, assumption and check, cheaper alternative, stop criterion)
    with current numbers, and wait for a go-ahead. This is the global CLAUDE.md rule. Skip it only for checks, documentation,
    or when the user says "just do it".
@@ -27,6 +28,7 @@ If it is missing, stop and say so. Don't reconstruct the plan from memory.
 - If a stop criterion triggers, stop and report it with the numbers. Don't work around it.
 
 ## End
-1. Update "Status" and remove or tick the finished item in "Open work".
+1. Update "Status" as the current state, not a log: replace what changed, and remove the finished item from "Open work". A line
+   that stops by its rule goes to "Closed lines" in one row.
 2. Add a row to "Decisions in force" for any decision (replace the row it supersedes).
 3. Close with a short summary: what was done, numbers, what's next.

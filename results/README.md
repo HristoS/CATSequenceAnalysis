@@ -18,8 +18,16 @@ Code comments that cite a removed CSV refer to that commit.
 **Removed scripts.** On 2026-12-04, the 14 platform-check scripts that read the classic gene layer (dropped by migration 0027) were
 deleted, among them `protein_*_check.cs`, `codon_catalogue_check.cs`, `codon_rebuild_check.cs`, `search_breakdown.cs`,
 `origin_dnaa_check.cs` and `p9_e2b_check.cs`. Where this file names one, it is at commit `df4e35f`
-(`git show df4e35f:scripts/platform-checks/<name>.cs`); run it from that commit against an archive dump. The full list is in
-`scripts/platform-checks/README.md`.
+(`git show df4e35f:scripts/platform-checks/<name>.cs`); run it from that commit against an archive dump.
+
+On 2026-12-23 nine more went, the checks of lines since closed: `translation_layer_check.cs`, `codon_from_residue_check.cs`,
+`residue_match_check.cs`, `membrane_residue_check.cs`, `protein_null_range_check.cs`, `gene_name_order_check.cs`, `contrast_check.cs`,
+`p9_e1b_check.cs` and `splice_twist_check.cs`. Where this file names one, it is at commit `5c31530`. Both lists, with why each went, are
+in `scripts/platform-checks/README.md`.
+
+**Condensed entries.** On 2026-12-23 the entries of closed lines (window blending and Markov chains, our own start pickers,
+translation layers and start-tolerant search, the property profile, the 4-bit consumers check, the window metric) were cut to their
+verdict and key numbers. Their full text, with every table, is at commit `5c31530` (`git show 5c31530:results/README.md`).
 
 **Reproducing.** Library results come from `SequenceAnaliseTests` (output in `SequenceAnaliseTests/bin/Debug/net10.0/`, copied
 here by hand). Platform results come from `scripts/platform-checks/` or `SequencePlatform.Ingest` on the local database, so they
@@ -95,39 +103,16 @@ Measured after the manuscript:
   - A single axis would make the comparison arithmetic 3× cheaper and the levels a third of the size, at a cost in every column.
     Not adopted.
 - Triangle inequality: 0 of 12,180 violations on the 30 bacteria, but 2.1% of 41.4 M on 437 catalogue genomes.
-- **Soft window edges** (W1, 2026-11-24, `SoftEdgeWindowBenchmark`, 3 min; no CSV kept). Each window cross-faded with its neighbours
-  over β·W on each side of a boundary: weight 1 → 0.5 at the boundary → 0, adjacent weights sum to 1, a neighbour never over half.
-  It is computed exactly from DNA, or post-hoc from the stored 500 bp windows, each taken as uniform. At β = 0.25 against today:
-  - bacteria: fine AUC 0.835 / 0.789 → 0.836–0.838 / 0.788; band per-query unchanged (0.853 / 0.745);
-  - viruses: fine AUC 0.881 / 0.594 → 0.882–0.884 / 0.595–0.599; band per-query close 0.912 → 0.906, related 0.735 → 0.731
-    (17 / 27 queries); β = 0.1 is the same within 0.002.
-  - Exact beats post-hoc by ≤ 0.002 AUC. Post-hoc equals exact from 8 kbp up (mean per-value difference ≤ 0.0004, against 0.003–0.009
-    at 500 bp–2 kbp), so a re-ingest for soft edges buys nothing.
-  - *Carry* (the author's version): window n starts from a fraction a of what window n−1 ended with, recursively, so memory fades
-    as aᵏ. It depends only on window totals, so stored windows give it exactly, as an ingest would. At a = 0.25: bacteria fine close
-    0.835 → 0.839, viruses fine close 0.881 → 0.885 and family 0.594 → 0.603, but viral band per-query close 0.912 → 0.897
-    (related 0.735 → 0.726). a = 0.5 goes further both ways (+0.006 / −0.015); carrying window n−1 alone is the same.
-  - **No-go** by the rules fixed before the run (carry: a gain ≥ 0.005 with no drop over 0.005). Every variant trades a little
-    all-pairs AUC for a loss on the length-band ranking that find-similar uses. Bundled corpora only (13 / 17 band queries), the
-    catalogue wasn't run. Don't retry window blending without a new idea.
-  - *Why so small* (`CarryDiagnostics`, 2.5 min). The formula passes a hand-computed toy check. Carry at a = 0.25 moves window values
-    by 0.015 on average (window x sd 0.09) and raises pair scores by 0.01–0.02. But it raises every pair alike: Spearman of pair scores
-    against today's is 0.9998 (bacteria) and 0.998 (viruses), so AUC barely moves. Even a = 0.9 (values moved 0.053) keeps 0.997 /
-    0.966 (AUC +0.012 / −0.003). The literal "add a of the previous value" form (v = m + a·v₋₁) lowers every score by about 0.04 but
-    keeps the order (0.9998 / 0.998). Blending works on a genome's own window-to-window noise; the order of pairs comes from what
-    differs between genomes, mostly composition (1 − `Compare` vs |ΔGC|: Spearman 0.993), which blending keeps.
-- **Markov chain over windows** (W2, 2026-11-24, `WindowMarkovBenchmark`, 40 s; no CSV kept). Each 500 bp window is a state (27:
-  three bins per axis; 8: halves). A genome is its window-to-window transitions, both strands, compared by Jensen–Shannon. 30 bundled
-  bacteria, 435 pairs, 8 same-genus and 105 same-phylum positives. Viruses (8–80 windows) and genes (3–6) have too few windows for
-  a transition matrix.
-  - **27 states, the rule's arm: no-go.** Markov 0.836 / 0.786 against `Compare` 0.835 / 0.789 (+0.001 at best, rule +0.01).
-    Order carries a little: the same chain over shuffled windows gets 0.827 / 0.772 (+0.014).
-  - Context arms, not tested by the rule, against `Compare` with 95% genome-bootstrap intervals:
-    - Markov with 8 states: close +0.040 (−0.027 to +0.139);
-    - composition-removed order, 27 states: close +0.040 (−0.007 to +0.114);
-    - composition-removed order, 8 states: related +0.046 (−0.027 to +0.104).
-    All include 0, and GC alone (+0.016) and log ρ\* (+0.015 / +0.025) land in the same range. Twenty comparisons on 8 close
-    positives can't tell these apart.
+- **Soft window edges and carry: no-go** (W1, 2026-11-24, `SoftEdgeWindowBenchmark`, `CarryDiagnostics`; no CSV kept). Cross-fading
+  each window with its neighbours (β = 0.1 / 0.25 of W), or carrying a fraction a of the previous window into the next (the author's
+  version, a = 0.1–0.5), raises all-pairs AUC by ≤ 0.006 but lowers viral length-band ranking, find-similar's metric, by 0.006–0.015.
+  Blending raises every pair alike (Spearman 0.998–0.9998 against today's pair scores): the order of pairs comes from composition,
+  which blending keeps. From stored windows it is within 0.002 of a build from DNA, so no re-ingest is ever needed for it. Don't retry
+  window blending without a new idea.
+- **Markov chain over windows: no-go** (W2, 2026-11-24, `WindowMarkovBenchmark`; no CSV kept). 27 window states, transitions on both
+  strands, Jensen–Shannon, 30 bundled bacteria: 0.836 / 0.786 against `Compare`'s 0.835 / 0.789 (rule +0.01). Window order is worth
+  +0.014 over shuffled windows. The 8-state and composition-removed arms reach +0.04, with intervals including 0 (8 close pairs).
+  Viruses (8–80 windows) and genes (3–6) have too few windows for a transition matrix.
 
 ## 2. Gene profile and protein search (Paper A, gene part)
 
@@ -186,137 +171,51 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   563 KB, protein 4-mers 116 KB. The built reader (`GenBank` in Core, scratch `gbff_core.cs`) gives the same counts, 4,136 genes of 50 aa
   and up, all named, in 1.4–1.6 s. Check 2, row-level security (migration 0029) against protein search's bucket read as `sequence_app`,
   inside PostgreSQL, 8 alternating rounds: with it 598 / 704 ms (bucket 0 / buckets 10–12), without 627 / 728 ms; no cost (stop: 5%).
-- **Predicted genes don't stand in for annotated ones: the start codon decides** (2026-12-11, `gene_finding_check.cs`, local; no CSV
-  kept). Target: the 2,869 BV-BRC viruses with no CDS (`no_cds`). Sample: 40 annotated BV-BRC genomes drawn by the smallest
-  md5(accession ‖ 20261211): 20 viruses at 20–100 kbp, 5 at 5–20 kbp, 5 under 5 kbp, 8 bacteria, 2 archaea; 34,452 PATRIC genes, and
-  3,980 PATRIC proteins searched (up to 250 per genome). Scoring is ProteinSearch's (candidate rule, codon `Score`), against a pool of
-  the sample's genes. Rules fixed before the run, in the card.
-  - *Check A, a wrong start* (pool: every PATRIC gene; only the query's own gene moved). Right gene first:
-    - true start 98.6% (or tied 99.9%; viruses 98.8%);
-    - next in-frame start downstream (median 15 codons) **55.6%**;
-    - next start upstream (median 9 codons) **65.5%**;
-    - 50–99 aa: 36.5% / 38.4%; 500+ aa: 67.8% / 82.5%.
+- **Predicted genes don't stand in for annotated ones: the start codon decides** (2026-12-11, `gene_finding_check.cs`; no CSV kept;
+  40 annotated BV-BRC genomes, 3,980 proteins searched against their genes).
+  - *Check A, a wrong start:* moving a gene to its next in-frame start (a median 15 codons downstream, 9 upstream) drops right gene
+    first from 98.6% to 55.6% / 65.5% (50–99 aa: 36.5% / 38.4%). This sizes Paper A's "whole genes from the start codon" limit. Most
+    of the loss is the ±10% length band, not the windows ("Why moved starts are lost", under "Every-start translation layers" below).
+  - *Check B, predicted layers:* Prodigal 2.6.3 gives 89.4% right gene first (viruses 79.0%, bacteria 96.0%, archaea 90.0%; rule 90% on
+    viruses). A logistic ORF classifier on the 27 window means (± position 3, ln length) finds 82–84% of stops (rule 95%) and puts the
+    right gene first for 64%. PATRIC is itself a prediction, so a start that disagrees with it isn't proven wrong; but a query that comes
+    from some annotation loses the hit either way.
+- **Our own start pickers for bacteria and phages: none reaches Prodigal** (2026-12-11 to 12-22, `gene_finding_check.cs` with `--starts`,
+  `--l41`, `--residue-pattern`, `--homology-starts`, `--start-signals`, `--start-model` and `--unified-starts [--chase]`; no CSV kept). The
+  share of PATRIC's starts picked on half B of the 40 genomes, and of 2,832 starts confirmed by N-terminal sequencing in five genomes
+  (the StartLink authors' sets, read into memory):
 
-    The rule (≥ 5 points lost) fires: windows anchored at the start make a moved start a different gene. This sizes the "whole genes
-    from the start codon" limit for Paper A.
-  - *Check B, predicted layers* (half B, alternating within each stratum: 14 viruses, 4 bacteria, 1 archaeon; 13,712 genes, 1,907
-    queries). PATRIC stops found / same start / extra per gene / right gene first:
+  | Picker | Half B | Lab-confirmed (5 genomes) |
+  |---|---|---|
+  | Longest ORF | 60.1% | 59.5% |
+  | W: window 1 against the rest (the 5′ AT-rich start ramp, z₁ trend +0.48 sd) | 25.7% | |
+  | C: the DNA start region (SD match and spacer, start codon, AT, place among candidates) | 76.4% | |
+  | W + C / W41 + C (the 14 added) | 77.4% / 77.6% | |
+  | C + the 14's hydrophobic N-terminus (LVIMC curvature +0.38 sd) | 77.0–77.2% | |
+  | C + SD duplex energy + fold (RNAfold ±30 nt) | viruses 80.4%, bacteria 82.1% | 79.9% |
+  | … + a coding model between starts / + a simulated ribosome | viruses 81.6% / 80.5% | 79.2% / 80.2% |
+  | Catalogue homology, best score (species / genus removed) | 83.8% / 77.4% | |
+  | Unified self-trained model (SD and Kozak as one mechanism, EM, no labels) | viruses 75.2%, bacteria 86.1% | **87.2%** |
+  | Prodigal | 96.0% (genes whose stop it found) | **94.8%** |
 
-    | Arm | Stops found | Same start | Extra per gene | Right gene first |
-    |---|---|---|---|---|
-    | PATRIC itself (sanity) | 100% | 100% | 0 | 98.2% |
-    | Prodigal 2.6.3 (viruses `-p meta`, else single, `-c`) | 97.6% | 94.9% | 0.010 | **89.4%** (viruses **79.0%**, bacteria 96.0%, archaea 90.0%) |
-    | Z2: logistic, 27 window means + position 3 + ln length | 84.1% | 51.0% | 0.153 | 64.5% |
-    | Z1: the 27 + ln length | 82.4% | 50.1% | 0.157 | 63.5% |
-    | GC + ln length | 43.4% | 24.9% | 0.119 | 34.6% |
-
-    The classifiers' cut was set on half A at 0.10 extra per gene; on half B they gave 0.15.
-  - Prodigal on all 30 viruses: stop 92.1%, start too 80.9% (bacteria 98.1% / 95.5%, archaea 93.5% / 91.8%).
-  - **Both routes stop by their rules:**
-    - Prodigal gives 79.0% < 90% on viruses (the target). Its losses are mostly starts, as Check A predicts;
-    - our classifier finds 84.1% < 95% of stops and is 25 points under Prodigal.
-    - Z1 is within 1 point of Z2, so the 27 numbers carry nearly all the coding signal a window mean can give. Choosing the start is
-      what such a classifier lacks.
-  - Caveat: PATRIC is itself a prediction, not a verified truth, so a start that disagrees with it isn't proven wrong. But a protein
-    query comes from some annotation, and any disagreement costs it the hit.
-  - Prodigal ran from the v2.6.3 source built on Alpine (musl). That build garbles GFF's attribute column, so `-c` replaced the
-    `partial=` filter.
-- **Every annotated gene's first window carries the start ramp; it doesn't pick the start** (2026-12-11, `gene_finding_check.cs
-  --starts`, same 40 genomes; no CSV kept). Rules from the card, fixed before.
-  - *The pattern:* each window minus its gene's own mean, in sd of that number. On 28,712 bacterial and archaeal genes of 50–499 aa,
-    window 1 stands out on codon position 1:
-    - z₁ trend +0.48 sd, z₁ curvature −0.44 (t = 92 / −87): GC (z) low at the very start, rising within the first window, so
-      AT-rich 5' codons;
-    - y₁ trend −0.40 and curvature +0.35 (amino bases A/C at position 1 early);
-    - x₂ mean −0.24 (position 2 pyrimidine-leaning in window 1);
-    - windows 2–5 within ±0.16.
-  - The same numbers and signs hold in viruses (1,361 genes: z₁ trend +0.52, curvature −0.47, y₁ trend −0.40). Genes of 500+ aa show
-    it weaker (z₁ curvature −0.31, t = −24), diluted in 333-base windows.
-  - This is the known 5' AT-rich, N-terminal codon bias, and the stored profile already holds it: it is window 1's trend and
-    curvature.
-  - *Start picking* (11,197 genes, 181,714 candidate in-frame starts, median 12 per gene; logistic on half A; on half B, share of
-    PATRIC's start picked):
-
-    | Arm | All | Bacteria | Viruses | Archaea |
-    |---|---|---|---|---|
-    | Longest ORF | 60.1% | 64.1% | 58.4% | 46.4% |
-    | W: window order (window 1 minus the rest, 27 numbers) | 25.7% | 22.2% | 43.8% | 26.8% |
-    | C: start region from the DNA (Shine-Dalgarno match to AGGAGG and spacer, start codon, AT upstream and in codons 2–11, place among candidates) | 76.4% | 79.6% | 79.5% | 62.9% |
-    | W + C | 77.4% | 80.0% | 81.0% | 65.3% |
-    | Prodigal (genes whose stop it found) | 96.0% | 97.6% | 83.3% | 97.6% |
-
-    W is a property of every real start's neighbourhood: a moved start keeps most of the ramp, so W can't tell the candidates apart.
-    It adds 1 point to C. Rule (W under Prodigal → no usable start clue) fires. Prodigal's per-genome training beats a pooled model by
-    16 points in bacteria.
-  - *Viral genes Prodigal misses* (all 30 viruses): 117 of 1,480 (7.9%), 113 of them in phages of 20+ kbp and 87 of 50–99 aa. 93 have
-    neither a same-strand Prodigal call nor an overlapping PATRIC gene. One phage (3028139.3) holds 30. These are short phage genes
-    that Prodigal's length penalty drops, not RNA viruses (the guess in the card was wrong).
-  - *Several starts per predicted gene* (Prodigal's plus W+C's two best others, 2.9 versions per gene; the best version counts):
-
-    | | Right gene first, before | After |
-    |---|---|---|
-    | Viruses | 79.0% | **85.2%** |
-    | Bacteria | 96.0% | 96.6% |
-    | Archaea | 90.0% | 92.0% |
-    | All | 89.4% | 92.1% |
-
-    Same start somewhere among the versions: viruses 73.8% → 85.7%. One re-picked start instead is worse (viruses 75.6%, all 81.8%).
-    The +5-point rule passes for several starts, but viruses stay under 90%, so predicted layers stay stopped. What's left on viruses:
-    starts that none of the three versions has (about 14%), and the short genes missed.
-- **L41 doesn't predict genes either** (2026-12-21, `gene_finding_check.cs --l41` and `--starts --l41`, the same 40 genomes and halves;
-  no CSV kept). Every 2026-12-11 number above reproduced exactly. Rules fixed before the run: an L arm needs ≥ 95% of stops and right
-  gene first within 3 points of Prodigal; W41+C needs ≥ 90% of starts (and +2 over W+C for the 14 to count).
-
-  | Arm (half B) | Stops found | Right gene first (codon / residue scorer) | PATRIC start picked |
-  |---|---|---|---|
-  | Prodigal | 97.6% | 89.4% / 89.3% (viruses 79.0% / 78.8%) | 96.0% (stops it found) |
-  | Z2: 27 + position 3 + ln length | 84.1% | 64.5% / 64.5% | |
-  | L1: 41 window means + ln length | 84.5% | 63.9% / 63.9% | |
-  | L2: 41 + position 3 + ln length | 86.2% | 65.2% / 65.2% | |
-  | W+C (27, from 2026-12-11) | | | 77.4% |
-  | W41 / W41+C | | | 26.0% / 77.6% |
-
-  Both rules fire: the 14 add 2.1 points of stops (L1 over Z1, L2 over Z2) and 0.2 of starts. They describe the protein, and a moved
-  start changes only its first window. On a pool of 19 genomes the residue scorer gives every classifier arm the same right-gene-first
-  share as the codon scorer.
-- **The 14 have a start pattern, but it doesn't pick the start** (2026-12-21, `gene_finding_check.cs --residue-pattern`, the author's
-  idea: find the 14's pattern, then use it to choose the start; same genes and halves, 181,714 candidate starts; no CSV kept).
-  - *Pattern:* window 1 of annotated genes is hydrophobic at its very start: LVIMC curvature +0.38 sd, trend −0.34, mean +0.25
-    (t = 73 / −63 / 50, bacteria and archaea, 50–499 aa). Viruses are the same (+0.50 / −0.42 / +0.30). EDNQ (acidic and amide) is
-    low (−0.14). The helix and strand moments show nothing (|t| ≤ 1.1). It's the hydrophobic N-terminus, the protein side of the 27's
-    AT-rich start ramp.
-  - *True start against its neighbours* (paired AUC on half B, direction from half A). The best number against the next start up- or
-    downstream is the lead's most hydrophobic 11-residue stretch, at **0.556** (rule 0.65). Against every start of the ORF, the best is
-    w1 LVIMC curvature at 0.603. The next start upstream does look like translated non-coding DNA (KRH share +0.60 sd, hydropathy
-    −0.32), but it lies a median 9 codons away, so its first 30 residues are mostly the true protein's.
-  - *Pickers* (PATRIC's start picked, half B, all): C 76.4%; C+lead **77.0%**; C+lead+w1 14 **77.2%** (rule +3 for a card, under +2
-    stops); W41+C 77.6%. "Predict the 14, then match" templates pick 15.2% (lead) and 25.8% (w1 14), under the longest ORF's 60.1%:
-    every start of a real gene sits close to the expected profile.
-  - Stopped by both rules. Like the 27's ramp, the pattern describes the neighbourhood of every real start, not the start itself.
-- **Picking the start by catalogue homology helps only with a same-genus relative; the protein null turned out to be broken**
-  (2026-12-21, `gene_finding_check.cs --homology-starts`, the author's idea: find the protein first, then build the gene). Every
-  candidate start of 1,157 half-B genes (up to 100 per genome, 15,042 starts) was searched against the local residue layer, as
-  protein search compares it, with the genome's own species (tier 1) or genus (tier 2) left out. One pass over 983,014 rows took
-  121 min. No CSV kept.
-  - *Rules fixed before the run:* on covered genes (some start with a hit at E ≤ 0.01), homology must pick ≥ C + 3 points of
-    PATRIC's starts. A card for a combined route needs ≥ 90% on covered genes and ≥ 50% of viral genes covered.
-  - *The rules couldn't be applied:* coverage came out 0.0% and the median E at PATRIC's start was 10^6.3. The protein null is
-    degenerate. Since W3b (2026-11-25), `Score` has been 1 − a mean whitened distance, which is negative for almost every pair, while
-    `ProteinScoreNull`'s grid covers 0 to 1. In the stored nulls ("3" codon, "4", "5" residue), all 3.1 billion pairs fall in bin 0,
-    so any hit scoring under 0.0005 gets p ≈ 1, and anything above gets the bound 1/(N+1). The p and E on protein-search hits have
-    meant nothing since then (`docs/platform/README.md`, Open work).
-  - *Best score as the picker, all genes* (PATRIC's start picked, half B):
-
-    | | longest ORF | C | homology, species removed | homology, genus removed |
-    |---|---|---|---|---|
-    | virus (657) | 58.4% | 79.5% | **88.4%** | 79.5% |
-    | bacterium (400) | 65.0% | 79.2% | 76.7% | 76.2% |
-    | archaeon (100) | 43.0% | 59.0% | 81.0% | 69.0% |
-    | all (1,157) | 59.4% | 77.6% | **83.8%** | 77.4% |
-
-  - Homology picks better starts than the DNA start region C only while a relative from the same genus is in the catalogue:
-    +6.2 points overall and +8.9 on viruses. Without one, the gain is gone (−0.2). Even the better tier stays under 90%.
-    Bacteria lose in both tiers.
+  - Every arm failed its rule, fixed before its run. The start ramp and the 14's pattern describe the neighbourhood of every real start,
+    so they can't tell the candidates apart. With L41 the ORF classifier finds 86.2% of stops and 65.2% right gene first (the 27:
+    84.1% / 64.5%).
+  - Real starts do stand out: an SD at spacer 5–10 with ΔG ≤ −5 at 74% of viral and 62% of bacterial starts, against 30% / 28% of other
+    candidates, and less folded RNA (viruses −10.1 against −15.4 kcal/mol). But they add only 1–3 points, and a host-genus model (83.3%)
+    doesn't beat a pooled one (85.8%) on the same phage genes.
+  - Homology picks better starts only while a same-genus relative is stored. Rerun with the fixed protein null, it beats Prodigal on the
+    viral genes that have a relative outside their genus (90.3% against 79.5%), but only 45.4% have one, so the combined route gives
+    76.6% (rule 90%). The first run found the protein null degenerate (next entry).
+  - **Prodigal picks 88–98% of the lab-confirmed starts**, so its lead over PATRIC's labels is real, not self-agreement. The unified model
+    is our best: +7 points over C + SD + fold + binding, the first to beat Prodigal on viruses (75.2% against 73.8%), and it reads each
+    genome's mode (SD weight 77% in E. coli, 35–39% in the two leaderless haloarchaea, 53% in M. tuberculosis). A per-genome length
+    model and neighbour calls change it by ≤ 0.4, all negative. Untested: Prodigal's per-genome table of RBS motifs against spacer bins,
+    which a model of independent positions can't hold.
+  - On eukaryotic RNA viruses the unified model fails (41.2% against Prodigal meta's 69.1%): a median of 6 training ORFs per genome.
+    Its exploratory arm, the first ATG in a Kozak context, reached 82.4% on those 68 genes, which led to the scanning check below.
+  - Several starts per predicted gene (Prodigal's plus W + C's two best) lift viral right gene first from 79.0% to 85.2%. Prodigal's
+    viral misses are short phage genes (87 of 117 at 50–99 aa).
 - **The protein null's real score range: homologs separate, the grid was wrong** (2026-12-21, `protein_null_range_check.cs`, the card
   "fix the protein null"; read-only; 390 BV-BRC proteins with a family, 15 per bucket; 1.56 billion other-family pairs per layer on a
   grid from −40 to 1 in steps of 0.005; 9 min; no CSV kept).
@@ -329,133 +228,6 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     1/(N+1), and E = p × genes scored ≈ 1 / (proteins in the bucket's sample). Here that's 1/15. In the stored null (30 per bucket)
     it's about 0.03. So a corrected E reads "< 0.03" for nearly every homolog. Going lower needs a much bigger sample or a fitted tail.
   - Rule (fixed before the run; stop if most buckets' median homolog misses p ≤ 0.01): **0 of 52 buckets miss. Fix the grid.**
-- **Starts by catalogue homology, rerun with the fixed null: better than Prodigal on viral genes that have a relative, but too few
-  have one** (2026-12-21, `gene_finding_check.cs --homology-starts`, the same 1,157 half-B genes, 15,042 candidate starts; 120 min; the
-  per-candidate scores are kept in the scratchpad only).
-  - *Rules fixed before the run* (genus removed). Covered = some start has a hit at E ≤ 0.1, and the picker takes the lowest E.
-    - On covered viral genes: ≥ 90% and ≥ Prodigal + 3.
-    - The combined route (Prodigal's start, homology's where covered): ≥ 90% of viral starts, ≥ Prodigal + 5, ≥ 50% covered.
-  - *PATRIC's start picked, genus removed:*
-
-    | | Covered | Homology, lowest E (covered) | Homology, best score (covered) | Prodigal (covered) | Prodigal (all) | Combined (all) |
-    |---|---|---|---|---|---|---|
-    | Viruses (657) | 45.4% | 85.6% | **90.3%** | 79.5% | 73.8% | 76.6% |
-    | Bacteria (400) | 16.3% | 83.1% | 86.2% | 98.5% | 94.8% | 92.2% |
-    | Archaea (100) | 20.0% | 65.0% | 80.0% | 95.0% | 94.0% | 88.0% |
-
-    With only the species removed, 84.2% of viral genes are covered, and homology by best score picks 92.8% of their starts.
-  - **Both rules fail:** covered viral 85.6% (+6.1 over Prodigal, rule 90%); combined 76.6% (+2.8, coverage 45.4%).
-  - Exploratory, picker chosen after the run: best score where covered, else Prodigal, gives 78.5% on viral genes (Prodigal 73.8%).
-    This is the first signal that beats Prodigal on viral starts, but only where a relative from another genus is stored. Bacteria and
-    archaea should keep Prodigal's starts.
-  - Prodigal's start counts as wrong here when Prodigal has no gene on PATRIC's stop, so its viral 73.8% is below the 83.3% of
-    2026-12-11, which counted only genes whose stop it found.
-- **The ribosome's clues: the Shine-Dalgarno sequence and an open fold mark real starts, but they add only 1–3 points** (2026-12-21,
-  `gene_finding_check.cs --start-signals`, the author's questions; the same 181,714 candidates; RNAfold 2.6.4 for 754,393 windows in 6.8
-  min; 11 min in all). Shine-Dalgarno (SD) = the best ungapped duplex of the 22 nt upstream with the 16S rRNA 3' end (Turner 2004 stacks).
-  - *At PATRIC's starts* against the other candidates:
-
-    | | ATG / GTG / TTG | SD ΔG, spacer 5–10 (median) | SD ΔG ≤ −5 | Fold ±30 nt (median) |
-    |---|---|---|---|---|
-    | Viruses (1,480) | 91 / 7 / 2% | −8.6 vs −3.5 | 74% vs 30% | −10.1 vs −15.4 |
-    | Bacteria (7,717) | 89 / 7 / 4% | −7.6 vs −3.5 | 62% vs 28% | −6.8 vs −13.8 |
-    | Archaea (2,000) | 82 / 17 / 1% | −4.4 vs −3.7 | 41% vs 32% | −15.2 vs −19.8 |
-
-    Real starts carry a Shine-Dalgarno sequence at the right spacing far more often than other candidates, and they sit in markedly
-    less folded RNA. Both differ in every kind. These archaea barely use an SD.
-  - *Start picking* (half B, PATRIC's start picked):
-    - C: viruses 79.5%, bacteria 79.6%, archaea 62.9%.
-    - C+SD: 81.1 / 80.9 / 63.9%.
-    - C+SD+fold: 80.4 / 82.1 / 66.5%.
-    - Per genome, fitted on half the genome's own genes (a ceiling): bacteria 86.4%, archaea 74.2%, viruses 75.5% (too few genes to fit).
-    - Host model: C+SD+fold fitted on 2 genomes of the host genus (6 phages, 366 genes): 83.3%, against the pooled 85.8% on the same
-      genes.
-    - Prodigal: 73.8 / 95.4 / 95.6%.
-  - Rule (fixed before the run; the best deployable arm must pick ≥ 85% of viral starts): pooled 80.4%, host model 83.3%.
-    **Dropped.** The host's ribosome model doesn't beat a pooled one.
-  - Even fitted on a genome's own genes, these clues stay 9 points under Prodigal in bacteria (86.4% vs 95.4%). So Prodigal's lead isn't
-    only per-genome training. A likely missing piece is the coding score of the stretch between two candidate starts, which Prodigal
-    weighs (unchecked).
-- **The coding model between starts and a simulated ribosome both fail; Prodigal is right on starts confirmed in the lab** (2026-12-22,
-  `gene_finding_check.cs --start-model`, the author: "build both, then decide which branch to take"; 14 min).
-  - *Arms:*
-    - Coding: each genome's own hexamer coding model, learned from its long ORFs without annotation. Per candidate, the log-odds from it
-      to the most downstream candidate, plus means over 20 codons after it and 12 before.
-    - Binding: RBS-Calculator form, with constants as recalled. RNAcofold of the 35 nt upstream with the 16S tail ACCUCCUUA, plus RNAfold
-      of what lies downstream of the ribosome's footprint, minus RNAfold of the ±35 nt; then the start codon's and the spacer's energies.
-      The first run let the tail pair anywhere in the ±35 nt and gave "binding alone" 31% on E. coli; this corrected run gives 69%.
-    - The test sets: the 40-genome half B (PATRIC's starts), and the StartLink authors' starts confirmed by N-terminal sequencing
-      (github.com/gatech-genemark/StartLink-exp, read into memory; 2,832 genes in five genomes, median 17 candidates per gene).
-  - *Starts picked:*
-
-    | | Viruses (PATRIC) | Bacteria (PATRIC) | E. coli (confirmed) | M. tuberculosis | H. salinarum | All 5 confirmed |
-    |---|---|---|---|---|---|---|
-    | C+SD+fold | 80.4% | 82.1% | 86.2% | 74.2% | 73.2% | 79.9% |
-    | + coding | 81.6% | 80.6% | 83.4% | 74.0% | 75.0% | 79.2% |
-    | + binding | 80.5% | 81.9% | 86.7% | 75.6% | 72.3% | 80.2% |
-    | Coding alone | 59.8% | 61.9% | 71.9% | 72.3% | 77.8% | 74.6% |
-    | Binding alone (unfitted) | 60.3% | 53.1% | 69.3% | 34.7% | 30.0% | 48.0% |
-    | Prodigal | 73.8% | 95.4% | 97.7% | 88.4% | 97.2% | 94.8% |
-    | NCBI annotation | – | – | 100% | 100% | 99.8% | 99.2% |
-
-  - Rules (fixed before the run, on the fitted arms): (1) viral ≥ 85% and ≥ C+SD+fold + 3; (2) E. coli confirmed ≥ C+SD+fold + 3 and
-    ≥ Prodigal − 3. Coding: 81.6% / 83.4%; binding: 80.5% / 86.7%. **Both fail both rules.**
-  - **Prodigal's lead is real.** It picks 88–98% of starts confirmed in the lab, so its 95% against PATRIC wasn't self-agreement.
-    NCBI's 99% isn't independent: its annotation was curated with these same lab data.
-  - The simulated ribosome alone reaches 69% in E. coli and 35% or less in the two archaea, which mostly start without an SD. In
-    the fitted model it adds 0.5 points over the SD duplex and fold it largely repeats.
-  - The coding model alone is the best of our arms in the archaea (78–86%), and helps nowhere else.
-  - Our own start picking stays about 15 points under Prodigal in bacteria and archaea, with or without these two.
-- **One self-trained start model for every kind: 87.2% of the lab-confirmed starts, and it reads each genome's mode correctly, but it
-  fails on eukaryotic viruses** (2026-12-22, `gene_finding_check.cs --unified-starts`, the author: "one mechanism for all kinds of DNA,
-  not only bacteria and phages"; 8,274 judged genes, 10,300 training ORFs, 391,434 start sites, RNAfold 322,307 windows in 15.1 min;
-  26 min). Shine-Dalgarno (SD) and Kozak are one mechanism with two arrival steps and a shared choosing step, so the model is
-  `coding + log Σ_m π_m · P_m(start)`: two arrival components per genome, over one shared discrete description of a start (the bases
-  at −30..+14, so Kozak's −3/+4 and a leaderless upstream box both fall in it; the start codon; the SD duplex and its spacer; the fold
-  of ±30 nt; the distance to the nearest upstream stop; the start's place among the ORF's starts; its distance from the strand's 5′ end).
-  **No annotation is used:** each genome starts from its own long coding ORFs and runs EM until its picks stop changing; genomes with
-  under 300 training ORFs borrow their group's counts.
-  - *Starts picked:*
-
-    | | Half B viruses | Half B bacteria | Half B archaea | E. coli (confirmed) | All 5 confirmed | Eukaryotic RNA viruses |
-    |---|---|---|---|---|---|---|
-    | Longest ORF | 58.4% | 63.3% | 51.3% | 64.2% | 59.5% | 73.5% |
-    | Coding alone | 59.8% | 65.4% | 76.8% | 74.2% | 73.5% | 35.3% |
-    | First ATG in a Kozak context | 68.9% | 56.1% | 61.5% | 60.4% | 57.0% | **82.4%** |
-    | **Unified** | **75.2%** | 86.1% | 80.2% | 92.4% | **87.2%** | 41.2% |
-    | Prodigal | 73.8% | 94.6% | 95.5% | 97.7% | 94.8% | 69.1% |
-
-  - Rules (fixed before the run): stage 1 ≥ 86% of the confirmed starts to go on and ≥ 91.8% (Prodigal − 3) for a card: **87.2%, so it
-    goes on without a card.** Stage 2 ≥ 90% and ≥ Prodigal meta + 5 on eukaryotic RNA viruses: **41.2% vs 69.1%, fail.**
-  - **It is the best start picker we have built: +7 points on the confirmed starts over C+SD+fold+binding (80.2%), and the first to beat
-    Prodigal on viruses (75.2% vs 73.8%).** Self-training without labels also beat training on labels (86.4% in bacteria, 2026-12-21).
-  - **The mode detection works.** The SD component's weight per genome: E. coli 77%, R. denitrificans 61%, M. tuberculosis 53%,
-    H. salinarum 39%, N. pharaonis 35% — the two haloarchaea are the known leaderless genomes, and M. tuberculosis the known mixture.
-    Where the SD weight is low, the coding model alone is the strongest single arm (76.8% in half B's archaea, 86.3% in N. pharaonis).
-  - **Why stage 2 fails:** these genomes are 1.5–32 kbp, giving a median of 6 training ORFs each, so almost nothing is learned and the
-    coding term, worth 35.3% alone, misleads. Pooling gave every one of them the same 25% SD weight.
-  - *Exploratory* (an arm not named in the rule): the scanning rule **first ATG in a Kozak context reaches 82.4% on eukaryotic RNA
-    viruses, over Prodigal meta's 69.1% and the longest ORF's 73.5%**, and it needs no training at all. For a card it would need its own
-    rule and a larger sample than 68 genes.
-  - Within one ORF's candidates, "first from the 5′ end" is always the most upstream start, so that arm equals the longest ORF exactly;
-    only the Kozak context tells them apart.
-  - **Chasing the remaining 7.6 points failed: neither piece is worth anything** (`--unified-starts --chase`, the author: "then lets
-    chase the 7.6 points"; 31 min). The two pieces Prodigal has and this model lacked, each fitted alone and together: "+ length" bins the
-    gene's length in codons against the quantiles of the genome's own long ORFs; "+ neighbour" bins how the start sits against the nearest
-    gene called upstream on its strand in pass 1 (gap over 50 nt, gap, short overlap as in an ATGA, deep overlap), which is what calling a
-    whole genome at once buys over one ORF at a time.
-
-    | Confirmed starts | unified | + length | + neighbour | + both | Prodigal |
-    |---|---|---|---|---|---|
-    | All 5 genomes | **87.2%** | 86.9% | 87.1% | 86.8% | 94.8% |
-    | E. coli | 92.4% | 92.4% | 92.4% | 92.4% | 97.7% |
-    | Half B, all kinds | 83.9% | 83.8% | 83.8% | 83.7% | 93.1% |
-
-    Every difference is within ±0.4 points and all three are slightly negative, so the gap to Prodigal is neither the gene-length
-    distribution nor the neighbouring gene. The guess behind this run was wrong.
-  - The best remaining hypothesis, untested: the model treats the upstream positions as independent (naive Bayes), which cannot represent
-    a contiguous motif that moves, such as an SD at a variable spacing. The thermodynamic SD energy only partly stands in for it; Prodigal
-    instead learns a table of RBS motif strings against spacer bins, per genome.
 - **Scanning picks eukaryotic viral starts, but the Kozak context filter hurts: the plain first ATG wins at 92.7% against Prodigal's
   72.4%** (2026-12-22, `gene_finding_check.cs --kozak-scan`, the author: "first give the Kozak scanning rule its own proper check";
   200 BV-BRC genomes of eukaryote-infecting RNA virus families with a codon gene layer, 505 genes, 24,861 in-frame starts, median 21 per
@@ -510,249 +282,197 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - **Extra predictions barely hurt retrieval:** every ORF, at 5.45 extra genes per real one, still gives the best right gene first
     (95.7%), because a spurious gene rarely outscores the real one. A permissive layer retrieves better and browses worse, so how strict to
     be is a product choice, not an accuracy one.
-- **A translation layer: every ORF at every start finds orthologs better, but is 30× the rows; translated windows change nothing**
-  (2026-12-11, `translation_layer_check.cs`, the author's idea; no CSV kept). The script's scorer equals `ZCurveCodonProfile.Score`
-  exactly (largest difference 0 over 4,000 pairs).
-  - *Sets:*
-    - E. coli K-12 against O157:H7 Sakai, Shigella flexneri 2a, Salmonella LT2 and Klebsiella MGH 78578;
-    - 3 tailed-phage genus pairs (Ghunavirus, Rogunavirus, Hinxtonvirus);
-    - S. pombe against S. osmophilus;
-    - Cryptococcus neoformans H99 (6,857 of 7,073 genes spliced), own gene only.
-  - *Queries:* up to 300 annotated proteins of the first genome. Ortholog = the target gene sharing the most distinct amino-acid 5-mers
-    (≥ 0.3). A gene counts as found by any entry ending at its stop.
+- **How far an ORF rule could reach in eukaryotes: a fifth of the genes in a fungus or a plant, a fourteenth in an animal** (2026-12-23,
+  `eukaryote_intron_share.cs`, read-only over the stored gene layer, 9 s; no CSV kept). Stage 0 of the card asking whether the predicted
+  gene layer's rule can be one rule for all DNA. `GenePrediction` reads a gene as one ORF from its first in-frame ATG, so on a eukaryote it
+  can only find a gene with no intron; the stored gene list records how many bases each gene's introns leave out, so the single-exon share
+  of the 134 annotated eukaryotes' 2.33 M genes is the ceiling for any such rule.
 
-  | Arm | Entries per genome | Own gene first | Ortholog first |
-  |---|---|---|---|
-  | A1 annotated, codon (today) | bacteria 4,861 | 98.3%; phages 100%; S. pombe 98.7%; Cryptococcus 99.0% | bacteria 90.4%; phages 89.1%; yeast 92.4% |
-  | A2 annotated, translated (`QueryFromProtein` of the gene's protein) | same | same | 90.5% / 89.1% / 93.3% |
-  | O1 every ORF ≥ 50 aa at every ATG/GTG/TTG (ATG only in fungi), codon | bacteria 142,201 (29×, 18.5 MB against 623 kB); phages 816–1,382 (16–28×) | 98.3%; phages 97.9–100%; S. pombe 57.7%; Cryptococcus 3.7% | **95.0%**; phages **95.3%**; yeast 54.3% |
-  | O2 same, translated | same | same ± 0.3 | 94.8% / 95.3% / 54.3% |
-
-  - **(a) Translated windows: not adopted.** Ortholog first +0.2 points (CI +0.0 to +0.5; rule ≥ +3). Expected in hindsight: codon
-    positions 1 and 2 are fixed by the amino acid for 17 of 20, so the stored 27 numbers already are almost exactly the protein's own.
-    Only Leu, Arg and Ser differ.
-  - **(b) Every ORF at every start: accurate, too large.**
-    - In bacteria and phages, own gene first is unchanged with 29× more entries: the decoys don't outrank real genes.
-    - Ortholog first *rises* by 4.6 points (bacteria) and about 6 (phages). An ortholog's other starts absorb N-terminal differences
-      between the two genomes' genes, the start problem of `gene_finding_check.cs` seen from the annotated side.
-    - It fails the storage condition (≤ 10× today's rows): about 30× rows and bytes, and about 30× the rows a search reads. Extrapolated,
-      the catalogue would be about 280 GB against 9.3 GB.
-    - Eukaryotes: only intronless genes (S. pombe unspliced 168 / 172 first, spliced 5 / 128; Cryptococcus 3.7%), as expected.
-    - *Where the 29× comes from* (2026-12-15, a count on E. coli K-12 MG1655, same rule, 129,425 entries; scratch script, not kept).
-      It's two factors multiplied together: about 5× from frames and about 5.5× from starts.
-      - *ORFs:* 23,346 stop-to-stop ORFs of ≥ 50 aa across the 6 frames, against about 4,300 genes. 15,693 of them are 50–99 aa,
-        mostly in the wrong frame or on the wrong strand, and they average 1.9 starts each.
-      - *Starts:* ATG, GTG and TTG are 3 of the 64 codons, so a real gene has an in-frame start about every 21 codons. Starts per ORF
-        rise with length: 5.2 at 100–199 aa, 23 at 300–499 aa and 42 at ≥ 500 aa. The 2,148 ORFs of ≥ 300 aa, mostly real genes,
-        give 61,192 entries alone.
-      - *Windows:* 645,576 at every start against 116,613 for each ORF's longest form. Size per entry stays about 130 bytes, so bytes
-        follow the entry count.
-- **Near starts recover most of the every-start gain; cutting the query recovers enough of it with no storage** (2026-12-15,
-  `translation_layer_check.cs --near-starts`, card approved the same day; no CSV kept).
-  - *Sets:* the same E. coli set and 10 tailed-phage genus pairs; the first 3 pairs are the earlier run's.
-  - *Arms:*
-    - N*k*: annotated genes plus their *k* nearest in-frame ATG/GTG/TTG, upstream back to the previous stop, downstream keeping ≥ 50 aa.
-    - Q*k*: the annotated layer, with the query also searched cut at its first *k* inner Met. Each cut keeps its own candidate rule,
-      and a gene scores its best over the cuts.
-  - *Rules fixed before the run:*
-    - stop if no *k* ≤ 3 gains ≥ 3 points in both kinds, or own gene first drops more than 0.5;
-    - build Q instead if a Q arm reaches ⅔ of the best N arm's gain.
-
-  | Arm | Rows × today | Own first, bacteria / phages | Ortholog first, bacteria (861) | Phages (498) |
-  |---|---|---|---|---|
-  | A1 annotated (today) | 1.00 | 98.3% / 100% | 90.4% | 90.2% |
-  | N1 | 1.97 / 1.89 | same | +1.6 (CI +0.8 to +2.6) | +2.8 (+1.4 to +4.2) |
-  | N2 | 2.91 / 2.67 | same | +3.0 (+2.0 to +4.2) | +3.8 (+2.2 to +5.6) |
-  | N3 | 3.80 / 3.35 | same; phages 99.9% | +3.5 (+2.4 to +4.9) | +4.6 (+2.8 to +6.4) |
-  | Q1 | 1.00 | same; phages 99.9% | +1.6 (+0.8 to +2.6) | +2.8 (+1.4 to +4.4) |
-  | Q2 | 1.00 | same | +2.3 (+1.4 to +3.4) | +3.2 (+1.8 to +4.8) |
-  | Q3 | 1.00 | same | +2.4 (+1.5 to +3.5) | +3.2 (+1.8 to +4.8) |
-  | O1 every ORF, every start | 29.3 / 19.8 | 98.3% / 99.6% | +4.6 (+3.4 to +6.2) | +6.0 (+3.8 to +8.2) |
-
-  - *Attribution:* of the orthologs every-start ranks first and today's layer doesn't (bacteria 40, phages 32; 0 and 2 the other way),
-    the winning start is one of the 3 nearest in 62.5% / 56%, 4th–10th in 32.5% / 37.5%, farther in about 5%. It sits upstream in
-    40% / 47%, median 30–34 codons from the annotated start. Annotations of related genomes disagree on starts often and by a lot.
-  - *Verdict by the rules:* N2 and N3 pass (+3.0 / +3.8 and +3.5 / +4.6). Q3 reaches ⅔ of N3 in both kinds (2.4 ≥ 2.33; 3.2 ≥ 3.07),
-    so **Q is the one to build**: no rows added, 2 cuts give nearly all of it.
-  - Q's own gain in bacteria (+2.4) is under the +3 that N needed. Q only helps when the query is longer than its ortholog's
-    annotation: a protein can be cut but not extended at its front.
-- **Query cuts don't help across genera: stopped** (2026-12-15, gate A of the query-cuts card,
-  `ProteinMomentCreditBenchmark.QueryCutConfirmation`, 5.4 min; no CSV kept).
-  - *Corpus:* W3b's 64 genomes, one per genus, 304,890 genes. They were downloaded again by `codon_confirm_download.cs` (from 8fdb066,
-    reading `gene_profile_codon`), and the files were deleted after the run.
-  - *Queries:* 640 test queries, 380 of them with a homolog outside their own genus. 515 have at least one cut; the first cut falls at
-    residue 39 (median), 127 at the 90th percentile.
-  - *Sanity:* C, the protein alone, gives 66.1% homolog top-1, against W3b's 65.7% on 382 queries.
-  - *Result:* the rule needed Q2 ≥ +2 points with the CI above 0.
-
-    | Arm | Homolog top-1 (380) | Exact top-1 (640) |
-    |---|---|---|
-    | C protein alone | 66.1% | 98.4% |
-    | Q1 + 1 cut | +0.8 (CI −1.2 to +2.8) | +0.0 |
-    | **Q2 + 2 cuts** | **+0.3 (−2.1 to +2.6): stop** | +0.0 |
-    | Q2 with cuts inside the protein's band | −0.5 (−2.7 to +1.5) | +0.0 |
-
-    - By band, Q2 gains +1.5 to +1.9 at 100–499 aa and loses 4.6 at 500+ aa (CI −14.1 to +4.2).
-    - By group: bacteria +1.0, archaea −4.5, eukaryotes +6.7 (only 15 queries).
-  - *Reading (a hypothesis, not tested):* within a genus, orthologs differ mostly by where their annotation starts, and a cut lines
-    the starts up. Across genera, the differences are spread over the whole protein, and the extra forms give unrelated genes more
-    chances to outscore the homolog.
-  - Gate B (search time) wasn't run: with gate A stopped there's no build to time. Its script was written but deleted unrun.
-- **Filtering the every-start layer at ingest: no arm passes; the coding filter and the start score each cost more than they save**
-  (2026-12-15, `translation_layer_check.cs --filtered`, card approved the same day, 12 min; no CSV kept). The author's design: enumerate
-  every frame and every start in memory while the DNA is there, at ingest or upload, then store only what the filters keep.
-  - *Sets:* the near-starts run's, the same 300 queries each. Bacteria 861 ortholog cases, phages 498 (10 pairs).
-  - *Models,* each fitted on genomes outside the set it scores: 6 annotated bacteria of other orders (72,394 ORFs) for the E. coli set,
-    the other half of the phage pairs for each pair. Z1 = the 27 window means of the ORF's longest form + ln length; C = the DNA start
-    region (start codon, Shine-Dalgarno match and spacer, AT around the start, place among the ORF's starts). The coding cut was set to
-    keep 99% of the training genomes' annotated stops, which admits 0.98 extra ORFs per gene in bacteria, 1.5 in phages.
-  - *Rules fixed before the run:* ≤ 10× A1's rows, own gene first ≥ 95% in both kinds, and ortholog first ≥ A1 − 2 points per kind.
-
-  | Arm | Rows × A1, bacteria / phages | Annotated stops kept | At the annotated start | Own gene first, bacteria / phages | Ortholog first, bacteria | Phages |
-  |---|---|---|---|---|---|---|
-  | A1 annotated (today) | 1.00 | 100% | 100% | 98.3% / 100% | 90.4% | 90.2% |
-  | O1 every ORF, every start | 29.3 / 19.8 | 100% | 100% | 98.3% / 99.6% | +4.6 | +6.0 |
-  | L every ORF, longest form | 5.40 / 3.89 | 100% | 60.4% | 85.7% / 84.7% | −8.0 | −7.8 |
-  | F coding ORFs, every start | 21.9 / 16.6 | 97.1% | 97.1% | 95.3% / 98.6% | +3.7 | +5.8 |
-  | FL coding ORFs, longest form | 2.09 / 2.67 | 97.1% | 58.7% | 83.3% / 84.0% | −8.6 | −7.8 |
-  | FC1 coding ORFs, best start | 2.09 / 2.67 | 97.1% | 72.8% | 86.3% / 91.3% | −5.3 | −1.8 |
-  | **FC3 coding ORFs, 3 best starts** | **5.36 / 6.36** | 97.1% | 92.0% | **93.3%** / 98.4% | **+2.1** (CI +0.6 to +3.7) | **+4.8** |
-  | FC3m the 3 best distinct starts | 5.36 / 6.36 | 97.1% | 91.9% | 93.3% / 98.4% | +2.1 | +4.8 |
-  | Fm every start, near-duplicates merged | 21.7 / 16.5 | 97.1% | 97.0% | 95.3% / 98.6% | +3.7 | +5.8 |
-  | FS3 3 best starts, C refit per genome | 5.36 / 6.36 | 97.1% | 91.9% | 93.7% / 98.4% | +1.9 | +4.8 |
-
-  - **No arm passes.** The only ones under 10× rows (FC3, FC3m, FS3) give 93.3% own gene first in bacteria, 1.7 points under the rule;
-    the ones that keep accuracy (F, Fm) are 16–22× rows. The layer stays stopped.
-  - *Where the two filters' cost comes from:*
-    - The coding score is the cheaper one: dropping its ORFs loses 2.9% of annotated stops in bacteria, so every F arm's own gene first
-      is capped at 97.1%. But it only halves the layer (23,335 ORFs → 9,115), because the entries are concentrated in the long ORFs,
-      which are the real genes.
-    - The start score is what fails. The annotated start is C's best for 72.8% of bacterial genes and among its 3 best for 92.0%, against
-      the 96–98% the near-starts arms held by construction. Those 8% cost 5 points of own gene first, which is check A's
-      penalty for a moved start (33–43 points) applied to 8% of genes.
-  - *Merging near-duplicate starts does nothing:* 0.7% of F's rows (106,334 → 105,583), far under the 20% rule. Starts that are close
-    enough to merge are already few: alternative starts are a median 30 codons apart, and windows are anchored, so even 30 codons move
-    every window. It is not adopted.
-  - *Refitting the start score on each genome (FS3, the author's addition)* changes nothing against the pooled C: +0.4 points of own gene
-    first in bacteria, −0.3 of ortholog first. The refit ran on 2,000–3,000 ORFs of 300+ aa per bacterium; every phage fell back to the
-    pooled model (13–22 such ORFs, rule 100), which is why phage arms are identical. Prodigal's 16-point per-genome advantage doesn't
-    reproduce here with pseudo-labels, as opposed to its own iterative training.
-  - *Reading:* the every-start layer's gain is real but can't be bought cheaply, because the starts that help are not the ones a start
-    score can find. What C ranks highly is the start a careful annotator would also pick, which is the one A1 already has; what adds
-    ortholog first is the other starts, and keeping only 3 of them discards most.
-- **Windows counted back from the stop: free on annotated genes, but recover under half of a moved start's loss** (2026-12-15,
-  `translation_layer_check.cs --stop-anchor`, the control of the stop-anchoring card; no CSV kept).
-  - *The idea:* genes of ≥ 500 aa get fixed 333-base windows from the start, so a moved start shifts every window. Counted back from
-    the stop (the head dropped in place of the tail, the window ending at the stop first, query and stored alike), every start of an
-    ORF would share one grid. Under 500 aa the 5 windows span the whole gene and nothing changes, so only long genes are queried.
-  - *Sets:* the near-starts corpus. Queries: every annotated gene of ≥ 500 aa of each set's first genome: 572 in E. coli (1,826
-    ortholog cases), 69 in the 10 phage pairs (62).
-  - *Arms:* A1 today; A1s stop-anchored; M1 every gene (pool and target) moved to its nearest alternative start, start-anchored;
-    M1s the same, stop-anchored.
-  - *Rules fixed before the run:* A1s losing > 2 points of own gene first or ortholog first in either kind → stop-anchoring is dead;
-    if it passes but M1s recovers under half of M1's own-gene-first loss in bacteria → it buys nothing, closed too.
-
-  | Arm | Own gene first, bacteria / phages | Ortholog first, bacteria | Phages |
-  |---|---|---|---|
-  | A1 start-anchored (today) | 100% / 100% | 92.3% | 93.5% |
-  | A1s stop-anchored | 100% / 100% | **94.2%** (+1.9, CI +0.9 to +2.9) | 95.2% (+1.6, CI −4.8 to +6.5) |
-  | M1 moved start, start-anchored | 89.5% / 87.0% | 80.9% | 87.1% |
-  | M1s moved start, stop-anchored | 93.7% / 89.9% | 87.7% | 87.1% |
-
-  - **The control passes:** stop-anchoring costs nothing on annotated genes, and in bacteria it *gains* 1.9 points of ortholog first
-    on long genes. Orthologs' annotations disagree on the start (the near-starts attribution: median 30 codons), and lining up their
-    stops absorbs that. Phages agree but with only 62 cases.
-  - **The benefit rule fails, so the card closes:** M1s recovers 4.2 of M1's 10.5-point own-gene-first loss in bacteria (40%, rule
-    50%; CI of the recovery +2.6 to +5.9). It recovers more of ortholog first, 6.8 of 11.4 (60%), but the rule was set on own gene
-    first.
-  - *Why it doesn't recover more (a hypothesis, not tested):* a moved start can carry a gene across 500 aa. Then it changes window rule
-    and leaves the long candidates altogether, which no anchoring can fix; the ±10% length band does the same to short genes. Both
-    are rules of the search, not of the windows.
-  - *For the annotated layer itself:* +1.9 points on genes of ≥ 500 aa is about 13% of genes (572 of 4,271 in E. coli), so about
-    +0.3 points of ortholog first overall. It would mean re-encoding the 66.5 M gene rows from re-downloaded genomes. Recorded under
-    Open work, not proposed.
-- **A moved start is lost to the length rules, not to the windows** (2026-12-15, `translation_layer_check.cs --miss-causes`; no CSV
-  kept). Every miss of the stop-anchor arms classified, on the 300 seeded queries plus every gene of ≥ 500 aa (bacteria 839 queries,
-  2,585 ortholog cases; phages 733, 498). A diagnostic recomputing "first" had to agree with the ranking exactly, and did.
-  - *Rule fixed before the run,* on M1's own-gene misses (today's windows, every gene at its nearest alternative start), all kinds:
-    under half "not a candidate" → the line stays closed; half or more → a start-tolerant length rule gets a card.
-  - **341 of 372 misses (91.7%) weren't candidates at all.** The windows were never compared.
-
-  | M1, own gene first, all kinds | Queries | First | Outscored or tied | Outside ±10% | Crossed 500 aa |
+  | Group | Genomes | Genes | Single-exon share Q1 / median / Q3 | Pooled | Genes ≥ 300 aa, pooled |
   |---|---|---|---|---|---|
-  | 50–99 aa | 296 | 59.5% | 0.3% | **40.2%** | – |
-  | 100–199 aa | 323 | 60.7% | 0.3% | **39.0%** | – |
-  | 200–499 aa | 312 | 82.1% | 0.9% | **17.0%** | – |
-  | ≥ 500 aa | 641 | 89.2% | 4.1% | – | **6.7%** |
-  | all | 1,572 | 76.3% | 2.0% | 19.0% | 2.7% |
+  | Fungi | 57 | 490,015 | 19.8% / **27.7%** / 53.7% | 30.8% | 29.6% |
+  | Viridiplantae | 53 | 1,321,808 | 17.2% / **19.9%** / 25.2% | 23.0% | 17.3% |
+  | Metazoa | 24 | 514,266 | 6.2% / **7.2%** / 9.3% | 8.0% | 6.8% |
 
-  - A moved gene outside the band differs from the query by a median 19% of its length (90th percentile 38%).
-  - *With stop-anchored windows (M1s)* the ≥ 500 aa "outscored" misses go from 4.1% to 0.0%: every remaining long-gene miss is a crossing
-    of 500 aa. So for long genes, stop-anchoring fixes the windows completely, and the 500-aa switch is all that's left.
-  - **Correction:** check A's worst band (50–99 aa: 36.5% / 38.4% right gene first with the next start) was read as proportional windows
-    failing. It is almost all the ±10% band. When a moved short gene is still a candidate, it is still found first.
-  - *Today's annotated layer has the same problem with orthologs:* 70% of A1's ortholog misses aren't candidates (3.5% of cases outside
-    the band, 2.4% crossed 500 aa, against 2.4% outscored). Related genomes annotate different starts, so their proteins differ in
-    length. Up to 5.9 points of ortholog first sit behind the length rules, as an upper bound: a candidate isn't automatically first.
-- **A wider length band: free for today's search (+1.5 points of ortholog first at ±20%), not enough for moved starts** (2026-12-15,
-  `translation_layer_check.cs --bands`, step 1 of the start-tolerant length rule card; no CSV kept).
-  - *Setup:* the band for queries under 500 aa at ±10% (today), ±20%, ±30%, ±40%, on today's layer (A1), every gene at its nearest
-    alternative start (M1) and the filtered layers (FL, FC1, FC3, models as in `--filtered`). The 300 seeded queries; the ±10% arms
-    reproduce the earlier runs exactly (A1 98.3% / 90.4%, FC3 93.3% / 92.5%), and the scorer check gives 0.
-  - *Rules fixed before the run:* (1) a band losing > 0.5 points of own gene first or any ortholog first on A1 is out; (2) the best
-    surviving band must win back ≥ half of M1's band misses; (3) > half of the moved genes newly admitted at ±20% outscored → step 2
-    (fixed stop-anchored windows); (4) > 4× today's rows read → a decision.
+  - Only fungi pass the stop rule fixed before the run (median ≥ 25% in some group), so the line went on to the exon joiner rather than to
+    an ORF-only layer.
+  - **Each group splits sharply inside.** Budding yeasts, microsporidia and the small green algae are 65–98% single-exon (*Encephalitozoon
+    cuniculi* 98.5%, *Komagataella phaffii* 89.3%, *Ostreococcus tauri* 81.7%), filamentous fungi about 20%, basidiomycetes 3–12%
+    (*Cryptococcus neoformans* 3.1%), land plants 15–25%. So an ORF-only layer is not uniformly useless: for a yeast-like genome it would
+    find nearly every gene.
+  - Verified by hand: counting `join(` locations for the longest isoform per GeneID in *Podospora bellae-mahoneyi*'s CDS file gives 20.3%
+    against the script's 20.2% (10,908 genes of ≥ 50 aa against 10,880 stored).
+  - It also settles whether a coding model can be bootstrapped without annotation: *Podospora* has about 2,200 single-exon genes and
+    *Nelumbo* about 4,000, which is enough to count hexamers from long ORFs.
+- **Eukaryote genes as a chain of exons: the joining is what fails, and the coding score is what binds** (2026-11-12,
+  `splice_join_check.cs`, check (f); CSV at commit `f5cb655`, `results/SpliceJoin_Check.csv`; never summarized here until 2026-12-23).
+  Candidate GT/AG cuts are kept by check (e)'s model 3 (site score, 18 Z-curve bins, 24 DNA-shape bins) at the threshold keeping 95% of
+  real sites, leaving about 34 candidate cuts per kbp in *Podospora* and 8% of its GT positions. A dynamic programme then picks the best
+  chain of exons in one reading frame, scored by the sites' log-odds plus a coding score. Each model is trained on one genome of a pair and
+  tested on its relative, so it assumes an annotated relative exists.
 
-  | Today's layer (A1) | Own gene first | Ortholog first, bacteria | Phages | All | Rows read per short query |
-  |---|---|---|---|---|---|
-  | ±10% (today) | 99.5% | 90.4% | 90.2% | 90.3% | 1.00× |
-  | **±20%** | 99.5% | **+1.0** (CI +0.5 to +1.9) | **+2.4** (+1.2 to +3.8) | **+1.5** (+1.0 to +2.2) | 1.97× |
-  | ±30% | 99.5% | +0.8 | +3.0 | +1.6 | 2.93× |
-  | ±40% | 99.5% | +0.7 | +3.0 | +1.5 | 3.86× |
-
-  | Moved starts (M1), own gene first, all | ±10% | ±20% | ±30% | ±40% |
-  |---|---|---|---|---|
-  | First | 69.5% | 80.1% | **81.5%** | 80.3% |
-  | Outscored or tied | 0.8% | 6.0% | 11.8% | 16.5% |
-  | Outside the band | 28.8% | 13.1% | 5.8% | 2.3% |
-  | Of the newly admitted: first / outscored | – | 69% / 31% | 53% / 47% | 43% / 57% |
-
-  - **(1) Every band survives on today's layer:** no own-gene loss, and ortholog first *rises*. ±20% takes most of it (+1.5 points)
-    at 2× the rows read; ±30% and ±40% add nothing more.
-  - **(2) The band alone doesn't fix moved starts:** the best band (±30%) wins back 42% of M1's band misses (rule 50%).
-  - **(3) Windows hold at ±20%** (31% of the newly admitted outscored, rule 50%), so step 2 isn't triggered by its rule. But they
-    degrade with the length difference: 47% at ±30%, 57% at ±40%. Proportional windows are what caps the band beyond ±20%, as the
-    geometry said (a 19% length difference shifts the first boundary by about a window).
-  - **(4)** ±20% reads 1.97× today's rows, ±30% 2.93×: under the 4× line.
-  - *Filtered layers:* FC3 reaches 94.0% own gene first in bacteria at ±30% (rule 95%), 98.5% in phages; FL at ±40% 85.3% / 91.5%.
-    No translation-layer arm passes with a wider band either.
-  - *Caveat:* these orthologs are close relatives (≥ 30% shared 5-mers: Enterobacteriaceae, phages within a genus). Gate A showed
-    distant homologs behaving differently, so a production change needs W3b's cross-genus corpus first. It was run the same day and
-    the band **hurts** there (next entry).
-- **Across genera a wider length band loses homologs: ±10% stays** (2026-12-15, `ProteinMomentCreditBenchmark.BandConfirmation`,
-  14.8 min; no CSV kept). W3b's 64 genomes (one per genus, 304,890 genes) were downloaded again by `codon_confirm_download.cs` (from
-  8fdb066, reading `gene_profile_codon`); the files and the script were deleted after the run.
-  - *Setup:* the stored 27 at ±10%, ±20%, ±30%, ±40% for queries under 500 aa; 640 test queries, own genus removed. Reachability fixed
-    once for every arm (a homolog among any band's prefiltered candidates or any arm's best): 424 queries, 47 of them reachable only
-    through a wider band, so a homolog only a wider band reaches is a miss at ±10%.
-  - *Sanity:* ±10% on the old denominator gives 66.6% of 377 reachable, the same 251 hits as gate A's C (66.1% of 380, whose key also
-    held its cut arms' picks).
-  - *Rule fixed before the run:* the best of ±20% / ±30% gains ≥ 1 point of homolog top-1 with the genome-bootstrap CI above 0, exact
-    top-1 losing ≤ 0.5 point overall and in every band → a build card; CI including 0 → stop.
-
-  | Band | Homolog top-1 (424) | vs ±10% | Exact top-1 (640) |
+  | Test genome, kept sites | Coding score | Introns found | Exact genes |
   |---|---|---|---|
-  | ±10% (today) | 59.2% | – | 98.4% |
-  | ±20% | 56.8% | **−2.4** (CI −4.6 to +0.0) | 98.4% |
-  | ±30% | 53.3% | −5.9 (−8.4 to −3.5) | 98.4% |
-  | ±40% | 52.1% | −7.1 (−10.0 to −4.4) | 98.4% |
+  | *Nelumbo lutea* | frame rule only | 6.0% | 16.5% |
+  | *Nelumbo lutea* | Z-curve composition | **32.5%** | 27.1% |
+  | *Nelumbo lutea* | 64-codon table | 48.3% | 33.4% |
+  | *Nelumbo lutea*, true sites added | 64-codon table | 56.0% | 40.6% |
+  | *Podospora pseudocomata* | Z-curve composition | 47.3% | 43.6% |
+  | *Podospora pseudocomata* | 64-codon table | 56.9% | 51.4% |
 
-  - **Stop.** Every wider band loses homologs, in every group (bacteria −1.8 at ±20%, archaea −4.2, eukaryotes −4.8 on 21 queries) and
-    in every band from 100 aa (−2.4 to −4.3 at ±20%, −6 to −11 at ±30%). Exact top-1 doesn't move: the query's own gene still wins.
-  - *Reading:* the same split as query cuts. Close relatives differ mostly by where their annotation puts the start, so a looser
-    length rule finds them; distant homologs are weakly similar, so every extra candidate is another chance for an unrelated gene to
-    outscore them. The ±10% band works as a filter for distant homology, not only as a speed rule.
-  - The 47 homologs only a wider band can reach are mostly lost anyway: the wider bands also admit their competitors.
+  - **The rule fired** (fixed before the run, on the Z-curve arm in *Nelumbo*, both directions: introns found ≥ 50% and exact genes ≥ 20%):
+    32.5% against 50%.
+  - **Where the loss sits.** The site filter costs about 7 points (kept → true sites added) and the coding score about 16 (Z-curve → codon
+    table). So the bottleneck is the joining, not finding candidate cuts, and the coding score is the lever. The 64-codon arm misses the bar
+    by under two points and passes it once the sites are given.
+  - Exact genes falls with the number of introns, as a chain of independent choices would: in *Podospora*, 67.2% for a one-intron gene and
+    5.2% for 5–9.
+- **A self-trained hexamer coding model in the exon joiner: it carries a fungus and not a plant, so the rule fails** (2026-12-23,
+  `splice_join_check.cs` with three new arms, 4.5 min on *Podospora* and 27.5 min on *Nelumbo*; no CSV kept). The author's question — why
+  not give eukaryotes the viral route (ORFs, a simulated ribosome, the self-learning model)? Of the three, ORF enumeration cannot cross an
+  intron and the simulated ribosome is prokaryotic (Kozak scanning was already settled by `--kozak-scan`), but the third, the per-genome
+  coding model bootstrapped from the genome's own long ORFs with **no annotation**, is the piece this joiner never had: both its 2026-11-12
+  tables are trained on one genome's annotation and tested on its relative, which assumes an annotated relative exists. Three arms were
+  added — `codon-self` (bootstrapped instead of annotated), `hexamer` (coding against intron hexamers, annotated) and `hexamer-self`
+  (both at once) — so the richer-model effect and the lost-labels effect read apart. Introns found / exact genes, test genomes, kept sites:
+
+  | Coding score | *P. pseudocomata* | *P. bellae-mahoneyi* | *N. lutea* | *N. nucifera* |
+  |---|---|---|---|---|
+  | frame rule only | 16.9% / 27.3% | 16.7% / 27.2% | 6.0% / 16.5% | 6.0% / 16.7% |
+  | Z-curve composition (2026-11-12's gated arm) | 47.3% / 43.6% | 46.5% / 42.7% | 32.5% / 27.1% | 32.3% / 26.5% |
+  | 64-codon, annotated | 56.9% / 51.4% | 56.2% / 51.3% | 48.3% / 33.4% | 48.1% / 33.1% |
+  | 64-codon, bootstrapped | 51.3% / 48.7% | 56.1% / 48.1% | 44.5% / 32.4% | 45.4% / 32.5% |
+  | hexamer, annotated | **65.8% / 56.7%** | **65.0% / 56.2%** | 49.8% / 35.0% | 49.7% / 34.8% |
+  | **hexamer, bootstrapped** | **58.4% / 50.7%** | **57.3% / 50.2%** | **41.5% / 32.0%** | **43.2% / 32.1%** |
+
+  - **The rules, fixed before each run.** The six pre-existing arms reproduce 2026-11-12 to four decimals on both pairs, so the dynamic
+    programme is intact. The bootstrapped and annotated codon tables correlate 0.993–0.996, so the bootstrap found coding statistics (it
+    counted 3.9–14.7 M coding codons from each genome's own ORFs of ≥ 300 codons). The *Podospora* gate — `hexamer-self` within 3 points of
+    the annotated codon arm — **passes, and by more than it asked**. The *Nelumbo* rule — `hexamer-self` ≥ 50% of introns and ≥ 20% exact
+    genes, both directions — **fails at 41.5% and 43.2%** (exact genes passes at 32%).
+  - **Where the richer model pays, and where it stops.** Codon → hexamer, both annotation-trained, is worth **+8.9 and +8.8 points** of
+    intron sensitivity in *Podospora* but only **+1.5 and +1.6** in *Nelumbo*. The difference is intron length: *Podospora*'s are 62 bp at
+    the median with 99% under 500 bp, *Nelumbo*'s 285–290 bp with the third quartile past 1.4 kbp. A hexamer model tells coding from
+    non-coding over a few codons; it does not help the chain reach an acceptor thousands of bases away.
+  - **Self-training costs less than the richer model gains, in the fungus only.** Dropping the labels costs 7.4 and 7.7 points in
+    *Podospora* and 8.3 and 6.5 in *Nelumbo*. In *Podospora* the bootstrapped hexamer model still **beats the annotation-trained codon
+    table** (58.4% against 56.9%), so there the richer model more than pays for the labels — which matters, since most unannotated
+    eukaryotes have no annotated relative to train on. In *Nelumbo* it does not.
+  - **The site filter is not the remaining fix.** With the true sites added, `hexamer-self` reaches only 47.7% and 49.4% in *Nelumbo*,
+    still under the bar. *Nelumbo* also keeps all of a gene's real sites for 66% of genes against *Podospora*'s 85%.
+  - **Multi-intron genes stay wrong in both.** `hexamer-self` gets 65–75% of one-intron genes exactly right, 40–42% at 2–4 introns, 8–9%
+    at 5–9 and 1% past 10. Exactness is a chain of independent choices, and nothing here changes that.
+  - *Reading:* the route works where introns are short and fails where they are long, so "one rule for all DNA" does not reach eukaryotes
+    as a class. Both *Podospora* genomes have now been used for choosing, so a fungus-scoped card would need its own rule fixed in advance
+    and an unseen compact-genome pair to confirm on.
+- **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
+  carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
+  signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
+  other two: the branch point (`YNYURAY`, where U2 snRNP binds, 18–40 nt upstream of the 3′ site) and the tract U2AF65 reads. Four features
+  join the acceptor model only — the best branch score in the −45…−23 window, its distance to the site, the longest pyrimidine run and the
+  tract's purity over −30…−3 — bootstrapped seed-then-rebuild from the training genome's own introns, exactly as the site PWMs are. The flag
+  defaults to off and the feature vector is then sized at the old width, so `Solve`'s pivot order cannot move: with it off all twelve
+  pre-existing arms reproduce to the digit.
+  - **Sanity: the bootstrap found a textbook branch point.** Consensus `TTCTGAC` from 15,487 and 15,857 introns, the strongest position is
+    the adenosine at index 5 as the rule required, and the distance to the 3′ site is q1/median/q3 21–22 / 27 / 34 nt. *Podospora* is an
+    ascomycete and the yeast-like `TACTAAC` core shows through, so the features measure what they claim to.
+  - **Rule 1 (fixed before the run): the acceptor filter at 95% recall must keep 10% fewer of all AG positions. Fail.** 36.85% against the
+    control's 37.96%, and 36.97% against 37.78% — a 2.1–2.9% relative sharpening where the bar was 10% (34.16% and 34.00%).
+  - **Rule 2: +0.1 and +0.2 points of intron sensitivity** (`hexamer-self` 58.5% from 58.4%, 57.5% from 57.3%) — no real change. *Nelumbo*
+    was not run, as the rule says.
+  - *Reading:* the model already binned composition over −25…−5 and −75…−25 on all seven tracks, purine/pyrimidine included, and a branch
+    point is a pyrimidine-rich stretch ending in `A`. What the motif adds on top is position, and position is not what separated the real
+    sites from the false ones. Not tested directly: dropping the −25…−5 bin and re-running would settle it.
+  - The filter was never the binding constraint anyway — with the true sites handed to the joiner, `hexamer-self` still reached only 47.7%
+    and 49.4% in *Nelumbo*, so even a perfect acceptor model does not reach the bar.
+- **The DNA's 3-D geometry does not mark splice sites: it is length** (2026-11-12, `splice_twist_check.cs`, check (g); CSV at commit
+  `f5cb655`; never summarized here until 2026-12-23). Each base step's six parameters (tilt, roll, twist, shift, slide, rise) come from the
+  DNAshape Monte Carlo pentamer table and are composed as in 3DNA, so every base gets a frame and a position; the features are the summed
+  rotation and displacement from the gene's ATG to each candidate site. Every test carries a length-only control (an ideal helix with the
+  genome's mean step parameters, plus log length), trained on one genome and judged on its relative.
+  - **Rule (fixed before the run): the angles are worth using only at AUC ≥ 0.55 and ≥ 0.02 over the control, in both *Nelumbo* directions.
+    Fail.** Twist or the full 3-D form adds at most **+0.002** AUC over the control in every test (*Nelumbo* donors 0.5605 → 0.5626).
+  - The high AUCs in the table are the control's: *Nelumbo* exon spans 0.917, *Podospora* intron spans 0.904. Summed geometry is mostly a
+    restatement of distance, and distance does separate real spans from decoys.
+  - Real spans are measurably straighter and more compact (*Podospora* intron spans: median bend 16° against 35°, compaction 0.99 against
+    0.96), but the control captures all of it.
+- **Both ends of a eukaryotic gene are findable from the sequence, and it is composition that finds them, not motifs — the first result in
+  this line that carries the plant too** (2026-12-23, `eukaryote_boundary_check.cs`, new; 6 min on *Podospora*, 70 min on *Nelumbo*; no CSV
+  kept). Every intron number above assumes correct boundaries, because the joiner is handed the gene's true start and stop; this asks
+  whether the boundaries themselves are visible. Labels are the transcript's own ends from `_genomic.gff.gz`, which nothing in the repo read
+  before (`EukaryoteFiles.GetAsync` gained an optional GFF, fetched once beside the genome): longest isoform per gene, nuclear sequences
+  only, and an end is kept only where that side has a non-zero UTR and carries no `start_range=` / `end_range=` flag. One model per end is
+  fitted on the relative and scored on the test genome, paired against one decoy per end — *near*, a position within ±1,000 nt in the same
+  flank, and *far*, a random intergenic position. The coding model is bootstrapped from the genome **being scored**, since self-training
+  reads no annotation. `Pwm`, `Score`, `Fit`, `Solve` and `Logit` are copied from `splice_join_check.cs` rather than shared, so that
+  script's committed baseline cannot move. Paired near AUC, test genome:
+
+  | End | Arm | *P. pseudocomata* | *P. bellae-mahoneyi* | *N. lutea* | *N. nucifera* |
+  |---|---|---|---|---|---|
+  | TSS | control (coding onset) | 0.6051 | 0.5930 | 0.6720 | 0.6717 |
+  | TSS | + motif (TATA-like, −40…−20) | 0.6049 | 0.5913 | 0.6979 | 0.6748 |
+  | TSS | + composition (x, y, z, CpG over ±500) | **0.7689** | **0.7741** | 0.7734 | 0.7739 |
+  | TSS | all | 0.7681 | 0.7719 | **0.7875** | **0.7800** |
+  | cleavage | control | 0.7447 | 0.7404 | 0.5822 | 0.5753 |
+  | cleavage | + motif (`AATAAA`-like, −40…−10) | 0.7863 | 0.7761 | 0.6903 | 0.6693 |
+  | cleavage | + composition | 0.8570 | 0.8522 | 0.8268 | 0.8087 |
+  | cleavage | all | 0.8540 | **0.8530** | **0.8494** | **0.8280** |
+
+  - **Rule 2, consistency: the GFF and the CDS file agree for 100.00% of proteins** in all four genomes (11,053 / 11,321 / 46,910 / 46,111),
+    so the two annotations are read the same way and the labels are not a parsing artefact.
+  - **Rule 1, sanity: the poly(A) signal is there and TATA is not.** The `AATAAA` seed scores above zero at 96.6% of true cleavage sites
+    against 89.4–89.9% of near decoys in *Podospora*, and at 98.1–98.5% against 96.1–96.2% in *Nelumbo*. The TATA seed shows **no enrichment
+    at all** in *Podospora* (64.5% against 64.8%, 69.4% against 69.6%) and only a slight one in *Nelumbo* (90.8% against 88.6%, 94.2% against
+    90.8%). That is internally consistent with the `motif` arm, which moves the TSS by −0.002 to +0.003 in three of the four genomes.
+  - **Rule 3 (fixed before the run): AUC ≥ 0.65 and ≥ 0.05 over control, in both directions. Pass on both ends of both pairs.** TSS
+    *Podospora* 0.7689 at +0.164 and *Nelumbo* 0.7800 at +0.108; cleavage *Podospora* 0.8530 at +0.109 and *Nelumbo* 0.8280 at +0.253.
+  - **It is composition, not motif.** Composition alone is within 0.015 of the full model everywhere and is the best arm for the *Podospora*
+    TSS outright. The motif is worth +0.04 at the *Podospora* cleavage site and +0.09 to +0.11 at the *Nelumbo* one, and nothing at any TSS.
+  - **Rule 4, the practical number (reported, not gated): the best-scoring position in a ±2,000 nt window lands within ±500 nt** for 49.0%
+    and 46.6% of *Podospora* TSSs, 63.5% and 62.3% of its cleavage sites, 64.3% and 67.2% of *Nelumbo* TSSs, and 37.6% and 36.6% of its
+    cleavage sites. The inversion between the pairs is real and untraced: the rankings agree across all four genomes while the argmax over
+    some 4,000 competing positions does not, so what differs is how sharply the signal is localized, not which end is easier to rank.
+  - **The far decoys split by direction in *Podospora*, also untraced.** Against random intergenic positions the TSS composition arm reaches
+    0.8177 in one direction and 0.6736 in the other, while the near AUCs are 0.7689 and 0.7741 — so one of the two models separates true ends
+    from intergenic sequence much worse than from nearby sequence. In *Nelumbo* far exceeds near throughout (0.8020–0.8659).
+  - **Label quality differs sharply between the pairs, in *Nelumbo*'s favour.** This annotation style carries no `five_prime_UTR` features,
+    so a UTR is exon-minus-CDS; 48% of *Podospora bellae-mahoneyi*'s coding transcripts have no annotated 5′ UTR and 52% no 3′ UTR, against
+    5.1% and 4.5% in *Nelumbo nucifera*. The *Podospora* numbers therefore rest on the better-expressed half of its genes and the *Nelumbo*
+    ones on nearly all of them. Non-zero 5′ UTRs run to a median 410 nt in *Podospora* and 389 nt in *Nelumbo*, so a TSS label is not the
+    start codon in disguise.
+  - *Reading:* the profile does carry both ends, and unlike the exon joiner it carries them in the plant as well — so if the eukaryote line
+    resumes, the boundary is the part that works and the exon chain is the part that does not. Nothing here is storable: `PlacedCds` has no
+    UTR field and gene windows are anchored at the start codon, so a predicted end changes no stored number. All four genomes have now been
+    used for choosing, and this is still the same-genus case (of the 469 unannotated eukaryotes, 14 share a genus with an annotated one, 28 a
+    family and 198 only an order), so cross-species transfer is untested and is what a build would need first.
+  - *Fixed after the run, verdict unchanged:* the rule-3 report took the arm's worst direction and the control's worst direction
+    independently, which can compare an arm with a control it never ran against. Recomputed per direction from the same rows, every case
+    still passes; only the *Podospora* TSS gain moves, +0.176 → +0.164.
+- **Every-start translation layers and start-tolerant search: closed** (2026-12-11 to 12-15, `translation_layer_check.cs` and
+  `ProteinMomentCreditBenchmark.QueryCutConfirmation` / `BandConfirmation`; no CSV kept). Sets: E. coli K-12 against four
+  Enterobacteriaceae, 3–10 tailed-phage genus pairs, two yeasts; the ortholog is the target gene sharing the most amino-acid 5-mers.
+  Today's annotated layer: own gene first 98.3% in bacteria, ortholog first 90.4% (bacteria) and 89–90% (phages).
+  - *Translated windows* (the protein's expected windows instead of the codons): +0.2 points. Positions 1 and 2 are fixed by the amino
+    acid except for Leu, Arg and Ser, so the 27 already are the protein's.
+  - *Every ORF at every start:* own gene first unchanged, ortholog first +4.6 (bacteria) / +6.0 (phages), because other starts absorb
+    N-terminal differences between orthologs. But 29× the rows (18.5 MB per E. coli against 623 kB; about 280 GB for the catalogue,
+    extrapolated). Eukaryotes find only intronless genes.
+  - *Annotated genes plus their k nearest starts:* +3.0 / +3.8 points (k = 2) and +3.5 / +4.6 (k = 3) at 2.7–3.8× the rows. A third of
+    the every-start gain comes from starts 4th–10th by distance, a median 30 codons away.
+  - *Query cuts at the first 2–3 inner Met* (no rows added): +2.3–2.4 / +3.2 within a genus, but **+0.3 across genera** (CI −2.1 to
+    +2.6; W3b's 64 genomes; rule +2) and −4.6 at 500+ aa. Stopped.
+  - *Filtering the every-start layer at ingest* (a coding score, then a start score): no arm passes. Under 10× the rows the best keeps
+    93.3% own gene first in bacteria (rule 95%), at +2.1 / +4.8 ortholog first; the arms that keep accuracy are 16–22× the rows. The
+    start score holds the annotated start among its 3 best for only 92.0% of genes. Merging near-duplicate starts saves 0.7% of rows,
+    and a per-genome refit changes nothing.
+  - *Windows counted back from the stop:* free on annotated genes and +1.9 points of ortholog first at ≥ 500 aa in bacteria (CI +0.9 to
+    +2.9; about +0.3 overall), but they recover only 40% of a moved start's loss (rule 50%).
+  - *Why moved starts are lost:* 341 of 372 own-gene misses (91.7%) were never candidates: outside the ±10% band (19% of queries, about
+    40% at 50–199 aa) or across 500 aa (2.7%). Today's layer loses orthologs the same way (70% of its ortholog misses).
+  - *A wider length band:* ±20% gains +1.5 points of ortholog first within a genus at 2× the rows read, and wins back 42% of moved-start
+    band misses (rule 50%). **Across genera it loses homologs:** ±20% −2.4 (CI −4.6 to +0.0), ±30% −5.9, ±40% −7.1, in every group and
+    every band from 100 aa, with exact top-1 unchanged. The ±10% band filters distant homology, not only work. It stays.
+  - The pattern: start disagreement between close relatives is fixable; distant homology isn't helped by more candidates or more forms.
 - **Amino-acid groups beside the 27 find distant homologs better: +5.1 points across genera** (2026-12-16,
   `ProteinMomentCreditBenchmark.AminoGroupConfirmation`, the author's idea, 9.5 min; no CSV kept). Same 64 genomes, downloaded again
   the same way; the files and the script were deleted after the run. ±10% band, 640 test queries, own genus removed.
@@ -931,46 +651,6 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       curvatures) of position 2 and of the shares matter on long genes. The one-group-at-a-time drops couldn't show that.
     - L26 falls below today's 27. Groups that were each droppable alone stand in for one another; removing all five removes the
       shape information they share.
-- **A profile of the protein's physicochemical properties loses to the 27: L41 stands** (2026-12-16,
-  `ProteinMomentCreditBenchmark.AminoPropertyProfile`, the author's idea, 44 min on the kept `confirm64`, `confirm64b`, `confirm64c`
-  pooled; no CSV kept).
-  - *The profile:* the four forces that hold a fold, per residue:
-    - hydropathy (Kyte–Doolittle);
-    - side-chain hydrogen-bond roles, 0–2 (IMGT's classes, Pommié et al. 2004: donor RKW, acceptor DE, both NQHSTY);
-    - charge, +1 RHK / −1 DE (IMGT);
-    - Cys, for disulfide bridges.
-  - Per window P0–P2 of each, on the 27's windows (P12), plus L41's helix/strand moments (P14). Weights are 1 / variance on the
-    training half; a number left out gets weight 0.
-  - Rules fixed before the run: P14 replaces the 27 only if it reaches C (CI low ≥ −1 point, exact loss ≤ 0.5); C+P14 (41 numbers,
-    L41's size) replaces L41's shares only at ≥ +2 points over L41 with the CI above 0.
-
-  | Arm | Numbers | Homolog top-1 (1,229) | vs C | vs L41 | Exact top-1 (1,920) |
-  |---|---|---|---|---|---|
-  | C, the 27 | 27 | 65.1% | – | | 99.0% |
-  | L41 | 41 | 72.3% | +7.2 (+5.4 to +9.0) | – | 99.0% |
-  | C+P14 | 41 | 70.3% | +5.2 | **−2.0 (−3.7 to −0.2)** | 99.0% |
-  | P14 | 14 | 56.2% | **−8.9 (−11.4 to −6.5)** | −16.0 | 99.0% |
-  | P12 | 12 | 52.0% | −13.1 | −20.3 | 99.0% |
-
-  - **Both rules: no.** The property profile is smaller but loses 8.9 points of homolog top-1 to the 27, in every length band
-    (50–99 aa 63 against 72%, 500+ aa 61 against 67%). Beside the 27 it does 2.0 points worse than the hard groups.
-  - It finds the query's own gene as well as the 27 does (99.0%). What it loses is distant homologs: 4 numbers per residue can't
-    tell apart the amino acids a codon profile keeps apart.
-  - *Which properties matter* (leaving one out of P14 / that property alone, against P14):
-
-    | Property | Leave out | Alone (3 numbers) |
-    |---|---|---|
-    | charge | **−9.0** (−11.3 to −6.7) | 20.8% |
-    | hydropathy | **−6.4** (−8.1 to −4.9) | 26.4% |
-    | Cys | −1.7 (−3.5 to +0.1) | 10.4% (exact top-1 63%) |
-    | hydrogen bonds | −1.5 (−3.1 to +0.2) | 13.7% |
-
-    - Charge and hydropathy carry the profile. Cys and hydrogen bonds add little (CIs reach 0); hydrogen-bond roles mostly
-      repeat polarity, which hydropathy and charge already give.
-    - No single property works alone (10–26%). So the new profile would need at least charge and hydropathy, and still trails the 27.
-  - Fits the earlier results: translated windows changed nothing (+0.2), the 5 groups alone lost 6.6, and here continuous scales alone
-    lose 8.9. The 27's pair terms already separate most amino acids. Properties help only beside them, and hard groups help more.
-    Don't retry a property-only gene profile without a new idea.
   - **The library's int8 L41 keeps the gain** (2026-12-16, build phase 1, `LibraryLayout`, 9.4 min on confirm64c).
     - `ZCurveResidueProfile` stores the 27 exactly as the codon profile does (same constants, same bytes), then the 14 residue numbers.
       Their Scale and Mean are provisional, fitted on confirm64's 1,480,391 windows; at the shared Step 0.08–0.36% of them clip.
@@ -1027,10 +707,8 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       - ScoreRow 34.8 ns per gene-window against the codon layer's 25.6 (1.36×), on 21% fewer row bytes (6.0 against 7.6 MB, gene
         lists included);
       - with reading rows 74–92% of a search, fewer bytes should outweigh the slower scoring. The end-to-end time is phase 4's check.
-      - *A 256-bit `DistanceSum`* (2026-12-17, scratch `distance256.cs`, 1 M random windows): one 32-byte load a window, the query
-        offset by 8 once per search, 8-bit differences squared with `maddubs`. Integer sums identical to the scalar path on every gene.
-        1.2–1.3× faster per window (best times; a noisy machine, rounds varied up to 4×). Square roots 4 at a time were slower
-        (0.75–0.94×). With scoring 8–26% of a search, that's 2–5% of a search: not adopted.
+      - *A 256-bit `DistanceSum`* (2026-12-17, scratch `distance256.cs`): bit-identical to the scalar path and 1.2–1.3× faster per
+        window, which is 2–5% of a search. Not adopted.
   - **The 14's constants fitted on the catalogue** (2026-12-16, build phase 2, `scripts/platform-checks/residue_constants_fit.cs`, in
     memory only).
     - The sample is the codon constants' own (seed 20261125): 300 BV-BRC sources (200 viruses, 94 bacteria, 5 archaea, 1 plasmid) and
@@ -1156,86 +834,26 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     - *The 11-residue segment is right.* Both 19 and 7 lose, so about three helix turns is the useful scale; nothing is won by looking
       wider or narrower.
     - With `JointDrop` (nothing can leave) and this (nothing is worth adding), **the 14's content is closed.**
-  - **The 27's consumers on the residue layer: agreement fails, gene matching's accuracy holds** (2026-12-17, build phase 5, no CSV
-    kept). Can what reads the codon layer's 27 (membrane marks, gene matching, drawing) read them from the residue rows
-    (`ToCodonProfile()`, the 4-bit 27 as int8) instead?
-    - *Agreement* (`scripts/platform-checks/codon_from_residue_check.cs`, seed 20261217): 260 BV-BRC records and 6 NCBI eukaryotes,
-      stored int8 against residue-derived. The 27 move 0.099 sd on average (99th percentile 0.436), the classic 9 for drawing
-      0.08–0.11 sd; hydropathy r 0.995.
-      - Membrane-like flips: bacteria 1.14%, archaea 0.68%, viruses 1.74%, eukaryotes 1.29% (rule ≤ 1%); share moves −0.19 to +0.32
-        point (rule ≤ 0.5).
-      - Reciprocal pairs kept: 76–89% in BV-BRC kinds, 96.7% in eukaryotes (rule ≥ 98%); pair counts +0.4 to +5.5%.
-      - **Fails.** But it measures agreement with the int8 values, not accuracy, so it can't tell worse from different.
-    - *Gene matching accuracy* (`scripts/platform-checks/residue_match_check.cs`, `gene_match_check.cs`'s two eukaryote pairs): RBH
-      pairs whose NCBI protein names agree, int8 27 / residue 27 / residue 41 (all 41 numbers, the residue score).
-      - Podospora: **99.73% / 99.77% / 99.73%** (9,023 / 9,024 / 9,035 pairs).
-      - Nelumbo: **92.94% / 92.96% / 92.94%** (18,039 / 18,034 / 17,997 pairs). The int8 arm reproduces `GeneMatching`'s cited
-        99.7% and 92.9%.
-      - Rule (≥ 70% and at most 1 point under int8, in both pairs): both residue arms pass. The 41 add nothing to matching, so the
-        residue 27 is the one to use. The pairs that change swap right pairs for right pairs.
-    - *Membrane marks' accuracy* (`scripts/platform-checks/membrane_residue_check.cs`, 267 s, seed 20261217): the shipped rules and
-      cuts on the int8 27 and on the residue-derived 27, judged against each gene's own stored name (`gene_class_check.cs --live`'s
-      labels: membrane (b) against machinery + enzyme), 95% CI over 1,000 resamples of records.
-
-      | Kind (records; membrane / soluble genes) | Balanced accuracy int8 → residue | Marked that are membrane | AUC |
-      |---|---|---|---|
-      | bacteria (300; 37,502 / 174,702) | 0.929 → 0.929, +0.0001 (−0.0003 to +0.0005) | 0.769 → 0.772 | 0.951 = |
-      | archaea (150; 7,890 / 61,965) | 0.967 → 0.966, −0.0006 (−0.0015 to +0.0002) | 0.809 = | 0.984 = |
-      | viruses (3,000; 1,624 / 12,683) | **0.904 → 0.888, −0.016 (−0.021 to −0.011)** | **0.644 → 0.633** | 0.938 → 0.936 |
-      | eukaryotes (40; 11,709 / 81,634) | 0.907 → 0.904, −0.003 (−0.004 to −0.002) | 0.652 → 0.648 | 0.949 = |
-
-      - Rule (fixed before the run): balanced accuracy and marked-that-are-membrane each at most 1 point under int8 in every kind.
-        **Fails on viruses only**, so the marks keep reading `gene_profile_codon`. The flips the agreement check counted are
-        harmless in bacteria, archaea and eukaryotes.
-      - The viral rule is the peak window's −(x₂ + y₂), and its AUC barely moves (−0.002). So the ranking survives and the fixed cut
-        is what's off. Probable cause, not tested: the 4-bit clip at 2.52 sd lowers the most hydrophobic windows.
-    - *Virus cut refit on the residue values* (`membrane_residue_check.cs --virus-cut`, 286 s; arm (c) of the approved design, rule
-      fixed before the run: held-out balanced accuracy at most 1 point under the shipped int8 mark's). 9,627 viruses, halves by md5
-      order; half A 2,608 membrane / 20,782 soluble genes, half B 2,546 / 20,936. The refit cut is 0.3792, against 0.4181 shipped.
-
-      | Arm, on half B | Balanced accuracy | Marked that are membrane | Membrane marked | Soluble marked |
-      |---|---|---|---|---|
-      | (a) int8, shipped cut | 0.907 | 0.649 | 0.871 | 0.057 |
-      | (b) residue, shipped cut | 0.890 | 0.636 | 0.839 | 0.058 |
-      | (c) residue, refit cut | 0.906 | **0.563** | 0.896 | **0.084** |
-
-      - **(c) passes the rule:** −0.0012 against (a) (CI −0.0048 to +0.0023).
-      - It costs precision, which the rule doesn't gate: 8.6 points fewer marked genes are membrane, because 8.4% of soluble viral
-        genes get marked against 5.7%. The lower cut wins back sensitivity that the clip took.
-      - Not run: arm (d) (a logistic model on the 41), and the GC-third and kingdom gates for bacteria and eukaryotes. Their arm (b)
-        passed overall with the cuts unchanged.
-- **The window metric: weighted Euclidean stays** (2026-11-22, three checks, no CSV kept). Is the weighted Euclidean distance the
-  right way to compare the 9 window numbers, or should each moment get its own comparison and the results be combined?
-  - *Each moment on its own* (`protein_family_diagnostic.cs --moments` at commit f7c796e, removed after; G4's tuning half, 576 proteins; family top-1 with the own genus
-    removed; today 62.3%).
-    - Moments alone: P0 21.0%, P1 19.3%, P2 17.7%; one axis of one moment 1–4%.
-    - Removing the offset from P0: −8.3 points (CI −12.0 to −4.6).
-    - Correlation instead of difference: P1 −5.0, P2 −3.8 points.
-    - Sign agreement: −17.0 / −15.3 points, with tied genes sharing the credit. A first run that broke ties by today's score showed
-      +8; that came from the tie-break.
-  - *Credits learned from the data* (`ProteinMomentCreditBenchmark.LogOddsCreditsAgainstEuclidean`; G9's corpus and alignment key,
-    genomes split into training (1,982 homolog pairs, 60,000 unrelated) and test (204 queries with a homolog); today 43.1%). Log-odds
-    log P(d | homolog) / P(d | unrelated) per feature, like BLOSUM:
-    - 1-D tables 40.2% (−2.9, CI −7.8 to +2.0);
-    - 2-D tables over (query, gene) values 34.3% (−8.8, CI −14.2 to −3.9);
-    - fitted normals 42.2% (−1.0, CI −4.9 to +2.9).
-  - *The author's hand-made credits, combined* (`HandCreditCombinations`; same corpus; 202 test queries; today 43.6%). Mean and
-    curvature earn max(0, 1 − |d|·√W / c); the trend the same, or full credit for the same sign. c, the moment weights and a bonus
-    were fitted on the training half:
-    - credits alone 39.1% (−4.5, CI −8.4 to −1.0);
-    - with full credit for the same sign 34.2% (−9.4);
-    - today + credits 42.6% (−1.0);
-    - today + sign agreement equal to today.
-    - No arm of 132 beat today on the test half.
-  - *Why:*
-    - In noise units (d·√W), unrelated genes' P1 and P2 differences have sd 1.33–1.44, about √2, as two random sequences would.
-      Homologs narrow that only to 1.04–1.17. P0 separates more (homolog 1.10–1.72 against unrelated 1.79–2.94).
-    - The differences are close to normal, and for normal differences the optimal credit is a weighted squared distance, which is
-      today's score.
-    - Magnitude carries the signal: sign and correlation lose. The composition level is signal too: removing the offset loses.
-  - What still loses homologs is low identity and indels (G9: top-1 13% under 40% identity, 98% from 80%), which no window metric
-    reaches. The AUC over all same-family pairs is 0.49–0.53 for every score: almost all of them are remote members the profile
-    doesn't see. Don't retry the metric without a new idea.
+  - **The 27's consumers on the 4-bit residue layer** (2026-12-17, build phase 5, `codon_from_residue_check.cs`,
+    `residue_match_check.cs`, `membrane_residue_check.cs`; no CSV kept). Moot since the mixed layout keeps the 27 exact. Agreement with
+    the int8 27 failed its rules (membrane flips 0.68–1.74% per kind, rule ≤ 1%; 76–97% of reciprocal pairs kept, rule ≥ 98%), so
+    accuracy was measured instead. Gene matching held (same-name pairs: Podospora 99.73% int8, 99.77% residue; Nelumbo 92.94% /
+    92.96%; all 41 numbers add nothing). The membrane marks held in bacteria, archaea and eukaryotes (within 0.003 balanced accuracy) but
+    not in viruses (0.904 → 0.888). A virus cut refit on the residue values (0.379) passed on balanced accuracy, but marked 8.4% of
+    soluble viral genes against 5.7%.
+- **A profile of the protein's physicochemical properties loses to the 27: L41 stands** (2026-12-16,
+  `ProteinMomentCreditBenchmark.AminoPropertyProfile`, the three kept corpora pooled; no CSV kept). Per window P0–P2 of hydropathy,
+  hydrogen-bond roles, charge and Cys, plus L41's helix and strand moments (14 numbers): homolog top-1 56.2% against the 27's 65.1%
+  (−8.9, CI −11.4 to −6.5) and L41's 72.3%. Beside the 27 (41 numbers) it is 2.0 points under L41 (CI −3.7 to −0.2). Exact top-1 is
+  equal (99.0%). Charge (−9.0 when left out) and hydropathy (−6.4) carry it; no property works alone (10–26%). Don't retry a
+  property-only gene profile without a new idea.
+- **The window metric: weighted Euclidean stays** (2026-11-22, `protein_family_diagnostic.cs --moments` at commit `f7c796e`,
+  `ProteinMomentCreditBenchmark.LogOddsCreditsAgainstEuclidean` and `HandCreditCombinations`; no CSV kept). Comparing each moment on its
+  own loses 4–17 points of family top-1 (offset removal on P0 −8.3, correlation −5.0 / −3.8, sign agreement −17 / −15). Learned
+  log-odds credits per feature lose 1–9 points of homolog top-1, and the author's hand-made credits with fitted weights 1–9 (no arm of
+  132 beat today). Window differences are close to normal, and for normal differences the optimal credit is a weighted squared
+  distance, today's score. What still loses homologs is low identity and indels (G9: top-1 13% under 40% identity, 98% from 80%), which
+  no window metric reaches. Don't retry the metric without a new idea.
 - **Codon structure in the gene windows: passes** (W3, 2026-11-24, `ProteinMomentCreditBenchmark.CodonPairTerms`, 2.5 min; no CSV
   kept).
   - *The gap:* today's 9 numbers average x, y, z over codon positions 1 and 2 mixed together. They lose which position-1 base goes

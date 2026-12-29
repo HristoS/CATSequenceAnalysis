@@ -1,7 +1,7 @@
 # SequencePlatform.Ingest
 
-A small test app that fills the platform database (`docs/database-decision.md` rev 2) from
-[BV-BRC](https://www.bv-brc.org/). For each genome it downloads the FASTA, profiles it, stores the profile,
+The console app that fills the platform database (`docs/database-decision.md` rev 2) from
+[BV-BRC](https://www.bv-brc.org/) and NCBI, and runs every derived layer (`check` / `catch-up`). For each genome it downloads the FASTA, profiles it, stores the profile,
 then deletes the download. **The DNA sequence is never stored.** What goes into the database:
 
 - `sequence_source`: provider, API URL, BV-BRC genome id, retrieval time, SHA-256 and size of the downloaded file, licence note.
@@ -113,9 +113,9 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   **Only public BV-BRC virus records of `GenePrediction.Families`** — eukaryote-infecting RNA viruses, whose genome or segment is itself the
   mRNA — because that is where the rule was measured (`results/README.md` §2: 93.5% of annotated genes found, 0.38 extra per gene, 86.6%
   with the annotated start, 90.9% right gene first, against Prodigal's 90.5% / 0.17 / 72.4% / 85.8%). Bacteria, archaea and phages start at
-  a Shine-Dalgarno sequence and are out of scope. Amino-acid k-mer counts are deliberately left at the `no_cds` the gene pass wrote, so the
-  CVTree signatures, relatives and trees keep reading curated proteins only; the predicted genes carry no family, so the protein null skips
-  them too. What they join is protein search and gene matching. Run on 2026-12-22: 362 genomes in 2.3 min, 329 records given 947 genes from
+  a Shine-Dalgarno sequence and are out of scope. The amino-acid k-mers go in under status `predicted`, which no reader of the curated
+  index reads, so the CVTree signatures, relatives and trees keep reading curated proteins only (the Suggested view reads them as a query
+  vector); the predicted genes carry no family, so the protein null skips them too. What they join is protein search and gene matching. Run on 2026-12-22: 362 genomes in 2.3 min, 329 records given 947 genes from
   4,567 candidate ORFs, 35 records with no ORF to keep. To undo, delete those records' gene rows and their `gene_name` row.
 - `backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N]` (migration 0025, 2026-11-22) stores each stored gene's name as
   its provider gives it, for genes stored before the gene passes kept names (`backfill-genes` and `backfill-genes-ncbi` write them since).
@@ -159,11 +159,11 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
 - `build-null [--per-cell N] [--genome-draws N] [--fragment-draws N] [--pool N] [--seed S] [--csv PATH]` (P3 S3.6,
   migration 0007) samples best-alignment scores between unrelated records (different superkingdom or phylum; viruses of
   different families) from the stored profiles, as find-similar and localization would score them (a virus candidate wrapped around
-  its end, as find-similar scores it since 2026-11-12: rerun it and `build-neighbours` after deploying that), and replaces the
-  `score_null` rows. Defaults since 2026-12-04: 50,000 scores per cell, 40 M genome draws, 20 M fragment draws. That's 10× the earlier
-  4 M / 2 M, so E values are no longer floored above 1 for strong hits. It takes about 32 minutes on 4 cores with 61,600 records; on
-  the server's 2 vCPUs expect 1–2 hours (extrapolated). Rerun it after large ingests. `--csv` also writes every cell's scores to a
-  file.
+  its end, as find-similar scores it), and replaces the `score_null` rows. Defaults since 2026-12-04: 50,000 scores per cell, 40 M
+  genome draws, 20 M fragment draws. That's 10× the earlier 4 M / 2 M, so E values are no longer floored above 1 for strong hits. It
+  takes about 32 minutes on 4 cores with 61,600 records. On the 8 GB server the defaults thrashed the machine (2026-12-09), so there it
+  runs at `--per-cell 10000 --genome-draws 4000000 --fragment-draws 2000000` (223 s), which `cat-deploy` passes as `NULL_SIZES`. Rerun
+  it after large ingests (`catch-up` does). `--csv` also writes every cell's scores to a file.
 - `build-neighbours [--ratio R]` (P3 S3.4b, migration 0008) runs find-similar for every stored record against the other
   assemblies and keeps each record's top 20 in `neighbour_list` (about 4 minutes on the 2026-10 catalogue). Once that graph
   exists for a search's ratio, `search-similar` re-orders its top 100 by `shared`: how many of the query's top 20 are also
@@ -192,16 +192,11 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   `backfill-kmers` does, and stores per record its amino-acid 4-mer counts (`protein_kmer`), its genes' names and its
   `ZCurveCodonProfile` as `gene_profile_codon` rows by length bucket (genes of 500 aa and up in bucket 0, 50–499 aa in buckets 1–25),
   plus 6-mer counts where they are missing; then it deletes the file. A record is pending while it has no 4-mer row, or no
-  `gene_profile_codon` row. Until W3b (2026-12-03) it stored `ZCurveGeneProfile` rows in `gene_profile`, which migration 0027 dropped. `--parallel` downloads that many genomes at once.
+  `gene_profile_codon` row. `--parallel` downloads that many genomes at once.
   `--check-search N` then searches N proteins per record and length band from the protein alone, as `ProteinSearch` compares them,
   and prints top-1 measured within the pass and extrapolated to the catalogue. On the local catalogue, the S7.S pass took 299.7 min
   at 4 in parallel (0.41 s per genome): 58,141 records, 64.3M genes, 6.14 GB of gene profiles (`results/S7S_FullPass.csv`); the codon
   layer's pass (W3b, 2026-12-02) took 5.4 h for 43,727 genomes and holds 9.3 GB.
-- `--codon` options (W3b phases 3-6, commit `df4e35f` and before): `backfill-genes --codon` and `backfill-genes-ncbi --codon` built the
-  codon layer for records that had the classic one, gene for gene, recording outcomes in `gene_codon_pass`; `verify-genes`,
-  `cluster-genes`, `build-protein-null` and `seed-experiment-queries` took `--codon` to act on it. Migration 0027 (2026-12-03) dropped the
-  classic layer, so later builds have no such options: every gene command acts on the codon layer. A catalogue that still has only the
-  classic layer (the server until its W3b deploy) runs the codon pass on the `df4e35f` build first; 0027 refuses to apply before that.
 - `build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S]` (P7, migration 0019; `--layer residue` since 0030 builds the
   residue layer's null, method version 7, beside the codon one) builds p and E for protein hits: per query length bucket (the
   26 gene buckets), N real BV-BRC proteins with a protein family (default 30, at most 2 per bucket from each stored genome, in a
@@ -211,7 +206,7 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   which found the versions before 6 and 7 (3, 4, 5) binning a score that is negative on a 0..1 grid, all pairs in bin 0. Most homologs
   score past every sampled pair, so their E is a bound near 1 / N (about 0.03 at the default 30).
 - Since migration 0030 (L41 phase 3, 2026-12-16) every gene pass and every GenBank upload also writes the residue layer
-  (`ZCurveResidueProfile`, 4-bit, in `gene_profile_residue`): the same genes in the same order and buckets, from the same bases, in the
+  (`ZCurveResidueProfile`, in `gene_profile_residue`: the codon layer's 27 int8 bytes plus 14 residue numbers at 4 bits): the same genes in the same order and buckets, from the same bases, in the
   same transaction. Records stored before 0030 get it from the residue pass. `verify-genes` and `cluster-genes` act on both tables.
 - `backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]` and `backfill-residue-ncbi [--retry] [--limit N]
   [--accession A] [--dry-run] [--contact EMAIL]` (L41 phase 3b) build the residue layer for records stored before 0030: those with codon
@@ -225,6 +220,9 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   - One transaction per genome or assembly; downloads are deleted as soon as they're read. `check` / `catch-up` count and run both
     passes (steps `residue-bvbrc`, `residue-ncbi`).
   - Modelled on W3b's codon pass (5.4 h for 43,727 genomes, commit `df4e35f`).
+- `convert-residue-mixed [--parallel P] [--limit N]` (2026-12-17) rewrites residue rows stored in the earlier all-4-bit layout as the mixed one, from the codon rows
+  and the stored nibbles, with no download (`ResidueConversion`; `ResidueConversionTests` asserts it equals a build from DNA). Locally
+  2026-12-18: 58,344 records in 721 s, 0 failed. `catch-up` runs it as the step `residue-mixed` when such rows exist.
 - `verify-genes` checks every `gene_profile_codon` and `gene_profile_residue` row against its stored SHA-256 and lists the rows that don't match (exit 2 if any). Protein
   search stopped hashing the rows it reads on 2026-11-09, since that cost as much as decoding them (`results/SearchBreakdown_Before.csv`);
   rows are still hashed when written, and `GeneProfiles.ReadAsync` (a record's gene view) still checks what it reads. Run it after a
@@ -232,7 +230,7 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
 - `cluster-genes` rewrites `gene_profile_codon` and then `gene_profile_residue` (and their TOAST tables) in bucket order (`CLUSTER ... USING <table>_bucket`, then `VACUUM (ANALYZE)`).
   Rows are written record by record, so a bucket's rows end up spread over the whole table, and a protein search reading 2-3 buckets
   touches most of it; locally the read took 17-18% less afterwards (2026-11-10, `results/GeneProfileOrder_Check.csv`). It holds an
-  exclusive lock for the rewrite (293 s locally for the classic table's 6.6 GB, plus 12 s of vacuum: no protein search or gene write meanwhile) and needs
+  exclusive lock for the rewrite (locally 341 s for the codon table and 552 s for the residue table, 2026-12-18: no protein search or gene write meanwhile) and needs
   free disk about the table's size. New records are appended unsorted, so run it again after a large ingest or gene backfill. Order changes no result.
 - `profile --fasta X --out X.zcwp` writes the query-side profile without touching the database: `X.zcwp` and the reverse strand
   `X.rc.zcwp`, both from the DNA. `search-similar --profile X.zcwp` picks up `X.rc.zcwp` when it's there and otherwise searches the
@@ -249,11 +247,11 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
 - `seed-experiment-queries NAME` stores the query set of a database experiment whose queries come from outside the database, so it reruns
   from the database alone (`experiment_query`, migration 0024). Only `protein-homolog` has one: the proteins its script draws from BV-BRC
   (seed 20261105), downloaded, profiled with `ZCurveCodonProfile.FeaturesFromProtein` (27 numbers per window, marked `"Layer": "codon"`)
-  and dropped; the record, the gene's place, the length and the axes are kept. A new seed replaces the stored set; a set seeded for the
-  classic layer (before W3b phase 6d) no longer runs.
+  and dropped; the record, the gene's place, the length and the axes are kept. A new seed replaces the stored set.
 - `run-experiment NAME [--publish] [--out DIR]` reruns a database experiment (`SequencePlatform.Experiments`: `gc-stratum`,
-  `protein-homolog`) and writes its result files to `DIR`; `--publish` also stores it as the experiment's server run, as a rerun queued
-  on the experiments page does. It reads the catalogue and writes only experiment tables, so P9 round 2 allows it.
+  `protein-homolog`, `e5-habitat`, `e2-phage-host`, `wrap-around`, `neighbour-ranking`) and writes its result files to `DIR`;
+  `--publish` also stores it as the experiment's server run, as a rerun queued on the experiments page does. It reads the catalogue and
+  writes only experiment tables.
 
 ## Behaviour
 
@@ -278,7 +276,7 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
 
 ## Known limitations
 
-- **No object storage yet.** A level over 1 MB (chromosomes above about 43 Mbp at 500 bp) is skipped with a message. That
+- **No object storage** (decided, D4). A level over 1 MB (chromosomes above about 43 Mbp at 500 bp) is skipped with a message. That
   doesn't happen for viruses or bacteria.
 - **Segmented viruses:** BV-BRC lists each segment as its own genome, so each becomes its own source and record. Grouping
   segments per virus is a search-time concern.

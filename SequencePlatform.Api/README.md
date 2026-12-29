@@ -10,6 +10,9 @@ and no 24-letter piece of it is stored or logged either.
 
 ## Run it
 
+On this machine the platform runs in Docker (`hosting/local/README.md`): no dotnet process on the host. The steps below are for
+wherever dotnet is allowed.
+
 1. Migrate the database and create a user. The key is printed once; only its hash is stored.
 
    ```
@@ -30,15 +33,12 @@ the TLS in front of Kestrel, which listens on localhost only, and the API connec
 (migration 0021; `hosting/tencent/README.md`). The API tests connect as that role too, so a write it isn't granted fails a test.
 Revoke a key with `dotnet run --project SequencePlatform.Ingest -- disable-user alice`.
 
-## Run it with Aspire
+## Publish with Aspire
 
-`dotnet run --project SequencePlatform.AppHost` runs the database migration, then the API and the worker as two processes of this
-project (`SearchWorker__Enabled=false` on the API), with logs, traces and metrics on the dashboard whose login URL it prints. It uses the
-database in the git-ignored `SequencePlatform.Ingest/appsettings.json`, and the API stays on http://localhost:5080. Aspire gives no
-cluster: it starts the services here and generates their deployment files. Keep one worker, because at startup it requeues every
+The AppHost is for the server's publish only (its run mode was removed on 2026-12-04). It writes the services as Docker Compose, on
+their own empty `postgres:17`, with the API on 127.0.0.1:5080 only: `migrate`, then the API, the search worker and the experiment
+worker as processes of this project (`SearchWorker__Enabled=false` on the API). Keep one worker, because at startup it requeues every
 running job as its own.
-
-The same services as Docker Compose, on their own empty `postgres:17`, with the API on 127.0.0.1:5080 only:
 
 ```
 dotnet run --project SequencePlatform.AppHost --no-launch-profile -- --operation publish --step deploy --output-path deploy/compose
@@ -59,7 +59,7 @@ and htm with no build step and no Node: `vendor/` holds their pinned files, each
 every `/api` call still needs the key. A FASTA file goes from the browser straight to the API, so the no-DNA guarantee below covers it.
 
 A record's page shows its lineages, nearest relatives, dinucleotide signature (Karlin, Z-curve coefficients or the gene layer's mean
-window), Z-curve path and, for BV-BRC genomes, its genes: pick one to see its Z-curve over codon positions 1 and 2, redrawn from the
+window), Z-curve path and, for records with a gene layer, its genes: pick one to see its Z-curve over codon positions 1 and 2, redrawn from the
 stored windows; the path panel can also build the genome's path from its genes alone (Source: Genes), and highlights the picked gene. `#/compare?ids=a,b,c` (from the catalogue's checkboxes, a record's nearest relatives, or the top hits of a search) puts 2 or 3 records on shared plots, each in its own colour that the legend switches on and off
 everywhere: their Z-curve paths, from the genome windows or from the genes, with the picked protein's genes highlighted (circular chromosomes from the replication origin, `results/CompareOverlay_Check.csv`; scaled to the
 same genome length or in bases), their signatures as grouped bars, and their copies of a protein family they all carry (or any gene
@@ -79,11 +79,11 @@ built from public records only, so private uploads don't shape anyone else's ran
 | GET | `/api/sequences/facets` | Filter choices with record counts over what the caller can see: `kinds`, `kindGroups` (with their member kinds) and `providers`, largest first, plus `total` |
 | GET | `/api/sequences/{id}` | Metadata, provider / NCBI / GTDB lineage, annotations, stored levels, provenance, and `originBp`: where its `1-origin` levels start (its replication origin), when it has them |
 | GET | `/api/sequences/{id}/profile?windowSize=&origin=` | One level as ZCWP bytes (`application/x-zcwp`), 500 / 2000 / 8000 / 32000; `origin=true` gives a circular chromosome's level laid out from its replication origin (2000 bp and up, where stored) |
-| POST | `/api/sequences` | Upload `text/x-fasta` (any number of records), `application/x-genbank` (a GenBank flat file, plain or gzip, any number of records: each record's CDS features become its gene layer, migration 0029) or `application/x-zcwp` (the 500 bp level, with `lengthBp`); `kind` required, `name`, `taxid`, `dataClass` (default `restricted`), `recordId` for a profile. `predict=true` reads each record's genes from its bases (`GenePrediction`; FASTA and `kind=virus` only, up to 100,000 bases a record, otherwise a 400): opt-in, because the rule was measured on eukaryote-infecting RNA viruses and nothing tells the API whether an upload is one; the layer gets no amino-acid k-mers, so relatives and trees stay on curated proteins. 201 with the new records, a GenBank record with what its CDS gave (`genes`), a predicted one with its candidate ORFs and kept genes (`predicted`) |
+| POST | `/api/sequences` | Upload `text/x-fasta` (any number of records), `application/x-genbank` (a GenBank flat file, plain or gzip, any number of records: each record's CDS features become its gene layer, migration 0029) or `application/x-zcwp` (the 500 bp level, with `lengthBp`); `kind` required, `name`, `taxid`, `dataClass` (default `restricted`), `recordId` for a profile. `predict=true` reads each record's genes from its bases (`GenePrediction`; FASTA and `kind=virus` only, up to 100,000 bases a record, otherwise a 400): opt-in, because the rule was measured on eukaryote-infecting RNA viruses and nothing tells the API whether an upload is one; the layer's amino-acid 4-mers are stored under status `predicted` and read only as the Suggested CVTree query vector, so curated relatives and trees are unchanged. 201 with the new records, a GenBank record with what its CDS gave (`genes`), a predicted one with its candidate ORFs and kept genes (`predicted`) |
 | POST | `/api/sequences/{id}/genes` | Your FASTA upload's gene layer from a GenBank file (plain or gzip): the file's record whose bases have the upload's SHA-256 gives the genes; none is a 400. Replaces any layer it had; someone else's upload or a catalogue record is a 404 |
 | POST | `/api/searches/similar` | Queue find-similar for one FASTA record or a ZCWP query (forward strand, optionally the reverse right after it); catalogue filters, `ratio` (0.25–1, default 0.5), `top` (1–1000, default 50), `lengthBp` for a profile. 202 + `Location` |
 | POST | `/api/searches/localize` | The same for a fragment: ≥ 4 kbp over the catalogue, or any length with `record`; `top` 1–100 (default 20) |
-| POST | `/api/searches/protein` | Queue a protein search: one protein as a FASTA record or bare letters (`text/x-fasta` or `text/plain`), ≥ 333 aa; catalogue filters, `code` (11, default, or 4), `top` (1–1000, default 50). 202 + `Location` |
+| POST | `/api/searches/protein` | Queue a protein search: one protein as a FASTA record or bare letters (`text/x-fasta` or `text/plain`), ≥ 50 aa; catalogue filters, `code` (11, default, or 4), `top` (1–1000, default 50). 202 + `Location` |
 | GET | `/api/searches/{id}` | Status (Queued, Running, Done, Failed, Expired), parameters, summary, and once done one page of one hit list: `list` = Ranked / Identical / NotComparable, `after`, `limit` |
 | GET | `/api/searches/{id}/query` | A protein search's query as the windows it was compared with (the expected Z-curve, never the letters), in the gene windows' format, so the page can draw it over a hit gene; 404 for someone else's search, a DNA search, or once expired |
 | DELETE | `/api/searches/{id}` | Drop the query profile and results now (D7); 204. The search stays as Expired with its summary |
@@ -111,15 +111,15 @@ Requests for each are in [Sequences.http](Sequences.http) and [Searches.http](Se
 
 ## Experiments (P9)
 
-Experiments run offline: `scripts/platform-checks/p9_*.cs` compute on the frozen snapshot database `sequence_platform_p9` and, with
+Experiments run offline: `scripts/platform-checks/p9_*.cs` compute on the live database, recording its fingerprint, and, with
 `--publish`, write their run and findings here (`ExperimentStore`, migration 0012). A publish replaces the previous run of the same
 name. Findings about records that have since been deleted, or that aren't public, are skipped. The API only reads them; the UI shows
 them under Experiments.
 
-Reruns (migration 0024): an experiment that needs only the database (`SequencePlatform.Experiments`; today `gc-stratum` and
-`protein-homolog`) can be rerun by an admin (`app_user.is_admin`, from the Ingest's `add-user --admin` / `set-admin`). The job goes to
-`experiment_job`, and the experiment worker (`ExperimentWorker`, a third process: the AppHost's `experiments`, or the API's own http
-launch profile) runs one at a time, only while no search is queued or running, and publishes the result as the experiment's `server`
+Reruns (migration 0024): an experiment that needs only the database (`SequencePlatform.Experiments`: `gc-stratum`,
+`protein-homolog`, `e5-habitat`, `e2-phage-host`, `wrap-around`, `neighbour-ranking`) can be rerun by an admin (`app_user.is_admin`,
+from the Ingest's `add-user --admin` / `set-admin`). The job goes to `experiment_job`, and the experiment worker (`ExperimentWorker`, a
+third process: the `experiments` service) runs one at a time, only while no search is queued or running, and publishes the result as the experiment's `server`
 run beside the article's. Row-level security keeps `sequence_app` to server runs: it can't insert, delete or add files or findings to
 an article run.
 
@@ -199,25 +199,23 @@ days (D7), then the search is Expired and keeps only its parameters, the query's
 ## Protein search
 
 Which stored genes encode a protein (P7): the protein is turned into the Z-curve windows its gene would have on codon positions 1
-and 2 (synonymous codons weighted equally, genetic code 11 or 4) and compared with the genes BV-BRC annotates on the matching
-records (`gene_profile_codon`, migrations 0026 and 0027, filled by `backfill-genes`). A protein of 500 aa or more has windows of 333 positions from
-the start codon and meets the genes of 500 aa and up. A protein of 50–499 aa is split into 5 equal windows and meets only the genes
-within 10% of its length, so the search reads only those length buckets. Proteins under 50 aa are refused with 400. Uploads and NCBI
-eukaryotes have no gene rows, so only BV-BRC records are searched. The job keeps the windows, the length and the SHA-256 of the letters, never the letters (migration
-0015). A hit is one gene: its record, `geneStartBp` (0-based) and `geneEndBp` (exclusive, stop codon included) on the stored
-strand, its `strand`, its BV-BRC protein family (`familyId`, PGF_…) and that family's `product`. There is one list, Ranked, and no p
-or E yet.
+and 2 (synonymous codons weighted equally, genetic code 11 or 4) and compared with the stored genes of the matching records: BV-BRC's,
+the NCBI-annotated eukaryotes', the predicted layers' and, for their owner, GenBank uploads' (the layer `ProteinSearch:Layer` names,
+below). A protein of 500 aa or more has windows of 333 positions from the start codon and meets the genes of 500 aa and up. A protein of
+50–499 aa is split into 5 equal windows and meets only the genes within 10% of its length, so the search reads only those length
+buckets. Proteins under 50 aa are refused with 400. The job keeps the windows, the length and the SHA-256 of the letters, never the
+letters (migration 0015). A hit is one gene: its record, `geneStartBp` (0-based) and `geneEndBp` (exclusive, stop codon included) on the
+stored strand, its `strand`, its protein family (`familyId`, PGF_…) and that family's `product` where it has one, and the gene's own
+name. There is one list, Ranked. `weakSignal` stays false for proteins.
 
-Measured over the local catalogue (58,141 records, 64.3M genes), from BV-BRC's own proteins alone
-(`results/ProteinSearch_CatalogueV2.csv`, 301 proteins from 13 genomes): the right family comes first for every protein that has
-one, in every length band. The exact gene comes first for 95.0% at 50–99 aa, 95.2% at 100–166, 90.0% at 167–332, 88.1% at 333–499
-and 71.7% at 500 aa and up, and is in the top 10 for 95–100%. When the exact gene isn't first, the gene that is belongs to the
-same family. A search takes 2–8 s. `weakSignal` stays false for proteins.
+On the whole local catalogue (2026-12-18, `results/README.md` §2, residue layer): the right family comes first in every length band, the
+exact gene first for 93.7%, and with the query's genus removed the right family first for 77.4%. A search reads the length buckets it
+needs from PostgreSQL, which is most of its time.
 
 Each hit carries p and E (`log10P`, `pKind`, `log10E`) once `build-protein-null` has run: E is how many genes of other protein
 families would score this high in a search of this size, from real proteins scored against the gene layer. `pKind` Bound means fewer
-than 10 null pairs scored this high, so E is an upper bound (the page shows "< E"). On the check behind it (`results/ProteinNull_Check.csv`),
-63–71% of proteins have E < 0.01 at their best same-family hit (46% at 333–499 aa) and 75–83% have E < 1; E near 1 or above means the hit is unconfirmed.
+than 10 null pairs scored this high, so E is an upper bound (the page shows "< E"). Most homologs score past every sampled pair, so
+their E is that bound, near 0.03 with 30 proteins per bucket; unrelated genes get E in the tens or hundreds.
 
 ## The worker
 
@@ -231,16 +229,16 @@ it is failed instead. Every 10 minutes it applies D7's expiry and reloads the sc
 rebuilds; the cached profiles are refreshed before every search, so a record stored a moment ago is a candidate.
 
 Find-similar keeps its band levels in memory (24 MB at ratio 0.5). Localization streams from the database by default
-(`SearchWorker:CacheLocalization=false`, the server's setting): 0.85-9.6 s per fragment from 128 down to 4 kbp. Local runs (the `http`
-launch profile and the AppHost in run mode) set it to true: every level in memory, 0.5-1.6 s, for about 0.8 GB
+(`SearchWorker:CacheLocalization=false`, the server's setting): 0.85-9.6 s per fragment from 128 down to 4 kbp. The local Docker
+stack and the `http` launch profile set it to true: every level in memory, 0.5-1.6 s, for about 0.8 GB
 (`results/SearchBreakdown_*.csv`). Protein search streams the gene rows its length band needs (0.25-1.05 GB) from the database for
 every query, 2.8-7.8 s locally, so it holds the worker that long and other searches queue behind it. It scores them in place without
 hashing them (`verify-genes` in the Ingest checks the hashes), so most of that time is PostgreSQL's transfer. Other
 settings in the `SearchWorker` section: `Enabled`, `PollInterval`, `StuckAfter`, `MaintenanceInterval`.
 
 `ProteinSearch:Layer` (L41, migration 0030) picks the gene layer new protein searches are built for and scored against: `Codon` (the
-default: `gene_profile_codon`, 27 numbers per window, protein null method version 6) or `Residue` (`gene_profile_residue`, 41 numbers
-at 4 bits, 21 bytes per window, method version 7). Any other value stops the API at startup. A job keeps the layer it was queued with,
+default: `gene_profile_codon`, 27 numbers per window, protein null method version 6) or `Residue` (`gene_profile_residue`, the same
+27 as int8 plus 14 residue numbers at 4 bits, 34 bytes per window, method version 7). Any other value stops the API at startup. A job keeps the layer it was queued with,
 so changing the setting never changes a queued or finished job. Switch to `Residue` only once the residue pass has filled the layer,
 `build-protein-null --layer residue` has run, and the build card's checks pass (`docs/platform/README.md`). Until the residue null is
 built, residue hits carry no p or E. The local stack (`hosting/local/`) runs `Residue` since 2026-12-17, when those checks passed on the

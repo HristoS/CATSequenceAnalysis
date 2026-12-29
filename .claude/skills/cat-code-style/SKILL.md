@@ -5,14 +5,10 @@ description: Apply this repo's C# naming and member-ordering conventions (extrac
 
 # CAT code style
 
-Full derivation and evidence: [docs/code-conventions.md](../../../docs/code-conventions.md) in
-this repo. Read it once if you need the "why"; this file is the quick-reference checklist for
-applying it while writing or editing code.
-
 The baseline was `SequenceAnalise/DNA.cs`, `SequenceAnalise/PatternSearchingKMP.cs`, and
 `SequenceAnalise/NeedlemanWunsch.cs`. The first two were deleted with the CAT removal (view them with
 `git show e152aa4:SequenceAnalise/DNA.cs`); `NeedlemanWunsch.cs` is still in the tree. When in doubt,
-open it and match what it does.
+open it and match what it does. Everything here was observed in those files, not invented.
 
 ## Naming checklist
 
@@ -44,11 +40,25 @@ after it, in call order.
 
 - Default to no comment. Add one only to explain *why* (a derivation, an invariant, a
   workaround) — never to narrate *what* the next line does.
-- No XML `///` doc comments on core algorithm types in this repo's style (see
-  `docs/code-conventions.md` for the one dead-code exception).
+- No XML `///` doc comments on core algorithm types in this repo's style (the one exception in
+  `DNA.cs`, `BucketDistributor`, was dead code and isn't representative).
 - Keep an attribution comment (URL/citation) when a method is ported from a known external
   algorithm reference.
+- Prefer one comment block over a whole method explaining its trick (as
+  `NeedlemanWunsch.Calculate` explains swapping ref/align to bound memory) to per-line narration.
 - Remove unused `using` directives.
+
+## Structural patterns worth keeping
+
+- **Static repository of fixed instances:** a `private static` backing field per instance, exposed
+  through a `public static` PascalCase property. Don't collapse it into a dictionary or enum-keyed
+  lookup without a reason beyond fewer lines: each instance is a distinct, named, compile-time-checked
+  value.
+- **No defensive validation** for states this codebase's own call sites can't produce (no null or
+  length checks there).
+- Constructors: simplest or most-delegating overload first when overloaded.
+- `PatternSearchingKMP.computeLPSArray` was camelCase because it was ported from a reference
+  implementation. New private methods are PascalCase.
 
 ## Hard boundary — do not cross
 

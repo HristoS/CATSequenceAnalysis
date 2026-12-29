@@ -32,14 +32,18 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
 - **Warning:** the `*Benchmark*.cs`, `Trilateration*.cs`, and `GenomeScaleStreamingTests.cs` suites are
   experiments, not fast checks — some cases run tens of minutes (up to a synthetic 3.1 Gbp reference). Don't run
   the full suite expecting CI-style feedback. The fast deterministic correctness tests are
-  `ZCurveProfileTests`, `ZCurveWindowedProfileTests`, `ZCurveGeneProfileTests`, `WindowedProfileTests`, `FastaReaderTests`,
-  `GeneratorTests`, `PhylogenyTests`, `GenomeSignaturesTests`, `OrdinationTests`, and `RealGenomeProfileTests`.
+  `ZCurveProfileTests`, `ZCurveWindowedProfileTests`, `ZCurveGeneProfileTests`, `ZCurveCodonProfileTests`, `ZCurveResidueProfileTests`,
+  `WindowedProfileTests`, `FastaReaderTests`, `GeneratorTests`, `PhylogenyTests`, `GenomeSignaturesTests`, `OrdinationTests`, and
+  `RealGenomeProfileTests`.
 - `--filter "Name=Foo(123)"` does not work for parameterized cases with this adapter; use `NUnit.Where` as above.
 - All experiment output (`.csv`) is written to `SequenceAnaliseTests/bin/Debug/net10.0/`. `results/README.md` summarizes every
   result; only CSVs a paper or this file cites are committed in `results/`. The rest were removed on 2026-11-12 and are at commit
   `f5cb655` (`git show f5cb655:results/<name>.csv`), which is what older code comments citing a CSV refer to. The 14 platform-check
   scripts of the classic gene layer (`protein_*_check.cs`, `codon_catalogue_check.cs`, `search_breakdown.cs` and others) were removed on
   2026-12-04 and are at commit `df4e35f`, the last with both gene layers; code comments and `results/README.md` citing them refer to it.
+  On 2026-12-23 the `results/README.md` entries of closed lines were condensed and nine more scripts of closed lines removed
+  (`translation_layer_check.cs`, the three L41 phase-5 consumer checks, and others); both are at commit `5c31530`. A code comment or
+  README line naming a removed script refers to whichever commit its own batch names; `scripts/platform-checks/README.md` lists both.
 - Target framework is net10.0 for every project. The library (`SequenceAnalise`) has no NuGet dependencies; the
   platform projects use Npgsql.
 
@@ -67,33 +71,32 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
     `CompareForQuery` (one level chosen by the query; too-short candidates go to a separate short list). The viral test corpus is
     `data/genomes/viral/` (taxonomy: `SequenceAnaliseTests/ViralTaxonomy.cs`). int16-sum storage was
     prototyped and was *slower* (0.94x), so don't retry it without a new idea.
-- `ZCurveGeneProfile.cs` — the classic per-gene profile (S7.R, S7.S), no longer stored since W3b (migration 0027, 2026-12-03) but still
-  the 9-number shape that gene windows and the gene path read, rebuilt exactly from the codon profile: each CDS in coding orientation, codon positions 1
-  and 2, Legendre moments P0–P2 of x, y, z per window (9 numbers, stored as 16-bit halves; 8 bits lost up to 6 points), compared by a
-  weighted Euclidean distance (`FeatureWeights`, 1 / catalogue variance, P0 z mostly halved; adopted 2026-11-20 by the author's decision,
-  +1.3 to +3.5 points of own gene first, `results/ProteinWeights_Confirm.csv`; changing them means rerunning `build-protein-null`). Per-moment comparisons, learned log-odds credits and hand-made combined credits all lost to this distance (2026-11-22,
-  `results/README.md` §2), so don't replace it without a new idea. Window rule
-  by protein length: from 500 aa, windows of 333 such bases (500 bp of gene) from the start codon; 50–499 aa, 5 equal windows over
-  the whole gene, compared only with genes within ±10% of the query's length (`results/ShortProtein_*.csv`); under 50 aa not kept.
-  Binary format ZCGP v2 (varint-packed gene headers; the window count follows from the length); v3 (S7.T, NCBI eukaryotes) adds per gene
-  the sequence it lies on and its introns, and is written only when some gene needs them, so BV-BRC rows stay v2. Queries come from a gene
-  (`QueryFromGene`) or a protein (`QueryFromProtein`, expected axes over synonymous codons). Moments work only because windows are
-  anchored at the start codon; on the unanchored genome ladder they hurt (`results/GenomeMoments_*.csv`), so `ZCurveWindowedProfile`
-  keeps means.
-- `ZCurveCodonProfile.cs` — the stored gene profile, the only one since W3b (the author's decision, 2026-11-25; migration 0027 dropped the
-  classic `gene_profile` on 2026-12-03, locally; the server still runs classic until its own W3b deploy, `docs/manual-deployment.md`). The
-  platform keeps it in `gene_profile_codon` (migration 0026), filled by `backfill-genes` / `backfill-genes-ncbi`; protein search, gene
-  matching and the protein null (method version "6"; "7" for the residue layer) score it. The null's grid
-  runs from −25 to 1, because the score is 1 − a whitened distance and is negative for unrelated genes. Versions 3–5 binned it on 0..1,
-  with every pair in bin 0 (fixed 2026-12-21). A search job queued before 0027 keeps `gene_layer` classic: readable, not
-  runnable. Gene windows and the gene path read the classic 9 numbers rebuilt exactly from the codon 27
-  (`ZCurveCodonProfile.ToGeneProfile`, `GeneProfiles.ReadRebuiltAsync`). Hydropathy and the membrane marks read codon position 2 in the 27
-  itself (since 2026-12-04: position 2 fixes most of an amino acid's hydropathy and merging position 1 in diluted it; held-out balanced
-  accuracy rose for every kind, bacteria 0.871 → 0.913, `gene_class_check.cs --codon-position`, `results/README.md` §2). Same genes and windows as the classic profile. Per window 27 numbers: P0–P2 of codon position 1 and of position 2 apart, plus the 9 position-1 × position-2 axis products
-  (the codon Z-curve's pair terms). Stored as int8 after whitening and centring (`Scale`, `Mean`, `Step`, fitted 2026-11-25 on a
-  catalogue sample by `scripts/platform-checks/codon_constants_fit.cs`; changing them means re-encoding the layer), as ZCGP v4/v5 (the same gene list, window-major payload), and scored by an AVX2 `ScoreRow` that is bit-identical to
-  its scalar path. Homolog top-1 38.2% → 65.7% on 64 new genomes; 8 bits lost nothing, while PCA/Hadamard truncation lost accuracy
-  (`results/README.md` §2).
+- `ZCurveGeneProfile.cs` — the classic 9-number gene profile (S7.R, S7.S). No longer stored (migration 0027), but still the shape gene
+  windows and the gene path read, rebuilt exactly from the codon profile. It holds the rules all three gene profiles share: each CDS in
+  coding orientation, codon positions 1 and 2, Legendre moments P0–P2 of x, y, z per window, windows anchored at the start codon (from
+  500 aa, windows of 333 such bases; 50–499 aa, 5 equal windows, compared only with genes within ±10% of the query's length; under 50 aa
+  not kept), and the ZCGP gene-list header (v2; v3 adds the sequence a gene lies on and its introns, for NCBI eukaryotes). Queries come
+  from a gene or a protein (expected axes over synonymous codons). Moments work only because windows are anchored at the start codon;
+  on the unanchored genome ladder they hurt (`results/GenomeMoments_*.csv`), so `ZCurveWindowedProfile` keeps means. Scores are a
+  weighted Euclidean distance: per-moment comparisons and learned or hand-made credits all lost to it, and a wider length band loses
+  homologs across genera (`results/README.md` §2), so don't change either without a new idea.
+- `ZCurveCodonProfile.cs` — the codon gene profile, in `gene_profile_codon` (migration 0026; it replaced the classic one in W3b, locally
+  2026-12-03 and on the server 2026-12-09). Per window 27 numbers: P0–P2 of codon position 1 and of position 2 apart, plus the 9
+  position-1 × position-2 axis products (the codon Z-curve's pair terms). Stored as int8 after whitening and centring (`Scale`, `Mean`,
+  `Step`, fitted on a catalogue sample by `scripts/platform-checks/codon_constants_fit.cs`; changing them means re-encoding the layer), as
+  ZCGP v4/v5, and scored by an AVX2 `ScoreRow` bit-identical to its scalar path. Homolog top-1 38.2% → 65.7% over the classic profile on
+  64 new genomes; 8 bits lost nothing, PCA/Hadamard truncation lost accuracy. The score is 1 − a whitened distance, negative for
+  unrelated genes, so the protein null's grid runs from −25 to 1 (method version 6; versions 3–5 binned it on 0..1 and are stale). Gene
+  windows and the gene path read the classic 9 rebuilt exactly from the 27 (`ToGeneProfile`, `GeneProfiles.ReadRebuiltAsync`);
+  hydropathy and the membrane marks read codon position 2 in the 27 (held-out balanced accuracy in bacteria 0.871 → 0.913,
+  `gene_class_check.cs --codon-position`).
+- `ZCurveResidueProfile.cs` — L41, the residue gene profile, in `gene_profile_residue` (migration 0030); local protein search runs on it
+  (`ProteinSearch:Layer`), the server still on codon. Per window the 27 as `ZCurveCodonProfile`'s own int8 bytes, plus 14 residue numbers
+  at 4 bits (step 0.36, ±7): P0–P2 of the shares of four amino-acid groups (LVIMC, AGSTP, FYW, EDNQ; KRH is the rest) and the helix and
+  strand hydrophobic moments. 34 B a window, ZCGP 8 / 9, protein null method version 7. `ToCodonProfile()` is a byte copy, so readers of
+  the 27 get identical numbers. Homolog top-1 +8.3 points over the 27 on an unseen cross-genus corpus (`data/genomes/confirm64c`); no
+  group could leave, and tuning the weights, the step and the content changed nothing (`results/README.md` §2). Same genes and buckets as
+  the codon layer, and every gene pass writes both. Moving the 27's readers here and dropping `gene_profile_codon` is open.
 - `WindowedProfile.cs` — same windowed/sliding-alignment structure, but each window is a sparse k-mer frequency
   vector (default k=4) compared by cosine. Richer signal, heavier memory; used as a comparison point.
 - `FastaReader.cs` — gzip-transparent FASTA parser for the real genomes in `data/genomes/`. Passes IUPAC
@@ -117,8 +120,7 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
 - `SequencePlatform.Core/` (library, Npgsql): `Database` (connection settings, create-if-missing, migrations), the schema
   as embedded `Migrations/*.sql` (append-only once applied; versions are the file names), `ProfileLevels` (ladder levels as
   ZCWP bytes inline up to 1 MB: insert in the caller's transaction, read one, stream one level of all sequences; written as ZCWP
-  version 2, float16, since 2026-11-05, from `RecordStore.Ladder`, which rounds every level so a query's ladder equals the stored one;
-  `convert-levels-half` rewrote the old rows. On disk that saved almost nothing, since TOAST already compressed float32 by half),
+  version 2, float16, from `RecordStore.Ladder`, which rounds every level so a query's ladder equals the stored one),
   `Catalogue` (keyset-paged record listing with kind/rank/length/provider/name filters), `ConnectionString`, `ProfileCache`
   (one level, optionally one length range, in memory, refreshed incrementally), `SimilaritySearch` (find-similar: only records
   of length [rL, L/r], default r = 0.5, at one level, both query strands; unbanded scores measure containment, not
@@ -129,23 +131,22 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   skew; their 2/8/32 kbp levels stored under method version `1-origin` by `build-origins`; find-similar and the genome null score
   both versions of a record and of the query and keep the best; localization stays unrotated), `SearchLog` (a search as an asynchronous job, migration 0009: keeps both strands' fine query profile and
   SHA-256, never DNA; result lists ranked / identical / not_comparable; D7 expiry after 30 days or on DELETE keeps only hashes,
-  length and summary), `GeneProfiles` / `ProteinKmers` (the gene layer: `ZCurveCodonProfile` rows in `gene_profile_codon` (W3b,
-  0026; 0027 dropped S7.S's `ZCurveGeneProfile` rows in `gene_profile`) by length bucket, 0 for genes of 500 aa and up and 1–25 for
-  50 · 1.1^b aa; amino-acid 4-mer counts (3-mers dropped by 0016: `ProteinKmers.Shorter` derives them); BV-BRC protein
+  length and summary), `GeneProfiles` / `ProteinKmers` (the gene layer: `ZCurveCodonProfile` rows in `gene_profile_codon` and
+  `ZCurveResidueProfile` rows in `gene_profile_residue`, the same genes, written together, by length bucket, 0 for genes of 500 aa and
+  up and 1–25 for 50 · 1.1^b aa; amino-acid 4-mer counts (3-mers dropped by 0016: `ProteinKmers.Shorter` derives them); BV-BRC protein
   families; all filled by `backfill-genes`, and for annotated NCBI eukaryotes by `backfill-genes-ncbi` from the CDS file, with the
   sequences genes lie on listed in `annotations.ncbi.gene_layer` and kept on protein hits as `search_hit.gene_sequence`, migration 0020),
   `ProteinSearch` (P7, migrations 0015 and 0017: a protein ≥ 50 aa, never stored, as expected Z-curve windows, compared with the long
-  genes or with the genes within ±10% of its length, reading only those buckets from the database and scoring them in place (`ZCurveCodonProfile.ScoreRow`, no decode and no
-  per-query hash: `verify-genes` checks the rows; since then PostgreSQL's transfer is most of a query, `results/SearchBreakdown_*.csv`, and `cluster-genes` keeps each bucket's rows together); each hit carries p and E against genes of other families, `ProteinScoreNull`, migration 0019, built by `build-protein-null`). `GeneMatching` pairs a gene with its reciprocal best hit in another record by the same codon score, for genes without a family (NCBI eukaryotes; `results/GeneMatch_Check.csv`), served on demand, nothing stored. `GeneNames` (migration
+  genes or with the genes within ±10% of its length, on the layer `ProteinSearch:Layer` names, reading only those buckets from the
+  database and scoring them in place (the layer's `ScoreRow`, no decode and no per-query hash: `verify-genes` checks the rows; since then PostgreSQL's transfer is most of a query, `results/SearchBreakdown_*.csv`, and `cluster-genes` keeps each bucket's rows together); each hit carries p and E against genes of other families, `ProteinScoreNull`, migration 0019, built by `build-protein-null`). `GeneMatching` pairs a gene with its reciprocal best hit in another record by the same codon score, for genes without a family (NCBI eukaryotes; `results/GeneMatch_Check.csv`), served on demand, nothing stored. `GeneNames` (migration
   0025) keeps each gene's name as its provider gives it (BV-BRC product, NCBI `[protein=]`), one int array per record in gene-profile order;
   the gene passes write it and `backfill-gene-names` fills older records.
   `GenePrediction` (migration 0031, 2026-12-22) reads genes from the bases alone where a provider annotates none: every ORF of 50 aa or more
   from its first in-frame ATG to its stop, kept longest first with buried ones dropped, written by `backfill-genes-predicted` and marked by
-  `gene_name.source` = 'predicted'. **Only** for the eukaryote-infecting RNA virus families in `GenePrediction.Families`, where it was measured
-  (93.5% of annotated genes found, 0.38 extra per gene, 86.6% with the annotated start, 90.9% right gene first, against Prodigal's
-  90.5% / 0.17 / 72.4% / 85.8%; `results/README.md` §2); bacteria, archaea and phages start at a Shine-Dalgarno sequence, where Prodigal is far
-  better (88–98% of starts confirmed in the lab, against 87.2% for our best model) and this rule was not measured. Predicted genes carry no
-  family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;
+  `gene_name.source` = 'predicted'. **Only** for the eukaryote-infecting RNA virus families in `GenePrediction.Families`, where it was
+  measured (90.9% right gene first against Prodigal's 85.8%, `results/README.md` §2). Bacteria, archaea and phages start at a
+  Shine-Dalgarno sequence, where Prodigal is far better than every start picker we built (94.8% of lab-confirmed starts against our best
+  87.2%), so don't extend the rule there without a new idea. Predicted genes carry no family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;
   `RecordGeneLayer.KmerStatusOf` is the one place that decides it), which every reader of the curated CVTree index filters out, so the
   signatures, relatives and trees stay on curated proteins and a predicted vector is served only as the suggested view. What predicted genes
   join is protein search, gene matching, `/genes/{index}/neighbours` and that suggested view. A FASTA upload can ask for the same with `predict=true` (`kind=virus`, ≤ 100,000 bases a record; opt-in because the API
@@ -194,22 +195,21 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   migrate and every Ingest command, with the repository mounted read-only). The catalogue is in the stack's own `postgres:17` on
   `127.0.0.1:5433`, because a container reading the Windows PostgreSQL through Docker Desktop's forwarding made protein search 3.6–16× slower.
   The settings mirror the AppHost's; see its README.
-- `SequencePlatform.AppHost/` and `SequencePlatform.ServiceDefaults/` (P6): Aspire, now for the server's publish only. Run mode (unused locally) starts `migrate`, then `api`, `worker` and
-  `experiments` (the experiment worker, waiting while searches are pending) as three processes of the API project on the local database; publish mode writes Docker Compose with its own empty `postgres:17`, where the API and
-  worker connect as the least-privilege role `sequence_app` (migration 0021: reads all, writes only uploads and search jobs; `migrate` sets its
+- `SequencePlatform.AppHost/` and `SequencePlatform.ServiceDefaults/` (P6): Aspire, for the server's publish only (the run-mode branch was
+  removed on 2026-12-04). Publish writes Docker Compose with its own empty `postgres:17`: `migrate`, then `api`, `worker` and
+  `experiments` (the experiment worker, waiting while searches are pending) as processes of the API project, where the API and
+  workers connect as the least-privilege role `sequence_app` (migration 0021: reads all, writes only uploads and search jobs; `migrate` sets its
   generated password; the platform tests run the API as it, via `-c role=`). No broker:
   PostgreSQL stays the queue. Exactly one search worker and one experiment worker. Generated output goes to the git-ignored `deploy/` (its `.env` holds a password).
-- `SequencePlatform.Ingest/`: console app that fills the DB from BV-BRC: download → profile (`FromStream`, never a whole
+- `SequencePlatform.Ingest/`: console app that fills the DB from BV-BRC and NCBI: download → profile (`FromStream`, never a whole
   string) → store ladder levels and annotations → delete the file. `ingest-bvbrc --per-species` adds one genome per species not yet stored;
   `ingest-ncbi` is the eukaryote pilot: one record per assembly with summed nuclear dinucleotide counts and no profile levels, streamed
   with no temp file, human refused in code; annotated assemblies also get the gene layer (no 6-mers: those would need the genome again).
   Since migration 0022 (2026-11-11) each nuclear sequence of at least 100 kbp keeps its own 500 bp and 32 kbp levels in `chromosome_level`
   (`ChromosomeLevels` in Core), built in the same pass, for drawing one chromosome at a time; nothing searches them, and a eukaryote's
-  chromosomes are never joined. `backfill-chromosomes` re-downloads older genomes and keeps levels only if length and dinucleotide counts match. Commands `migrate`, `ingest-bvbrc`, `ingest-ncbi`, `load-taxonomy`, `stats`, `list`,
-  `profile`, `search-similar`, `localize`, `build-null`, `build-neighbours`, `build-origins`, `convert-levels-half`, `backfill-kmers`,
-  `backfill-genes`, `backfill-genes-ncbi`, `backfill-gene-names`, `backfill-chromosomes`, `build-protein-null`, `verify-genes`, `cluster-genes`, `add-user`,
-  `disable-user`, and `check` / `catch-up` (every derived layer in dependency order: what's owed, then run it; on the server
-  `cat-deploy check` and `cat-deploy job start catch-up`); see its README.
+  chromosomes are never joined. `backfill-chromosomes` re-downloads older genomes and keeps levels only if length and dinucleotide counts
+  match. Every command is in its README and at the top of `Program.cs`; `check` / `catch-up` run every derived layer in dependency
+  order (what's owed, then run it; on the server `cat-deploy check` and `cat-deploy job start catch-up`).
   6-mer counts per record (`record_kmer`, migration 0013, D8 widened 2026-11-04) are stored at ingest; `backfill-kmers` re-downloads older
   records and stores counts only where the SHA-256 matches. Measurement scripts for the platform's
   `results/` rows: `scripts/platform-checks/` (run from the repo root with `SEQUENCE_PLATFORM_DB` set).

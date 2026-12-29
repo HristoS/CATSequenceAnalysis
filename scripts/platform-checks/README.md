@@ -8,6 +8,17 @@ Kept here: scripts that produce a result a paper or `CLAUDE.md` cites, the P9 ex
 checks, and current work. One-off checks whose decision is made were removed on 2026-11-12 and are at commit `f5cb655`
 (`git show f5cb655:scripts/platform-checks/<name>`).
 
+**Checks of closed lines, removed on 2026-12-23.** Each is at commit `5c31530`
+(`git show 5c31530:scripts/platform-checks/<name>.cs`), and each line's numbers are in `results/README.md`:
+- `translation_layer_check.cs` — the every-start translation layer and the start-tolerant length rule, closed 2026-12-15;
+- `codon_from_residue_check.cs`, `residue_match_check.cs`, `membrane_residue_check.cs` — L41 phase 5's consumer checks, moot since the
+  mixed layout keeps the 27 exact (2026-12-17);
+- `protein_null_range_check.cs` — the diagnostic behind the protein null's grid, fixed 2026-12-21 (versions 6 and 7);
+- `gene_name_order_check.cs` — same-start gene names, fixed the day it ran (2026-12-04, `GeneProfiles.InStoredOrder`);
+- `contrast_check.cs` — the group-contrast runner for visitors, stopped 2026-11-12;
+- `p9_e1b_check.cs` — E1b's gate (wholesale renames, run timing), spent once E1b ran;
+- `splice_twist_check.cs` — the DNA's 3-D geometry at splice sites, closed 2026-12-23 (+0.002 AUC over a length-only control).
+
 Run from the repository root with the connection string in the environment (file-based apps don't see
 `SequencePlatform.Ingest/appsettings.json`):
 
@@ -27,7 +38,8 @@ were removed:
 Each is at commit `df4e35f`, the last commit with both gene layers (`git show df4e35f:scripts/platform-checks/<name>.cs`). To reproduce a
 number, check out that commit and point the connection at an archive dump (`sequence_platform_2026-11-12_P9b.dump` or older).
 `codon_constants_fit` was kept, since it is how the codon profile's constants are refitted; it now selects its sample from
-`gene_profile_codon`.
+`gene_profile_codon`. `codon_confirm_download` came back on 2026-12-16 (the author's decision), because the cross-genus corpora it
+downloads are kept for repeated protein-search checks.
 
 | Script | Result | What it does |
 |---|---|---|
@@ -49,19 +61,19 @@ number, check out that commit and point the connection at an archive dump (`sequ
 | `cvtree_relatives_check.cs` | — (summary in `results/README.md`) | The 10 nearest relatives on hashed CVTree vs log ρ\*, per group; build time, 16-bit memory, query time |
 | `gene_match_check.cs` | `GeneMatch_Check.csv` | Reciprocal best hits by gene score between two related eukaryotes |
 | `membrane_codon_publish.cs` | — (experiments page, `membrane-genes` server run) | Publishes the membrane rerun on codon position 2 (2026-12-04) from `gene_class_check.cs`'s `_CodonPosition.csv` and `_CodonArms.csv`, beside the article run |
-| `gene_name_order_check.cs` | — (summary in `results/README.md` §2) | Stored gene names on genes that share a start, against BV-BRC's product by place (2026-12-04) |
 | `overnight_catalogue.ps1` | — | The overnight catalogue run (2026-11-22): gene names, NCBI retries and rechecks, new BV-BRC species, the rebuilds after an ingest, then chromosome levels; logs to `.logs\overnight-*` |
 | `gene_class_check.cs` | `GeneClass_*.csv` (experiments page `membrane-genes`) | Membrane vs soluble genes from the stored gene profile, on families and phyla held out from training (round-2 corpus); `--contrast enzymes` the harder contrast, `--names-only` the label check, `--transfer` the per-gene cut across bacteria, archaea and viruses; `--transfer --live` the same cut on eukaryote and virus genes labelled from their stored names (live database); `--codon-position` codon position 2's −(x₂ + y₂) against the merged −(x + y) on held-out bacteria (2026-12-04) |
-| `fetch_eukaryotes.cs` | — | Downloads the eukaryote pairs the splice and gene checks use into `data/genomes/eukaryotes/` (git-ignored), checked against the stored SHA-256 |
-| `splice_join_check.cs`, `splice_twist_check.cs` | — | Current work (2026-11-12): splice sites from Z-curve and DNA shape; no database |
+| `fetch_eukaryotes.cs` | — | Downloads the eukaryote pairs the splice and gene checks use into `data/genomes/eukaryotes/` (git-ignored), checked against the stored SHA-256. The DNAshape pentamer table `shape/pentamers.txt` that `splice_join_check.cs` needs is not fetched here: it is kept beside them |
+| `eukaryote_intron_share.cs` | — (summary in `results/README.md` §2) | The single-exon share of every annotated eukaryote's stored genes, per genome and kingdom: the ceiling for any ORF-only gene rule (2026-12-23). Read-only |
+| `splice_join_check.cs` | — (summary in `results/README.md` §2) | Eukaryote genes as a chain of exons: candidate GT/AG cuts from Z-curve and DNA shape, then a dynamic programme joining them in frame. Coding score per arm: Z-curve composition, a 64-codon table, and since 2026-12-23 a hexamer table and the bootstrapped (no-annotation) forms of both. `--branch` adds the branch point and polypyrimidine tract to the acceptor model (2026-12-23; off by default, and off it reproduces every pre-existing arm to the digit). Needs `data/genomes/eukaryotes/` and its `shape/pentamers.txt`; no database. `[folder] [output.csv] [Podospora\|Nelumbo]` |
+| `eukaryote_boundary_check.cs` | — (summary in `results/README.md` §2) | Can the profile see where a eukaryotic gene begins and ends: the transcript's own ends from `_genomic.gff.gz` against near (±1,000 nt) and far (intergenic) decoys, arms control / motif / composition / all, trained on one genome of a pair and scored on the other (2026-12-23). Fetches the GFF through `shared/EukaryoteFiles.cs` on first use; needs `data/genomes/eukaryotes/`, no database and no pentamer table. Its `Pwm`, `Score`, `Fit`, `Solve` and `Logit` are copied from `splice_join_check.cs` on purpose, so that script's committed baseline cannot move. `[output.csv] [Podospora\|Nelumbo]` |
 | `p9_corpus.cs`, `p9_e1_outliers.cs` … `p9_e5_habitat.cs` | `P9_*.csv` | P9 experiments on the live database (`shared/ExperimentCorpus.cs`: every public record, fingerprint recorded, not enforced); `--publish` writes them to `ExperimentStore` |
 | `p9_corpus.cs` | `P9_Corpus.csv` | The corpus every P9 script reads, per group, with input coverage and the fingerprint; `--fingerprint` prints the eight table hashes |
-| `p9_e1b_check.cs`, `p9_e1b_cvtree.cs` | `P9_E1b_*.csv` | S9.10: E1's keys checked for wholesale renames and the run timed; then E1b on hashed amino-acid CVTree neighbours (round 2) |
+| `p9_e1b_cvtree.cs` | `P9_E1b_*.csv` | S9.10: E1b, misplaced genomes on hashed amino-acid CVTree neighbours (round 2). Its gate, `p9_e1b_check.cs`, was removed 2026-12-23 (at `5c31530`) |
 | `p9_e2b_phage_host.cs` | `P9_E2b_*.csv` | S9.11 arm A6: phage host from both-strand 6-mer frequencies (round 2). Arm C's gate, `p9_e2b_check.cs`, was removed 2026-12-04 (at `df4e35f`) |
-| `contrast_check.cs` | `ContrastCheck_*.csv` | Group-contrast runner for visitors (E5 replay, random-halves control, timing, coverage); stopped, kept for its result line |
 | `p9_kmer_check.cs`, `insert_check.cs` | `P9_KmerCheck.csv`, `P9_InsertCheck.csv` | P9 follow-ups: longer k-mers for phage host; inserts between two genomes |
+| `codon_constants_fit.cs` | — (the constants live in the library) | Fits `ZCurveCodonProfile`'s `Scale`, `Mean` and `Step` on a seeded catalogue sample, downloaded in memory and dropped. Changing them means re-encoding the gene layer |
 | `residue_constants_fit.cs` | — (summary in `results/README.md` §2) | L41 phase 2: `ZCurveResidueProfile`'s Scale and Mean for its 14 residue numbers, from `codon_constants_fit.cs`'s catalogue sample |
+| `codon_confirm_download.cs` | — (the corpora themselves) | Downloads a cross-genus corpus of 64 genomes' CDS into `data/genomes/confirm64*` only, `--seed` and `--exclude` picking a set that shares no genus with the earlier ones (author, 2026-12-16) |
 | `residue_catalogue_check.cs` | — (summary in `results/README.md` §2) | L41 phase 4: the residue gene layer against the codon one on the whole catalogue, paired, before `ProteinSearch:Layer` switches: right family first per band, family top-1 per exclusion tier, `SearchAsync` time. Adapted from `codon_catalogue_check.cs` (at `df4e35f`); run after `cluster-genes` |
-| `codon_from_residue_check.cs` | — (summary in `results/README.md` §2) | L41 phase 5: the codon layer's stored 27 against the 27 read from the residue rows (`ToCodonProfile()`), read-only. Change in sd units, hydropathy, membrane-mark flips and reciprocal pairs kept per kind. It measures agreement, not accuracy |
-| `residue_match_check.cs` | — (summary in `results/README.md` §2) | L41 phase 5: gene matching's accuracy (same-name reciprocal pairs on `gene_match_check.cs`'s two eukaryote pairs) on the int8 27, the residue 27 and all 41 residue numbers. No database |
-| `membrane_residue_check.cs` | — (summary in `results/README.md` §2) | L41 phase 5: the membrane-like mark's accuracy on the 27 read from the residue rows, against each gene's stored name (`gene_class_check.cs --live`'s labels), cuts unchanged; `--virus-cut` refits the virus peak cut on half the viruses and judges it on the other half |
+| `gene_finding_check.cs` | — (summary in `results/README.md` §2) | Gene prediction without annotation, many arms: the cost of a wrong start, predicted layers against Prodigal, start pickers (window order, the DNA start region, the 14, catalogue homology, Shine-Dalgarno and folding, a simulated ribosome, one self-trained model for every kind), `--kozak-scan` and `--orf-finding` (the rule `GenePrediction` ships), and `--cvtree-predicted` (Check B). Kept whole: three of its arms back built features |

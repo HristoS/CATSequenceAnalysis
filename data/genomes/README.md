@@ -4,13 +4,16 @@
 the NCBI Genomes FTP site (`https://ftp.ncbi.nlm.nih.gov/genomes/all/`). Chosen to give a real-world
 phylogenetic distance ladder — several same-species/same-genus pairs, several same-family relatives, and
 several different-phylum outgroups — so `ZCurveWindowedProfile` similarity scores can be
-checked against genuine evolutionary relationships instead of only synthetic random-substitution mutants
-(the gap flagged in `docs/zcurve-windowed-profile-factcheck.md`, "Real biological data").
+checked against genuine evolutionary relationships instead of only synthetic random-substitution mutants.
+`FastaReader` loads them (gzip-transparent); `GenomeCatalog` finds this folder from the test binaries.
 
 Every accession below was resolved programmatically against the
 [NCBI Datasets v2 API](https://api.ncbi.nlm.nih.gov/datasets/v2/genome/taxon/) (not guessed), and every file
 was verified after download: gzip integrity, sequence count, and total base count all recomputed directly
 from the downloaded bytes rather than taken from the source page.
+
+Subfolders: `viral/` holds the 31 bundled viruses (its own README). `eukaryotes/` and `confirm64/`, `confirm64b/`, `confirm64c/` are
+research corpora kept on the author's machine, git-ignored except their READMEs.
 
 ## Genomes, grouped by taxonomy
 
@@ -140,10 +143,3 @@ SHA-256 checksums for every file are not reproduced in full here to keep this ta
 recorded in the download session and can be regenerated with `sha256sum *.fna.gz` — re-verify against a fresh
 NCBI download if a checksum ever needs auditing, since RefSeq occasionally revises a genomic FASTA in place
 under the same accession.
-
-## Not yet done
-
-These are the raw multi-FASTA downloads only — nothing in this repo parses them yet. Loading (strip headers,
-concatenate or select the primary chromosome, decide how to handle the extra plasmid/contig sequences several
-of these assemblies carry) and wiring them into an actual `ZCurveWindowedProfile` comparison
-experiment is separate follow-up work.

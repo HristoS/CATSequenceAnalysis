@@ -14,7 +14,7 @@ addresses replaced by placeholders. Set up 2026-11 from commit `86c7736`.
 
 ## Why this setup
 
-The stack is PostgreSQL 17, a one-off `migrate`, the API with the web UI, and exactly one search worker. It's CPU-only, uses about
+The stack is PostgreSQL 17, a one-off `migrate`, the API with the web UI, exactly one search worker and one experiment worker. It's CPU-only, uses about
 450 MB of RAM in total, and its database holds profiles, never DNA (about 0.5 GB for the 2026-10 catalogue; 11 GB since
 2026-11-06, with the gene layer). With that catalogue the API peaks at about 0.8 GB, during localization (measured locally).
 
@@ -119,41 +119,19 @@ docker compose -p COMPOSE_PROJECT -f docker-compose.yaml --env-file .env.Product
 **Upgrading:**
 1. Take a Lighthouse snapshot.
 2. `git pull`.
-3. Re-run the deploy command from step 6. `migrate` applies the new migrations, which are append-only. The first deploy with migration
-   0021 adds `SEQUENCE_APP_PASSWORD` to `.env.Production`: run the `chmod 600` from step 6 again.
+3. Re-run the deploy command from step 6. `migrate` applies the new migrations, which are append-only.
 4. Run `sudo systemctl restart cat-platform`.
 5. Run `check`, then `catch-up` for whatever it lists as owed: [`docs/manual-deployment.md`](../../docs/manual-deployment.md), step 6.
    If `cat-deploy.sh` changed, reinstall it first (same step).
-
-**Derived tables after a deploy that adds them:** migration 0019 (protein p and E) needs one run of
-`<command>` = `build-protein-null` (6 min on a 4-core workstation over the 2026-11 catalogue; expect several times that on 2 vCPU). It
-fetches about 780 proteins from BV-BRC and stores only score counts. Until it has run, protein hits show no E.
 
 **Seeding or replacing the catalogue:** see [`seed-database.md`](seed-database.md).
 
 **Adding a layer computed locally (P6 S6.5).** Don't dump and restore for this: a restore replaces the server's own users, uploads and
 search log. Since the 2026-11-06 restore, the server's records have the ids the local ones have, so a layer that only adds rows to
-existing records can be rebuilt on the server by the same command from the same commit, and then compared. For the eukaryote gene layer
-(S7.T):
-
-1. Deploy the commit as in **Upgrading**; `migrate` applies migration 0020.
-2. Run the pass through the `migrate` image (about 1.3 GB from NCBI and an hour for the 131 annotated assemblies, extrapolated):
-   `... run --rm --no-deps -T migrate backfill-genes-ncbi --contact EMAIL`.
-3. Run this on both databases; the lines must match. If a `cds_sha256` differs, NCBI re-released that annotation between the two runs:
-   rerun the local pass for it (delete its `protein_kmer` rows first) rather than accept the difference.
-
-   ```sql
-   select s.accession, r.annotations #>> '{ncbi,gene_layer,cds_sha256}' as cds_sha256, count(g.*) as rows, sum(g.byte_size) as bytes,
-          md5(string_agg(encode(g.sha256, 'hex'), '' order by g.bucket)) as rows_md5
-   from sequence_record r join sequence_source s on s.id = r.source_id left join gene_profile_codon g on g.sequence_id = r.id
-   where r.kind = 'eukaryote' group by 1, 2 order by 1;
-   ```
-4. Rewrite the gene table in bucket order, which protein search reads faster (`results/GeneProfileOrder_Check.csv`):
-   `... run --rm --no-deps -T migrate cluster-genes`. Check `df -h` first: it needs free disk about the table's size (6.8 GB locally).
-   It holds an exclusive lock for the rewrite (293 s locally, longer on 2 vCPU), so protein searches wait meanwhile.
-
-New records created locally are a different matter: their ids can collide with uploads made on the server, so they go to the server by
-ingesting there, not by copying rows.
+existing records is rebuilt on the server by the same command from the same commit, and the two are compared by fingerprint
+(`docs/manual-deployment.md`, "After a gene backfill: compare with the local database"; done for the eukaryote gene layer on
+2026-12-10). New records created locally are a different matter: their ids can collide with uploads made on the server, so they go to the
+server by ingesting there, not by copying rows.
 
 **The restricted deploy key (since 2026-11-11).** Claude Code deploys through a separate key that can only run
 [`cat-deploy.sh`](cat-deploy.sh): `status`, `check`, `deploy <commit>` (ends with `check`), `rollback`, `logs`, read-only `admin`

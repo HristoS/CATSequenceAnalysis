@@ -6,7 +6,7 @@ using Npgsql;
 // again. Each file is fetched once from the URL the platform recorded, and the genome is kept only if its SHA-256 is the one the platform
 // stored when it profiled it (the CDS file against the gene layer's cds_sha256). These are research files on this machine only: the
 // platform itself still never stores DNA. Checks train on one genome of a pair and test on its relative, so they come in pairs.
-internal sealed record EukaryoteGenome(long Id, string Label, string Fasta, string? Cds, string? Report);
+internal sealed record EukaryoteGenome(long Id, string Label, string Fasta, string? Cds, string? Report, string? Gff = null);
 
 internal static class EukaryoteFiles
 {
@@ -30,8 +30,13 @@ internal static class EukaryoteFiles
         }
     }
 
-    /// <summary>The genome's local files, downloaded first if missing: genome FASTA, CDS FASTA and assembly report (null without a gene layer).</summary>
-    public static async Task<EukaryoteGenome> GetAsync(NpgsqlDataSource dataSource, long id, string label, Action<string>? log = null)
+    /// <summary>
+    /// The genome's local files, downloaded first if missing: genome FASTA, CDS FASTA and assembly report (null without a gene layer).
+    /// With <paramref name="withGff"/>, also the GFF3 annotation, which is the only file here that carries a transcript's own ends — the
+    /// CDS file starts at the ATG and stops at the stop codon, so it labels no UTR, no transcription start and no cleavage site.
+    /// </summary>
+    public static async Task<EukaryoteGenome> GetAsync(NpgsqlDataSource dataSource, long id, string label, Action<string>? log = null,
+        bool withGff = false)
     {
         string fastaUrl; byte[] fastaSha256; string? cdsUrl, cdsSha256;
         await using (var command = dataSource.CreateCommand(
@@ -48,13 +53,15 @@ internal static class EukaryoteFiles
         }
         Directory.CreateDirectory(Folder);
         var fasta = await FetchAsync(fastaUrl, fastaSha256, log);
-        string? cds = null, report = null;
+        string? cds = null, report = null, gff = null;
         if (cdsUrl is not null)
         {
             cds = await FetchAsync(cdsUrl, cdsSha256 is null ? null : Convert.FromHexString(cdsSha256), log);
             report = await FetchAsync(fastaUrl[..^genomeSuffix.Length] + "_assembly_report.txt", null, log);
+            // No stored hash to check it against, as for the assembly report: the platform never read either file.
+            if (withGff) gff = await FetchAsync(fastaUrl[..^genomeSuffix.Length] + "_genomic.gff.gz", null, log);
         }
-        return new EukaryoteGenome(id, label, fasta, cds, report);
+        return new EukaryoteGenome(id, label, fasta, cds, report, gff);
     }
 
     /// <summary>A local file as text, gunzipped when it ends in .gz.</summary>
