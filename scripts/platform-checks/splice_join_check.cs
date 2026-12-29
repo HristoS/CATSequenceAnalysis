@@ -77,7 +77,18 @@ using SequenceAnalyses;
 // that Podospora. Every annotated gene, single-exon ones too, is put in one class (exact, merged, missed, ...), and each miss gets a reason:
 // its structure can't be formed, it scores too low to be called, or something else outscored it. The arms add one thing at a time, so what
 // is missing reads off the differences. An exploration without a rule: these genomes can't judge a finder improved from it.
-bool genomeWide = args.Contains("--genome");
+//
+// --improve (2026-12-29, card "fix and sharpen the fungal decoder"): arm 5 of --genome as it was, then one change at a time on top of the
+// last kept one, settings tuned on Podospora bellae-mahoneyi alone and judged on the other three.
+//   A  a stretch freed when a call loses to the other strand is decoded again, until nothing changes. Kept if the genes hidden that way
+//      (missed, own score over zero, no call across them) fall by >= 80%, exact genes fall in no genome and calls on no annotated gene
+//      rise by <= 1 point.
+//   B  a start model of 30 bases before the ATG and 3 after as a first-order chain, for the 12 + 3 independent ones, against every ATG of
+//      the training genome or against those inside its genes, whichever tunes better there. Kept if exact genes rise by >= 1.0 point in two
+//      of three genomes and fall by <= 0.5 in the third.
+//   C  a bonus per codon. Kept under B's rule, if calls on no annotated gene also rise by <= 2 points.
+// --genome --again: arm 5 alone with A's fix, and the same account of every gene.
+bool improve = args.Contains("--improve"), again = args.Contains("--again"), genomeWide = improve || args.Contains("--genome");
 bool branch = args.Contains("--branch"), distant = args.Contains("--distant"), unannotated = distant || args.Contains("--unannotated");
 var positional = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
 var folder = positional.Length > 0 ? positional[0] : "data/genomes/eukaryotes";
@@ -869,8 +880,38 @@ static List<Called> BestSet(IEnumerable<Called> calls)
     return kept;
 }
 
+// The best set of a sequence's calls, and what its two strands hold in the stretches a losing call leaves free, until nothing is gained.
+static List<Called> Settle(List<Called> pool, Strand[] both, DecoderModel model)
+{
+    var kept = BestSet(pool);
+    double total = kept.Sum(c => c.Score);
+    while (true)
+    {
+        var free = new List<(int Start, int End)>();
+        int at = 0;
+        foreach (var c in kept.OrderBy(c => c.Exons[0].Start)) { free.Add((at, c.Exons[0].Start)); at = c.Exons[^1].End; }
+        free.Add((at, both[0].Bases.Length));
+        var lost = pool.Except(kept).ToList();
+        var found = new List<Called>();
+        foreach (var s in both)
+            foreach (var (start, end) in free)
+            {
+                if (end - start < 9 || !lost.Any(c => c.Reverse == s.Reverse && c.Exons[0].Start < end && c.Exons[^1].End > start)) continue;
+                int n = s.Bases.Length;
+                found.AddRange(GeneDecoder.Decode(s.Bases, s.Donors, s.DonorScores, s.Acceptors, s.AcceptorScores, model, s.Reverse ? n - end : start, s.Reverse ? n - start : end)
+                    .Select(g => new Called(s.Id, s.Reverse, s.Reverse ? Flip(g.Exons, n) : g.Exons, g.Score)));
+            }
+        if (found.Count == 0) return kept;
+        pool = [.. pool, .. found];
+        var next = BestSet(pool);
+        double gained = next.Sum(c => c.Score);
+        if (gained <= total + 1e-9) return kept;
+        (kept, total) = (next, gained);
+    }
+}
+
 // Each strand is decoded alone, then genes that overlap across strands are settled by score. Dropped holds those that lost.
-(List<Called> Kept, HashSet<Called> Dropped) DecodeGenome(List<Strand> strands, DecoderModel model, List<Annotated>? check = null)
+(List<Called> Kept, HashSet<Called> Dropped) DecodeGenome(List<Strand> strands, DecoderModel model, List<Annotated>? check = null, bool settle = false)
 {
     var calls = new List<Called>[strands.Count];
     int wrongScore = 0, belowTruth = 0;
@@ -892,7 +933,9 @@ static List<Called> BestSet(IEnumerable<Called> calls)
     if (check is not null)
         Log($"   decoder check: {wrongScore} of {calls.Sum(c => c.Count):N0} genes differ from the independent scorer, {belowTruth} of {strands.Count} strands score under their own annotation" +
             (wrongScore + belowTruth > 0 ? "  <-- THE DECODER IS WRONG, void" : ""));
-    var kept = calls.SelectMany(c => c).GroupBy(c => c.SeqId).AsParallel().SelectMany(BestSet).ToList();
+    var kept = settle
+        ? calls.SelectMany(c => c).GroupBy(c => c.SeqId).AsParallel().SelectMany(g => Settle([.. g], [.. strands.Where(s => s.Id == g.Key)], model)).ToList()
+        : calls.SelectMany(c => c).GroupBy(c => c.SeqId).AsParallel().SelectMany(BestSet).ToList();
     return (kept, [.. calls.SelectMany(c => c).Except(kept)]);
 }
 
@@ -1020,14 +1063,162 @@ if (genomeWide)
         Log($"tuned {name}: coding weight {p.Weight}, gene cost {p.Cost}, site bonus {p.Bonus} ({seen.Count} tried); {Try(at).Text}");
         return p;
     }
+    if (improve) { Improve(); return; }
+
+    void Improve()
+    {
+        double[][] axes = [grid[0], grid[1], grid[2], [-0.04, -0.02, 0, 0.02, 0.04, 0.06, 0.08, 0.12, 0.16]];
+        var cuts = CutsOf(source, 0.99);
+        var part = KeptStrands(home, source, cuts).Where(s => tuneIds.Contains(s.Id)).ToList();
+        DecoderModel Build(Trained own, double[,,]? chain, double[] p) => new()
+        {
+            Hexamer = [.. own.SelfHexamerTable.Select(h => h * p[0] + p[3])], Junction = [.. own.SelfCodonTable.Select(c => c * p[0] + p[3])], GeneCost = p[1], SiteBonus = p[2],
+            IntronCost = intronCost, MinIntron = source.MinIntron, IntronLengths = intronLengths, StartPwm = startPwm, StartBefore = chain is null ? startBefore : 30, StartChain = chain,
+            StartConstant = startPwm[startBefore, 0] + startPwm[startBefore + 1, 3] + startPwm[startBefore + 2, 2],
+        };
+        (double[] P, double F) Tune(string name, double[,,]? chain, bool redo, int[] order, params int[][] starts)
+        {
+            var seen = new Dictionary<string, double>();
+            double Try(int[] i)
+            {
+                string key = string.Join(",", i);
+                if (seen.TryGetValue(key, out double known)) return known;
+                var calls = DecodeGenome(part, Build(source, chain, [.. i.Select((x, a) => axes[a][x])]), settle: redo).Kept;
+                return seen[key] = calls.Count == 0 ? 0 : Summary(tuneGenome, calls, Classify(tuneGenome, calls)).F;
+            }
+            int[] best = starts[0];
+            foreach (var start in starts)
+            {
+                int[] at = start;
+                for (int round = 0; round < 2; round++)
+                    foreach (int axis in order)
+                        foreach (int direction in new[] { 1, -1 })
+                            while (at[axis] + direction >= 0 && at[axis] + direction < axes[axis].Length)
+                            {
+                                int[] next = [.. at]; next[axis] += direction;
+                                if (Try(next) <= Try(at)) break;
+                                at = next;
+                            }
+                if (Try(at) > Try(best)) best = at;
+            }
+            double[] p = [.. best.Select((x, a) => axes[a][x])];
+            Log($"tuned {name}: coding weight {p[0]}, gene cost {p[1]}, site bonus {p[2]}, a codon {p[3]}; F {Try(best):F4} on the training genome ({seen.Count} tried)");
+            return (p, Try(best));
+        }
+        int[] IndexOf(double[] p) => [.. p.Select((v, a) => Array.IndexOf(axes[a], v))];
+
+        // The 30 bases before each ATG and the 3 after it, as chain log-odds of the annotated starts against other ATGs.
+        double[,,] ChainAgainst(bool insideOnly)
+        {
+            const int far = 30, places = far + 3;
+            double[,,] real = new double[places, 4, 4], other = new double[places, 4, 4];
+            void Count(double[,,] t, byte[] s, int at)
+            {
+                if (at < far || at + 6 > s.Length) return;
+                int last = 4;
+                for (int i = 0; i < places; i++)
+                {
+                    int b = s[at - far + i + (i < far ? 0 : 3)];
+                    if (b < 4 && i == 0) for (int a = 0; a < 4; a++) t[0, a, b]++;
+                    else if (b < 4 && last < 4) t[i, last, b]++;
+                    last = b;
+                }
+            }
+            foreach (var (id, forward) in home.Sequences)
+                foreach (bool reverse in new[] { false, true })
+                {
+                    var s = reverse ? ReverseComplement(forward) : forward;
+                    var genes = home.All.Where(g => g.SeqId == id && g.Reverse == reverse && !g.Partial).Select(g => reverse ? Flip(g.Exons, s.Length) : g.Exons).ToList();
+                    var starts = genes.Select(g => g[0].Start).ToHashSet();
+                    foreach (int at in starts) Count(real, s, at);
+                    bool Atg(int i) => i + 2 < s.Length && s[i] == 0 && s[i + 1] == 3 && s[i + 2] == 2;
+                    if (insideOnly) { foreach (var g in genes) foreach (var e in g) for (int i = Math.Max(e.Start, g[0].Start + 60); i < e.End - 2; i++) if (Atg(i) && !starts.Contains(i)) Count(other, s, i); }
+                    else for (int i = 0; i < s.Length - 2; i++) if (Atg(i) && !starts.Contains(i)) Count(other, s, i);
+                }
+            var chain = new double[places, 4, 4];
+            for (int i = 0; i < places; i++)
+                for (int a = 0; a < 4; a++)
+                {
+                    double sum1 = 0, sum0 = 0;
+                    for (int b = 0; b < 4; b++) { sum1 += real[i, a, b] + 0.5; sum0 += other[i, a, b] + 0.5; }
+                    for (int b = 0; b < 4; b++) chain[i, a, b] = Math.Log((real[i, a, b] + 0.5) / sum1 / ((other[i, a, b] + 0.5) / sum0));
+                }
+            return chain;
+        }
+
+        var tests = ready[1..];
+        var strands = tests.Select(t => KeptStrands(t.Genome, source, cuts)).ToArray();
+        (double[] Exact, double[] Extra, int[] Hidden) Judge(string name, double[,,]? chain, double[] p, bool redo)
+        {
+            double[] exact = new double[tests.Length], extra = new double[tests.Length]; int[] hidden = new int[tests.Length];
+            for (int t = 0; t < tests.Length; t++)
+            {
+                var (genome, own) = tests[t];
+                var model = Build(own, chain, p);
+                var calls = DecodeGenome(strands[t], model, settle: redo).Kept;
+                var outcomes = Classify(genome, calls);
+                var byStrand = strands[t].ToDictionary(s => (s.Id, s.Reverse));
+                var calledOn = calls.ToLookup(c => c.SeqId);
+                int wrong = calls.AsParallel().Count(c => TruthOf(new Annotated("", c.SeqId, c.Reverse, c.Exons, false, ""), byStrand[(c.SeqId, c.Reverse)], model) is var own1 && (own1.Reason is not null || Math.Abs(own1.Total - c.Score) > 1e-5));
+                int crossing = calledOn.Sum(g => { var o = g.OrderBy(c => c.Exons[0].Start).ToList(); return o.Zip(o.Skip(1)).Count(x => x.First.Exons[^1].End > x.Second.Exons[0].Start); });
+                exact[t] = 100.0 * outcomes.Count(o => o.Class == "exact") / outcomes.Count;
+                extra[t] = 100.0 * calls.AsParallel().Count(c => !genome.All.Any(g => g.SeqId == c.SeqId && g.Reverse == c.Reverse && g.Exons[0].Start < c.Exons[^1].End && g.Exons[^1].End > c.Exons[0].Start && Shared(g.Exons, c.Exons) > 0)) / calls.Count;
+                hidden[t] = outcomes.AsParallel().Count(o => o.Class.StartsWith("missed") && !o.Gene.Partial && TruthOf(o.Gene, byStrand[(o.Gene.SeqId, o.Gene.Reverse)], model) is { Reason: null, Total: > 0 }
+                    && !calledOn[o.Gene.SeqId].Any(c => c.Exons[0].Start < o.Gene.Exons[^1].End && c.Exons[^1].End > o.Gene.Exons[0].Start));
+                Log($"   {name,-34} {genome.Label,-24} exact {exact[t],5:F2}%, missed {100.0 * outcomes.Count(o => o.Class.StartsWith("missed")) / outcomes.Count,5:F2}%, start wrong {100.0 * outcomes.Count(o => o.Class == "start wrong") / outcomes.Count,5:F2}%, " +
+                    $"extra {extra[t],5:F2}% of {calls.Count:N0} calls, hidden {hidden[t]}{(wrong + crossing > 0 ? $"  <-- VOID: {wrong} scores wrong, {crossing} calls overlap" : "")}");
+            }
+            return (exact, extra, hidden);
+        }
+
+        double[] p5 = Tune("5, as in --genome", null, false, [2, 1, 0], [3, 4, 3, 2]).P;
+        var before = Judge("5 as in --genome", null, p5, false);
+        var last = before; double[] settings = p5; double[,,]? starter = null; bool redo = false;
+        bool Gains((double[] Exact, double[] Extra, int[] Hidden) now, double extraRise)
+        {
+            var change = now.Exact.Zip(last.Exact, (a, b) => a - b).ToArray();
+            return change.Count(c => c >= 1.0) >= 2 && change.All(c => c >= -0.5) && now.Extra.Zip(last.Extra, (a, b) => a - b).All(c => c <= extraRise);
+        }
+
+        var a = Judge("A freed stretches decoded again", null, p5, true);
+        bool keepA = a.Hidden.Zip(last.Hidden).All(h => h.First <= 0.2 * h.Second) && a.Exact.Zip(last.Exact).All(e => e.First >= e.Second) && a.Extra.Zip(last.Extra).All(e => e.First - e.Second <= 1.0);
+        Log($"A: {(keepA ? "KEPT" : "not kept")}");
+        if (keepA)
+        {
+            redo = true; last = a;
+            settings = Tune("A", null, true, [2, 1, 0], IndexOf(p5)).P;
+            if (!settings.SequenceEqual(p5)) last = Judge("A, tuned again", null, settings, true);
+        }
+
+        var candidates = new[] { false, true }.Select(inside => { var chain = ChainAgainst(inside); return (Inside: inside, Chain: chain, Tuned: Tune($"B, against {(inside ? "ATGs inside genes" : "every ATG")}", chain, redo, [1, 2, 0], IndexOf(settings))); }).ToList();
+        var chosen = candidates.MaxBy(c => c.Tuned.F);
+        var b = Judge($"B 30-base chain, {(chosen.Inside ? "inside ATGs" : "every ATG")}", chosen.Chain, chosen.Tuned.P, redo);
+        bool keepB = Gains(b, double.PositiveInfinity);
+        Log($"B: {(keepB ? "KEPT" : "not kept")}");
+        if (keepB) (last, settings, starter) = (b, chosen.Tuned.P, chosen.Chain);
+
+        int[] at0 = IndexOf(settings);
+        int[] From(int codon, int cost) { int[] i = [.. at0]; i[3] = codon; i[1] = Math.Min(axes[1].Length - 1, at0[1] + cost); return i; }
+        var c = Tune("C, a bonus per codon", starter, redo, [3, 1, 2, 0], at0, From(4, 1), From(6, 2));
+        if (c.P[3] == 0) Log("C: not kept, the training genome wants no bonus");
+        else
+        {
+            var judged = Judge("C bonus per codon", starter, c.P, redo);
+            bool keepC = Gains(judged, 2.0);
+            Log($"C: {(keepC ? "KEPT" : "not kept")}");
+            if (keepC) last = judged;
+        }
+        Log($"kept: {string.Join(", ", new[] { keepA ? "A" : "", keepB ? "B" : "" }.Where(x => x.Length > 0))}; exact genes against arm 5: " + string.Join(" / ", last.Exact.Zip(before.Exact, (x, y) => $"{x:F2}% ({x - y:+0.00;-0.00})")));
+    }
+
     var homeStrands = KeptStrands(home, source, sourceCuts);
     var homeTables = (source.SelfHexamerTable, source.SelfCodonTable);
     var looseCuts = CutsOf(source, 0.99);
     var homeLoose = KeptStrands(home, source, looseCuts);
-    var p1 = TuneArm("1 as in the joiner", homeStrands, homeTables, false, false, false, [3, 3, 0]);
-    var p2 = TuneArm("2 + site bonus", homeStrands, homeTables, false, false, true, [3, 3, 2]);
-    var p3 = TuneArm("3 + start model", homeStrands, homeTables, true, false, true, [3, 4, 2]);
-    var p4 = TuneArm("4 + intron lengths", homeStrands, homeTables, true, true, true, [3, 4, 3]);
+    var p1 = again ? default : TuneArm("1 as in the joiner", homeStrands, homeTables, false, false, false, [3, 3, 0]);
+    var p2 = again ? default : TuneArm("2 + site bonus", homeStrands, homeTables, false, false, true, [3, 3, 2]);
+    var p3 = again ? default : TuneArm("3 + start model", homeStrands, homeTables, true, false, true, [3, 4, 2]);
+    var p4 = again ? default : TuneArm("4 + intron lengths", homeStrands, homeTables, true, true, true, [3, 4, 3]);
     var p5 = TuneArm("5 + sites at the 99% cut-off", homeLoose, homeTables, true, true, true, [3, 4, 3]);
 
     var csv = new List<string> { "genome,gene,seq,strand,start,end,exons,cds_bases,partial,product,class,reason,coding_per_codon,masked,true_score,called_score" };
@@ -1041,6 +1232,7 @@ if (genomeWide)
         Log($"==== {genome.Label}");
         void Arm(string name, List<Strand> on, DecoderModel model)
         {
+            if (again) return;
             var called = DecodeGenome(on, model).Kept;
             Log($"   {name,-46} {Summary(genome, called, Classify(genome, called)).Text}");
         }
@@ -1052,7 +1244,7 @@ if (genomeWide)
         Arm("4 + intron lengths", first, Make(ownTables, true, true, p4));
         var strands = KeptStrands(genome, source, looseCuts);
         var main = Make(ownTables, true, true, p5);
-        var (calls, dropped) = DecodeGenome(strands, main, genome.All);
+        var (calls, dropped) = DecodeGenome(strands, main, genome.All, again);
         var outcomes = Classify(genome, calls);
         Log($"   {"5 + sites at the 99% cut-off",-46} {Summary(genome, calls, outcomes).Text}");
         Arm("6 = 5 + coding table from its own annotation", strands, Make((own.AnnotatedHexamerTable, own.CodonTable), true, true, p5));

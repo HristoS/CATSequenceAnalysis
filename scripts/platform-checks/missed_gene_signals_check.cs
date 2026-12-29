@@ -124,7 +124,104 @@ string Report(string label, string prefix)
         var t = Table(g, i => i.Context!, before + after, 4);
         Say($"      {name,-28} " + string.Join("  ", Enumerable.Range(before - 6, 7).Select(p => { int b = Enumerable.Range(0, 4).MaxBy(x => t[p, x]); return $"{(p < before ? p - before : 4),2}:{"ACGT"[b]} {t[p, b]:P0}"; })));
     }
+    Stops(Say, items);
+    Pattern(Say, items, chance.Count);
+    Letters(Say, genome, own, items, random);
     return text.ToString();
+}
+
+// The stop codon and what follows it (the 6 bases before it are coding, so the codon table has them already), and whether the start and the
+// stop add to the codons. All three are log2 odds of exact genes against chance ORFs, learned on one half; the codons are the same 49 a gene.
+static void Stops(Action<string> say, List<Item> items)
+{
+    const int after = 30;
+    var whole = items.Where(i => i.After is not null && i.Context is not null).ToList();
+    List<Item> real = whole.Where(i => i.Group == "exact" && i.Learn).ToList(), chance = whole.Where(i => i.Group == "control" && i.Learn).ToList();
+    double[,] real1 = Table(real, i => i.After!, after, 4), null1 = Table(chance, i => i.After!, after, 4);
+    double[,] stop1 = Table(real, i => new[] { i.Stop }, 1, 3), stop0 = Table(chance, i => new[] { i.Stop }, 1, 3);
+    foreach (var i in whole)
+    {
+        i.StopScore = i.Stop < 0 ? 0 : Math.Log2(stop1[0, i.Stop] / stop0[0, i.Stop]);
+        i.AfterScore = Enumerable.Range(0, after).Sum(p => i.After![p] < 0 ? 0 : Math.Log2(real1[p, i.After[p]] / null1[p, i.After[p]]));
+    }
+    double[] bits = [.. Enumerable.Range(0, after).Select(p => Enumerable.Range(0, 4).Sum(b => real1[p, b] * Math.Log2(real1[p, b] / null1[p, b])))];
+    say($"   Stops: bits that tell exact genes from chance ORFs: stop codon {Enumerable.Range(0, 3).Sum(b => stop1[0, b] * Math.Log2(stop1[0, b] / stop0[0, b])):F3}, base after it {bits[0]:F3}, bases 2-6 {bits[1..6].Sum():F3}, 7-30 {bits[6..].Sum():F3} (start context {Information(real, Table(chance, i => i.Context!, before + 3, 4)):F2})");
+    var groups = new (string Name, Func<Item, bool> Of)[]
+    {
+        ("exact (test half)", i => i.Group == "exact" && !i.Learn), ("control ORFs (test half)", i => i.Group == "control" && !i.Learn), ("missed", i => i.Group == "missed"),
+        ("missed, homolog", i => i.Group == "missed" && i.Homolog == true), ("missed, no homolog", i => i.Group == "missed" && i.Homolog == false), ("missed, homolog, under 150 aa", i => i.Group == "missed" && i.Homolog == true && i.Codons.Length < 150),
+    };
+    var arms = new (string Name, Func<Item, double> Of)[]
+    {
+        ("stop", i => i.StopScore + i.AfterScore), ("start", i => i.Kozak), ("codons", i => 49 * i.CodonEven), ("codons+start", i => 49 * i.CodonEven + i.Kozak), ("codons+start+stop", i => 49 * i.CodonEven + i.Kozak + i.StopScore + i.AfterScore),
+    };
+    var test = whole.Where(groups[1].Of).ToList();
+    say($"      {"",-32} {"genes",6}  {"TAA/TAG/TGA",-15} {"A C G T right after the stop",-30} {"A or G",6} | AUC against chance ORFs, and found at 1% of them: " + string.Join(", ", arms.Select(a => a.Name)));
+    foreach (var (name, of) in groups)
+    {
+        var g = whole.Where(of).ToList();
+        if (g.Count < 20) { say($"      {name,-32} {g.Count,6}  too few"); continue; }
+        double Share(Func<Item, bool> f) => g.Count(f) / (double)g.Count;
+        say($"      {name,-32} {g.Count,6:N0}  {string.Join("/", Enumerable.Range(0, 3).Select(s => $"{100 * Share(i => i.Stop == s):F0}")),-15} {string.Join(" ", Enumerable.Range(0, 4).Select(b => $"{"ACGT"[b]} {Share(i => i.After![0] == b):P0}")),-30} {Share(i => i.After![0] is 0 or 2),6:P0} | " +
+            string.Join("  ", arms.Select(a => { var control = test.Select(a.Of).Order().ToArray(); double cut = control[(int)(0.99 * control.Length)]; return $"{Auc(g.Select(a.Of), control):F3} {Share(i => a.Of(i) > cut),5:P1}"; })));
+    }
+}
+
+// The author's pattern taken literally: (A|G)..ATG, one of four codons, ..., stop, not C. Yes or no at each place, against the same signals as weights.
+static void Pattern(Action<string> say, List<Item> items, int chanceOrfs)
+{
+    int[] favoured = [.. new[] { "GCC", "GAC", "GAG", "AAG" }.Select(c => 16 * GeneStructures.Digit(c[0]) + 4 * GeneStructures.Digit(c[1]) + GeneStructures.Digit(c[2]))];
+    var whole = items.Where(i => i.After is not null && i.Context is not null).ToList();
+    var tests = new (string Name, Func<Item, bool> Of)[]
+    {
+        ("A/G at -3", i => i.Context![before - 3] is 0 or 2), ("no C after the stop", i => i.After![0] != 1), ("both", i => i.Context![before - 3] is 0 or 2 && i.After![0] != 1),
+        ("second codon one of the four", i => favoured.Contains(i.Codons[1])), ("all three", i => i.Context![before - 3] is 0 or 2 && i.After![0] != 1 && favoured.Contains(i.Codons[1])),
+    };
+    double Weighted(Item i) => 49 * i.CodonEven + i.Kozak + i.StopScore + i.AfterScore;
+    var control = whole.Where(i => i.Group == "control" && !i.Learn).ToList();
+    var exact = whole.Where(i => i.Group == "exact" && !i.Learn).ToList();
+    var missed = whole.Where(i => i.Group == "missed").ToList();
+    say($"   Pattern, share passing: exact genes / missed / chance ORFs (of {chanceOrfs:N0} in the genome)");
+    foreach (var (name, of) in tests)
+    {
+        double c = control.Count(of) / (double)control.Count, e = exact.Count(of) / (double)exact.Count;
+        double cut = exact.Select(Weighted).OrderDescending().ElementAt(Math.Min(exact.Count - 1, (int)(e * exact.Count)));
+        say($"      {name,-30} {e,6:P1} / {missed.Count(of) / (double)missed.Count,6:P1} / {c,6:P1} = {c * chanceOrfs,7:N0}; weights passing as many exact genes let through {control.Count(i => Weighted(i) >= cut) / (double)control.Count,6:P1} = {control.Count(i => Weighted(i) >= cut) / (double)control.Count * chanceOrfs,6:N0}");
+    }
+    double Usage(List<Item> g) => g.Sum(i => (double)i.Codons.Skip(1).SkipLast(1).Count(c => favoured.Contains(c))) / g.Sum(i => (double)i.Codons.Length - 2);
+    say($"      the four codons' share of all codons: exact {Usage(exact):P1}, missed {Usage(missed):P1}, chance ORFs {Usage(control):P1}");
+}
+
+// The letters themselves: how the genes start and stop, how their introns begin and end, and a few of them lined up at the start.
+static void Letters(Action<string> say, Dictionary<string, string> genome, List<GeneStructure> own, List<Item> items, Random random)
+{
+    string Shares(IEnumerable<string> of, int top) { var a = of.GroupBy(x => x).Select(g => (g.Key, N: g.Count())).OrderByDescending(g => g.N).ToList(); double n = a.Sum(x => x.N); return string.Join(", ", a.Take(top).Select(x => $"{x.Key} {x.N / n:P1}")); }
+    string Cds(GeneStructure g) => GeneStructures.CodingSequence(g, genome[g.SeqId]).ToUpperInvariant();
+    IEnumerable<string> IntronEnds(GeneStructure g)
+    {
+        var pairs = g.Exons.Zip(g.Exons.Skip(1), (a, b) => genome[g.SeqId][a.End..b.Start].ToUpperInvariant()).Where(i => i.Length >= 4);
+        return pairs.Select(i => g.Reverse ? GeneStructures.ReverseComplement(i) : i).Select(i => $"{i[..2]}..{i[^2..]}");
+    }
+    foreach (var (name, group) in new[] { ("exact", "exact"), ("missed", "missed") })
+    {
+        var genes = own.Where(g => !g.Called && !g.Partial && g.Group == group).ToList();
+        var cds = genes.Select(Cds).ToList();
+        say($"   Letters, {name} ({genes.Count:N0}): start {Shares(cds.Select(c => c[..3]), 4)}; stop {Shares(cds.Select(c => c[^3..]), 3)}; introns {Shares(genes.SelectMany(IntronEnds), 4)}; genes with an intron not GT..AG {genes.Count(g => IntronEnds(g).Any(i => i != "GT..AG")) / (double)genes.Count:P1}; " +
+            $"G+C {cds.Sum(c => (double)c.Count(x => x is 'G' or 'C')) / cds.Sum(c => (double)c.Length):P1}; median {cds.Select(c => c.Length / 3 - 1).Order().ElementAt(cds.Count / 2)} aa, {genes.Select(g => g.Exons.Length).Order().ElementAt(genes.Count / 2)} exons");
+    }
+    var missed = items.Where(i => i.Group == "missed").ToList();
+    say("   Why: " + string.Join("; ", missed.GroupBy(i => i.Gene!.Reason).OrderByDescending(g => g.Count()).Select(g => $"{g.Key} {g.Count():N0}")));
+    foreach (var (name, of) in new (string, Func<Item, bool>)[] { ("with a relative in another fungus", i => i.Homolog == true), ("without one", i => i.Homolog == false) })
+    {
+        say($"   Missed genes {name}, picked at random: 12 bases before | start and next 10 codons ... last codon and stop (length, exons, why)");
+        foreach (var i in missed.Where(of).OrderBy(_ => random.Next()).Take(5))
+        {
+            var g = i.Gene!; var s = genome[g.SeqId]; var c = Cds(g);
+            var up = (g.Reverse ? GeneStructures.ReverseComplement(s[g.End..Math.Min(s.Length, g.End + 12)]) : s[Math.Max(0, g.Start - 12)..g.Start]).ToLowerInvariant();
+            say($"      {up,12} | {string.Join(" ", Enumerable.Range(0, 11).Select(k => c.Substring(3 * k, 3)))} ... {c[^6..^3]} {c[^3..]}  ({c.Length / 3 - 1} aa, {g.Exons.Length} exons; {g.Reason}; {(g.Product.Length > 0 ? g.Product : "no name")})");
+            say($"      {"",12} | {string.Join("   ", GeneStructures.Translate(c[..33]).ToCharArray())}");
+        }
+    }
 }
 
 static Item Make(string s, (int Start, int End)[] exons, bool reverse, string group, GeneStructure? gene, bool? homolog, bool? conserved)
@@ -142,8 +239,11 @@ static Item Make(string s, (int Start, int End)[] exons, bool reverse, string gr
         : exons[0].Start >= 60 ? s[(exons[0].Start - 60)..exons[0].Start] : null;
     if (protein[0] != 'M') upstream = null;
     var context = upstream is null ? null : (upstream[^before..] + cds.Substring(3, after)).Select(GeneStructures.Digit).ToArray();
+    string? downstream = reverse ? (exons[0].Start >= 30 ? GeneStructures.ReverseComplement(s[(exons[0].Start - 30)..exons[0].Start]) : null)
+        : exons[^1].End + 30 <= s.Length ? s[exons[^1].End..(exons[^1].End + 30)] : null;
     bool Sd(int from, int to) => upstream is not null && new[] { "AGGA", "GGAG", "GAGG" }.Any(w => upstream[(60 + from)..(61 + to)].Contains(w, StringComparison.OrdinalIgnoreCase));
-    return new Item(group, gene, codons, context, orf, Sd(-20, -5), Sd(-60, -45), homolog, conserved);
+    return new Item(group, gene, codons, context, orf, Sd(-20, -5), Sd(-60, -45), homolog, conserved)
+    { After = downstream?.Select(GeneStructures.Digit).ToArray(), Stop = Array.IndexOf(new[] { "TAA", "TAG", "TGA" }, cds[^3..].ToUpperInvariant()) };
 }
 
 static List<(string SeqId, int Start, int End, bool Reverse)> ControlOrfs(Dictionary<string, string> genome, List<GeneStructure> genes, ref long clear)
@@ -265,4 +365,8 @@ sealed record Item(string Group, GeneStructure? Gene, int[] Codons, int[]? Conte
     public double Codon { get; set; }
     public double CodonEven { get; set; }
     public double OwnEven { get; set; }
+    public int[]? After { get; init; }
+    public int Stop { get; init; }
+    public double StopScore { get; set; }
+    public double AfterScore { get; set; }
 }

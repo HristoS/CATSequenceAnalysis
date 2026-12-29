@@ -13,6 +13,10 @@ internal sealed class DecoderModel
     public double[]? IntronLengths;
     public double[,]? StartPwm;
     public int StartBefore;
+    // Instead of StartPwm: a first-order chain over the StartBefore bases before the ATG and the 3 after it, [place, base before, base],
+    // and a constant, the ATG's own score, which keeps GeneCost on the same scale.
+    public double[,,]? StartChain;
+    public double StartConstant;
 
     public int Window => IntronLengths?.Length ?? MinIntron;
     public double Tail => IntronLengths is { } l ? l[^1] + IntronCost * (l.Length - 1) : 0;
@@ -29,10 +33,12 @@ internal static class GeneDecoder
     // The pending states an exon can complete with 0, 1 or 2 of its own bases.
     private static readonly int[][] statesNeeding = [[0], [.. Enumerable.Range(5, 16)], [.. Enumerable.Range(1, 4)]];
 
-    public static List<DecodedGene> Decode(byte[] s, int[] donors, double[] donorScores, int[] acceptors, double[] acceptorScores, DecoderModel model)
+    public static List<DecodedGene> Decode(byte[] s, int[] donors, double[] donorScores, int[] acceptors, double[] acceptorScores, DecoderModel model,
+        int from = 0, int to = int.MaxValue)
     {
-        int n = s.Length;
-        var sums = HexamerSums(s, model.Hexamer);
+        int n = Math.Min(to, s.Length);
+        var hexamers = HexamerSums(s, model.Hexamer, from, n);
+        double Sum(int at) => hexamers[at - from];
         var nodes = new List<Node>();
         double[] entry = [impossible, impossible, impossible], intron = new double[21];
         int[] entryNode = [-1, -1, -1], intronNode = new int[21];
@@ -45,9 +51,9 @@ internal static class GeneDecoder
         int window = model.Window;
         double tail = model.Tail;
         double done = 0;
-        int doneNode = -1, di = 0, ai = 0;
+        int doneNode = -1, di = FirstFrom(donors, from), ai = FirstFrom(acceptors, from);
 
-        for (int p = 0; p <= n; p++)
+        for (int p = from; p <= n; p++)
         {
             // A stop only counts once its third base is read: a donor inside the codon may still cut it away.
             if (p >= 3 && IsStop(CodonAt(s, p - 3)))
@@ -55,7 +61,7 @@ internal static class GeneDecoder
                 int r = p % 3;
                 if (entry[r] > impossible)
                 {
-                    double value = entry[r] + sums[p - 6];
+                    double value = entry[r] + Sum(p - 6);
                     if (value > done) { nodes.Add(new Node(entryNode[r], p, value)); done = value; doneNode = nodes.Count - 1; }
                 }
                 entry[r] = impossible;
@@ -90,16 +96,16 @@ internal static class GeneDecoder
                     int first = p + need;
                     if (first + 3 > n || IsStop(CodonAt(s, first))) continue;
                     double top = impossible;
-                    int from = -1;
+                    int source = -1;
                     foreach (int state in statesNeeding[need])
                     {
                         if (best[state] == impossible) continue;
                         double join = JunctionScore(s, p, state, need, model.Junction);
-                        if (best[state] + join > top) { top = best[state] + join; from = state; }
+                        if (best[state] + join > top) { top = best[state] + join; source = state; }
                     }
-                    if (from < 0) continue;
-                    nodes.Add(new Node(bestNode[from], p, 0, Join: true));
-                    waitingEntries.Add((first, top + site - sums[first], nodes.Count - 1));
+                    if (source < 0) continue;
+                    nodes.Add(new Node(bestNode[source], p, 0, Join: true));
+                    waitingEntries.Add((first, top + site - Sum(first), nodes.Count - 1));
                 }
             }
             if (di < donors.Length && donors[di] == p)
@@ -111,13 +117,13 @@ internal static class GeneDecoder
                     int left = ((p - r) % 3 + 3) % 3, state = Pending(s, p - left, p);
                     if (state < 0) continue;
                     nodes.Add(new Node(entryNode[r], p, 0, Join: true));
-                    near.Add((p, state, entry[r] + sums[p - left - 3] + site, nodes.Count - 1));
+                    near.Add((p, state, entry[r] + Sum(p - left - 3) + site, nodes.Count - 1));
                 }
             }
             if (IsAtg(s, p))
             {
                 nodes.Add(new Node(doneNode, p, done));
-                waitingEntries.Add((p, done - model.GeneCost + StartScore(s, p, model) - sums[p], nodes.Count - 1));
+                waitingEntries.Add((p, done - model.GeneCost + StartScore(s, p, model) - Sum(p), nodes.Count - 1));
             }
         }
         return Trace(nodes, doneNode);
@@ -184,17 +190,30 @@ internal static class GeneDecoder
         return genes;
     }
 
-    private static double[] HexamerSums(byte[] s, double[] hexamer)
+    private static double[] HexamerSums(byte[] s, double[] hexamer, int from, int to)
     {
-        var sums = new double[s.Length + 4];
-        for (int i = 0; i < s.Length; i++) sums[i + 3] = sums[i] + (HexamerAt(s, i) is int h and >= 0 ? hexamer[h] : 0);
+        var sums = new double[to - from + 4];
+        for (int i = from; i < to; i++) sums[i - from + 3] = sums[i - from] + (HexamerAt(s, i) is int h and >= 0 ? hexamer[h] : 0);
         return sums;
     }
 
+    private static int FirstFrom(int[] sorted, int from) => Array.BinarySearch(sorted, from) is int at && at < 0 ? ~at : at;
+
     private static double StartScore(byte[] s, int at, DecoderModel model)
     {
-        if (model.StartPwm is not { } pwm) return 0;
         double total = 0;
+        if (model.StartChain is { } chain)
+        {
+            int last = 4;
+            for (int i = 0; i < chain.GetLength(0); i++)
+            {
+                int p = at - model.StartBefore + i + (i < model.StartBefore ? 0 : 3), b = p >= 0 && p < s.Length ? s[p] : 4;
+                if (b < 4 && (last < 4 || i == 0)) total += chain[i, i == 0 ? 0 : last, b];
+                last = b;
+            }
+            return total + model.StartConstant;
+        }
+        if (model.StartPwm is not { } pwm) return 0;
         for (int i = 0; i < pwm.GetLength(0); i++)
             if (at - model.StartBefore + i is int p && p >= 0 && p < s.Length && s[p] < 4) total += pwm[i, s[p]];
         return total;

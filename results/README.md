@@ -486,6 +486,33 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - **A longer start model is better.** Real starts of all annotated genes against ATGs inside coding sequence, AUC: the decoder's 12 bases
     before the start 0.842 / 0.858 / 0.860; 30 bases 0.857 / 0.880 / 0.880; 30 bases as a first-order letter chain **0.866 / 0.890 / 0.883**. At
     the cut finding half of the starts, inside ATGs passing fall from 6.3 / 5.5 / 6.0% to 4.2 / 2.9 / 3.8%.
+- **The decoder's defect is fixed (+0.6 to +1.3 points of exact genes, misses down 2.3–3.4); a longer start model misses its rule and a bonus
+  per codon isn't wanted** (2026-12-29, `splice_join_check.cs --improve`, 3 min; card "fix and sharpen the fungal decoder", rules fixed before
+  the run and written in the script; no CSV kept). Tuned on *P. bellae-mahoneyi* only, one change at a time.
+
+  | Exact genes / missed / calls on no annotated gene | *P. pseudocomata* | *T. semiorbis* | *V. effusa* |
+  |---|---|---|---|
+  | Arm 5, as above | 43.10 / 17.59 / 7.01% | 48.91 / 11.49 / 14.00% | 41.10 / 6.73 / 9.72% |
+  | **A freed stretches decoded again: kept** | **44.19 / 15.28 / 7.00%** | **50.20 / 8.10 / 13.94%** | **41.68 / 4.26 / 9.94%** |
+  | B = A + 30-base start chain: not kept | 45.46 / 14.26 / 7.29% | 51.01 / 7.16 / 14.88% | 42.45 / 3.48 / 12.82% |
+  | C = A + bonus per codon: not kept | the training genome picks 0 | | |
+
+  - *A* brings the hidden genes from 188 / 224 / 139 to 0 in all three, and no call's score differs from the independent scorer.
+  - *B* gains 1.27 / 0.81 / 0.77 points; the rule asked for 1.0 in two of three. It finds more genes but doesn't mend starts: the start is
+    wrong as often as before (18.0 / 12.4 / 18.3% of genes). *C*'s length effect, strong against chance ORFs, vanishes between readings.
+  - **Why starts stay wrong (arm 5):** a median 3–7 units separate the readings. Only 46 / 40 / 31% are another ATG in the same first exon, which
+    a start model could mend. In 46 / 47 / 40% the call begins further in, nearly always with fewer exons: the first exon or exons are lost.
+  - The confirmation on unseen fungi asked for +2.0 points on both. Arm A alone gives at most 1.3 here, so it wasn't run.
+  - **What is still missed with A** (`--genome --again`, then `missed_gene_signals_check.cs`): 1,723 / 823 / 455 complete genes whose letters are
+    ordinary. All but 2 of the 3,001 start with ATG, their stops and G+C are close to the exact genes', and 96.8 / 98.5 / 99.6% of their introns are GT..AG.
+    They are short: a median 136 / 201 / 126 aa against 424 / 416 / 395. 71% score under zero; an intron that isn't GT..AG explains 3%.
+  - **After the stop codon, real genes avoid C** (same script): C follows it in 7 / 9 / 10% of exact genes and 24–27% of chance ORFs, A or G in
+    66–69% and 49–50%. Missed genes with a homolog look like the exact ones (C 5–9%). The signal is weak: the 30 bases after the stop tell exact
+    genes from chance ORFs by 1.8 / 0.8 / 0.6 bits, the start context by 3.8 / 3.1 / 2.8. Misses found at 1% of chance ORFs: codons alone 22.0 /
+    46.9 / 37.6%, with the start 26.7 / 53.6 / 58.2%, with the stop too 29.6 / 54.1 / 61.8%. Not tried in the decoder: the stronger start chain already missed its rule.
+  - **The signals as a yes-or-no pattern** (A or G at −3, ATG to stop, no C after it): 88 / 85 / 81% of exact genes pass, and so do 18,913 / 18,064 /
+    15,949 chance ORFs. Start, stop and 49 codons as weights, cut to pass as many exact genes, let through 472 / 609 / 767. Asking for GCC, GAC, GAG or
+    AAG as the second codon keeps only 13–16% of exact genes: the four are 12–15% of a gene's codons all along it, against 7% by chance.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
