@@ -17,9 +17,9 @@ internal sealed record GeneStructure(string Genome, bool Called, string SeqId, b
 
 internal static class GeneStructures
 {
-    public static List<GeneStructure> Read(string path) => File.ReadLines(path).Skip(1).Select(line =>
+    /// <summary>The annotated genes and the calls; or, asked for by kind, the calls dropped because they lost to the other strand.</summary>
+    public static List<GeneStructure> Read(string path, bool dropped = false) => File.ReadLines(path).Skip(1).Select(line => line.Split('\t')).Where(f => f[1] == "dropped" == dropped).Select(f =>
     {
-        var f = line.Split('\t');
         var exons = f[4].Split(';').Select(e => e.Split('-')).Select(e => (int.Parse(e[0]), int.Parse(e[1]))).ToArray();
         return new GeneStructure(f[0], f[1] == "called", f[2], f[3] == "-", exons, f[5], f[6], bool.Parse(f[7]), f[8], f[9]);
     }).ToList();

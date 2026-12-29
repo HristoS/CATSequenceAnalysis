@@ -471,6 +471,21 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - **Why a real signal still isn't enough:** *Podospora*'s clear DNA holds 48,262 chance ORFs of ≥ 50 aa and 9,473 of ≥ 100 aa.
   - *Limits:* the share is biased both ways (our exact genes were partly chosen by these scores; the annotation's own predictor favours
     ORFs that have them). For *Podospora* the codon-position test, which has neither bias, says 41–45%.
+- **Half to two thirds of the misses "outscored by another reading" come from a defect in our decoder, not from a better reading**
+  (2026-12-29, `decoder_combination_check.cs`, 10 s; the cheap checks behind a card, no rule, no CSV kept).
+  - **What outscored them.** Of 280 / 444 / 289 such misses (*Podospora* / *Trichoderma* / *Venturia*), 188 / 224 / 139 score a median 22–25 and
+    have no call lying across them. In all 551 a longer call on their own strand had covered them, lost to a call on the other strand, and
+    the freed stretch was never decoded again. The rest lost to an opposite-strand call, itself on an annotated gene 55–62% of the time.
+  - **They are the small part.** Outscored genes are 33% / 37% / 47% of all genes; those missed altogether 2.5% / 4.2% / 2.7%. The others are
+    called with the wrong structure, behind by a median 4.1–4.6 units.
+  - **A codon table trained on the misses doesn't complete the ordinary one; it stands in for gene length.** Held-out misses against chance
+    ORFs, AUC: exact genes' table 0.749 / 0.862 / 0.960, with the misses' table added (logistic) 0.905 / 0.872 / 0.958, with length
+    added instead **0.924 / 0.980 / 0.990**. At 5% of chance ORFs the misses' table alone adds 17.5% / 3.0% / 3.8% of the misses. In *Podospora*
+    it lifts the misses that don't evolve like coding sequence as much as those that do (+14 and +15 points). *Limit:* chance ORFs are short
+    by nature, so length helps here more than it would between two readings of one gene.
+  - **A longer start model is better.** Real starts of all annotated genes against ATGs inside coding sequence, AUC: the decoder's 12 bases
+    before the start 0.842 / 0.858 / 0.860; 30 bases 0.857 / 0.880 / 0.880; 30 bases as a first-order letter chain **0.866 / 0.890 / 0.883**. At
+    the cut finding half of the starts, inside ATGs passing fall from 6.3 / 5.5 / 6.0% to 4.2 / 2.9 / 3.8%.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
