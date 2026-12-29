@@ -549,6 +549,28 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     when longer), so part of the start result may be the score's doing.
   - **Wrong introns and stops are usually one step from right.** Of the genes with the right start but a wrong inside or stop (16.4 / 19.6 / 25.3% of
     all), 73 / 63 / 64% differ by one intron: missing, extra, replaced or with one end moved. A missing one is the commonest (35 / 28 / 30%).
+- **A relative's protein corrects the decoder's introns and stops: exact genes +2.3 / +3.9 / +3.8 points, step 1 passed** (2026-12-29,
+  `splice_join_check.cs --relatives`, 25 min, no CSV kept). For each call with a relative over its whole length, one intron is added,
+  dropped, replaced or moved at one end, the start kept and the stop following, up to two rounds; a change is taken if decoder score + w x relative
+  score rises. Rule, fixed before the run: exact genes ≥ +2.0 points in two of three genomes, a fall in none, four genes fixed for one broken.
+
+  | | *P. pseudocomata* | *T. semiorbis* | *V. effusa* |
+  |---|---|---|---|
+  | Exact genes before / after | 44.2 / 46.4% | 50.2 / 54.1% | 41.7 / 45.5% |
+  | Genes fixed / broken | 302 / 46 | 440 / 30 | 441 / 35 |
+  | Exact calls with a relative, share broken | 1.4% | 0.8% | 1.4% |
+  | Calls with a relative over the whole length | 5,754 of 10,206 | 6,167 of 10,999 | 5,053 of 11,810 |
+  | Right start, inside or stop wrong, of all genes | 16.4% | 19.6% | 25.3% |
+  | ... with a relative | 9.0% | 11.4% | 12.6% |
+  | ... and the true reading among those tried | 5.5% | 7.0% | 7.2% |
+
+  - Settings from *P. bellae-mahoneyi* alone: the score 2 x alignment / (sum of the self-alignments), the one closest relative, w 160 (+2.63 points there,
+    335 fixed, 45 broken). Averaging three relatives tied with it; twice the weight breaks three times as many genes, four times loses.
+  - About half of the reachable genes are fixed. The larger loss comes before: nearly half of the wrong genes have no relative over the whole length.
+  - The candidate scores are the decoder's own (no reading one change away beats a call at w 0), and the quick estimate that skips hopeless changes
+    lost none of 142,000 readings on a sample.
+  - *Limits:* the two error classes were chosen after seeing these three genomes, and an annotation made with protein evidence would favour the relative.
+    Only step 2, two unseen fungi, can confirm it.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the

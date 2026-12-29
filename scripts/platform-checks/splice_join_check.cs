@@ -1,5 +1,7 @@
 #:project ../../SequenceAnalise/SequenceAnalise.csproj
 #:include shared/GeneDecoder.cs
+#:include shared/GeneStructures.cs
+#:include shared/ProteinRelatives.cs
 #:property PublishAot=false
 using System.Diagnostics;
 using System.Globalization;
@@ -88,7 +90,13 @@ using SequenceAnalyses;
 //      of three genomes and fall by <= 0.5 in the third.
 //   C  a bonus per codon. Kept under B's rule, if calls on no annotated gene also rise by <= 2 points.
 // --genome --again: arm 5 alone with A's fix, and the same account of every gene.
-bool improve = args.Contains("--improve"), again = args.Contains("--again"), genomeWide = improve || args.Contains("--genome");
+//
+// --relatives (2026-12-29, card "relatives' proteins choose between readings, introns and stops only", step 1): the calls of --genome --again,
+// then for each call with a relative over its whole length (shared/ProteinRelatives.cs, its own genus left out) one intron added, dropped,
+// replaced or moved at one end, the start kept and the stop following; the change is taken if decoder score + w x relative score rises, two
+// rounds. w, the form of the relative score and how many relatives are averaged are tuned on Podospora bellae-mahoneyi. Rule fixed before
+// the run (--sample: every tenth call only, to try the code out): exact genes rise by >= 2.0 points in two of the three other genomes and fall in none, and for every gene broken four are fixed.
+bool relatives = args.Contains("--relatives"), improve = args.Contains("--improve"), again = args.Contains("--again"), genomeWide = relatives || improve || args.Contains("--genome");
 bool branch = args.Contains("--branch"), distant = args.Contains("--distant"), unannotated = distant || args.Contains("--unannotated");
 var positional = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
 var folder = positional.Length > 0 ? positional[0] : "data/genomes/eukaryotes";
@@ -988,7 +996,7 @@ if (genomeWide)
     {
         var genome = Load(l.Item1, l.Item2);
         var model = Prepare(genome);
-        Train(genome, model);
+        if (!relatives || l == labels[0]) Train(genome, model);
         LoadAnnotated(genome, l.Item2);
         return (Genome: genome, Model: model);
     })));
@@ -1064,7 +1072,252 @@ if (genomeWide)
         return p;
     }
     if (improve) { Improve(); return; }
+    if (relatives) { ChooseByRelatives(); return; }
 
+    void ChooseByRelatives()
+    {
+        var (library, genera) = ProteinRelatives.Read(Path.Combine(folder, "proteins"), k: 5);
+        int step = args.Contains("--sample") ? 10 : 1;
+        Log($"{library.Proteins.Length:N0} reference proteins of {genera.Length} genera");
+        var residueOf = Enumerable.Range(0, 64).Select(c => ProteinRelatives.Encode(GeneStructures.Translate($"{"ACGT"[c >> 4]}{"ACGT"[c >> 2 & 3]}{"ACGT"[c & 3]}"))[0]).ToArray();
+        var cuts = CutsOf(source, 0.99);
+        const int farther = 3000, longestIntron = 600, kept = 64;
+        const double margin = 25;
+        var workers = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
+        var changes = new List<string> { "genome\tseq\tstrand\tcalled\tchosen\tbefore\tafter\tdecoder\trelative" };
+
+        var sides = ready.Select(r =>
+        {
+            var (genome, own) = r;
+            var strands = KeptStrands(genome, source, cuts);
+            // The settings --genome --again tunes on the training genome.
+            var model = Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, (0.5, 15, 2));
+            Called[] calls = [.. DecodeGenome(strands, model, settle: true).Kept.OrderBy(c => c.SeqId, StringComparer.Ordinal).ThenBy(c => c.Exons[0].Start)];
+            var byStrand = strands.ToDictionary(s => (s.Id, s.Reverse));
+            int genus = Array.IndexOf(genera, genome.Label.Split(' ')[0]);
+            var before = Classify(genome, [.. calls]);
+            Log("");
+            Log($"==== {genome.Label}: {Summary(genome, [.. calls], before).Text}");
+
+            byte[] ProteinOf(byte[] s, (int Start, int End)[] exons)
+            {
+                var cds = exons.SelectMany(e => s[e.Start..e.End]).ToArray();
+                var protein = new byte[cds.Length / 3 - 1];
+                for (int i = 0; i < protein.Length; i++) protein[i] = CodonAt(cds, 3 * i) is >= 0 and int c ? residueOf[c] : (byte)20;
+                return LowComplexity.Mask(protein);
+            }
+            // How far a call may reach on its own strand: its neighbour, whichever strand that is on.
+            int LimitOf(int i)
+            {
+                var c = calls[i]; int n = byStrand[(c.SeqId, c.Reverse)].Bases.Length;
+                int next = c.Reverse ? (i > 0 && calls[i - 1].SeqId == c.SeqId ? n - calls[i - 1].Exons[^1].End : n) : i + 1 < calls.Length && calls[i + 1].SeqId == c.SeqId ? calls[i + 1].Exons[0].Start : n;
+                return Math.Min(next, (c.Reverse ? n - c.Exons[0].Start : c.Exons[^1].End) + farther);
+            }
+            (int Start, int End)[] Sense(Called c) => c.Reverse ? Flip(c.Exons, byStrand[(c.SeqId, true)].Bases.Length) : c.Exons;
+
+            // The exons from a start to the first stop in frame, the given introns cut out as they are reached; null if it runs past the limit.
+            static (int Start, int End)[]? Read(byte[] s, int start, List<(int From, int To)> introns, int limit)
+            {
+                var exons = new List<(int, int)>();
+                int at = start, open = start, next = 0, codon = 0, filled = 0;
+                while (at < limit)
+                {
+                    if (next < introns.Count && introns[next].From == at)
+                    {
+                        exons.Add((open, at));
+                        open = at = introns[next++].To;
+                        continue;
+                    }
+                    if (s[at] > 3) return null;
+                    codon = codon * 4 + s[at++];
+                    if (++filled < 3) continue;
+                    if (IsStopCodon(codon)) { exons.Add((open, at)); return [.. exons]; }
+                    codon = filled = 0;
+                }
+                return null;
+            }
+            double? ScoreOf(Strand s, (int Start, int End)[] exons) => GeneDecoder.Score(s.Bases, exons, p => Array.BinarySearch(s.Donors, p) is >= 0 and int i ? s.DonorScores[i] : null,
+                p => Array.BinarySearch(s.Acceptors, p) is >= 0 and int i ? s.AcceptorScores[i] : null, model) is { Reason: null } score ? score.Total : null;
+            List<((int Start, int End)[] Exons, double Decoder)> OneChange(Strand s, (int Start, int End)[] exons, int limit, bool skipHopeless = true)
+            {
+                var introns = exons.Zip(exons.Skip(1), (a, b) => (From: a.End, To: b.Start)).ToList();
+                var found = new List<((int Start, int End)[], double)>();
+                void Try(List<(int, int)> cut)
+                {
+                    if (Read(s.Bases, exons[0].Start, cut, limit) is { } read && !read.SequenceEqual(exons) && ScoreOf(s, read) is { } score) found.Add((read, score));
+                }
+                foreach (var drop in introns) Try([.. introns.Where(x => x != drop)]);
+                // Reading a gene through costs its length, so hopeless changes are told first by an estimate from running sums: the coding
+                // score of each stretch in each frame, the next stop in frame, and the score of the call up to any of its bases.
+                int origin = exons[0].Start, size = Math.Max(limit, exons[^1].End) - origin;
+                var sums = new double[size + 4]; var stops = new int[size + 4];
+                for (int i = 0; i < size; i++) sums[i + 3] = sums[i] + (KmerAt(s.Bases, origin + i, 6) is >= 0 and int h ? model.Hexamer[h] : 0);
+                Array.Fill(stops, none);
+                for (int i = size - 3; i >= 0; i--) stops[i] = CodonAt(s.Bases, origin + i) is >= 0 and int c && IsStopCodon(c) ? origin + i : stops[i + 3];
+                var begins = new (double Coding, int Phase)[exons.Length + 1];
+                (double Coding, int Phase) Upto(int exon, int at)
+                {
+                    var (coding, phase) = begins[exon];
+                    int whole = exons[exon].Start + (3 - phase) % 3;
+                    return (coding + Stretch(whole, at), (phase + at - exons[exon].Start) % 3);
+                }
+                // The coding score from a codon's first base to the last whole codon before a position.
+                double Stretch(int whole, int to) => to - whole < 3 ? 0 : sums[whole - origin + (to - whole) / 3 * 3] - sums[whole - origin];
+                for (int k = 0; k < exons.Length; k++) begins[k + 1] = Upto(k, exons[k].End);
+                double[] siteScores = [.. introns.Select(x => s.DonorScores[Array.BinarySearch(s.Donors, x.From)] + s.AcceptorScores[Array.BinarySearch(s.Acceptors, x.To)] + 2 * model.SiteBonus + model.LengthScore(x.To - x.From))];
+                double Estimate(int from, int to, int over, double sites)
+                {
+                    int leave = over < 0 ? from : Math.Min(from, introns[over].From), back = over < 0 ? to : Math.Max(to, introns[over].To);
+                    int exon = exons.Length - 1;
+                    while (exons[exon].Start > leave) exon--;
+                    var (coding, phase) = Upto(exon, leave);
+                    int whole = leave + (3 - phase) % 3;
+                    // A stop before the new intron: the same reading as without it, which is tried as a dropped intron.
+                    if (whole < from && stops[whole - origin] is var early && early != none && early + 3 <= from) return double.NegativeInfinity;
+                    coding += Stretch(whole, from) + sites - (over < 0 ? 0 : siteScores[over]);
+                    phase = (phase + from - leave) % 3;
+                    whole = to + (3 - phase) % 3;
+                    if (whole - origin >= size) return double.NegativeInfinity;
+                    int stop = stops[whole - origin], following = 0;
+                    while (following < introns.Count && introns[following].From < back) following++;
+                    double end = begins[^1].Coding;
+                    if (back < exons[^1].End && Upto(following, back) is var here && here.Phase == (phase + back - to) % 3 && (stop == none || stop + 3 > back))
+                        return coding + Stretch(whole, back) + (end - here.Coding) - end;
+                    if (stop == none || following < introns.Count && stop + 3 > introns[following].From) return stop == none && following == introns.Count ? double.NegativeInfinity : 0;
+                    return coding + Stretch(whole, stop) - siteScores.Skip(following).Sum() - end;
+                }
+                int firstAcceptor = LowerBound(s.Acceptors, exons[0].Start);
+                for (int d = LowerBound(s.Donors, exons[0].Start + 3); d < s.Donors.Length && s.Donors[d] < exons[^1].End; d++)
+                    for (int a = firstAcceptor; a < s.Acceptors.Length && s.Acceptors[a] < Math.Min(limit, s.Donors[d] + longestIntron); a++)
+                    {
+                        int from = s.Donors[d], to = s.Acceptors[a];
+                        if (to < from + model.MinIntron) { firstAcceptor = to < from ? a + 1 : firstAcceptor; continue; }
+                        int over = -1, overlaps = 0;
+                        for (int k = 0; k < introns.Count; k++) if (introns[k].From < to && introns[k].To > from) { over = k; overlaps++; }
+                        if (overlaps > 1 || over >= 0 && introns[over] == (from, to)) continue;
+                        if (Estimate(from, to, over, s.DonorScores[d] + s.AcceptorScores[a] + 2 * model.SiteBonus + model.LengthScore(to - from)) is var change && change < (skipHopeless ? -margin - 8 : -1e9)) continue;
+                        Try([.. introns.Where(x => x.From >= to || x.To <= from).Append((from, to)).Order()]);
+                    }
+                return found;
+            }
+
+            var shuffler = new Random(20261229);
+            var shuffled = calls.OrderBy(_ => shuffler.Next()).Take(1000).Select(c => { var p = ProteinOf(byStrand[(c.SeqId, c.Reverse)].Bases, Sense(c)); shuffler.Shuffle(p); return LowComplexity.Mask(p); }).ToArray();
+            int cut = shuffled.AsParallel().Select(p => ProteinRelatives.Scores([.. library.Find(p, genus).Select(t => library.Proteins[t].Protein)], p).DefaultIfEmpty(0).Max()).OrderDescending().ElementAt(5);
+            // Up to three relatives a call, the closest first, each over 70% of both proteins.
+            var found = new byte[calls.Length][][];
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, calls.Length, 16), workers, range =>
+            {
+                for (int i = range.Item1; i < range.Item2; i++)
+                {
+                    if (i % step != 0) { found[i] = []; continue; }
+                    var p = ProteinOf(byStrand[(calls[i].SeqId, calls[i].Reverse)].Bases, Sense(calls[i]));
+                    byte[][] near = [.. library.Find(p, genus).Select(t => library.Proteins[t].Protein).Where(t => Math.Min(t.Length, p.Length) >= 0.6 * Math.Max(t.Length, p.Length))];
+                    var scores = ProteinRelatives.Scores(near, p); double self = ProteinRelatives.Self(p);
+                    found[i] = [.. near.Zip(scores).Where(x => x.Second > cut).OrderByDescending(x => 2 * x.Second / (self + ProteinRelatives.Self(x.First))).Take(3)
+                        .Where(x => ProteinRelatives.Covers(p, x.First) is { A: >= 0.7, B: >= 0.7 }).Select(x => x.First)];
+                }
+            });
+            Log($"   calls with a relative over the whole length {found.Count(x => x.Length > 0):N0} of {calls.Length:N0}; cut {cut}");
+
+            Reading[] ReadingsOf(int i, (int Start, int End)[] exons)
+            {
+                var s = byStrand[(calls[i].SeqId, calls[i].Reverse)];
+                double now = ScoreOf(s, exons) ?? throw new InvalidOperationException("A reading the decoder can't form.");
+                var near = OneChange(s, exons, LimitOf(i)).Where(x => x.Decoder >= now - margin).OrderByDescending(x => x.Decoder).Take(kept).Prepend((Exons: exons, Decoder: now)).ToArray();
+                var proteins = near.Select(x => ProteinOf(s.Bases, x.Exons)).ToArray();
+                double[] selves = [.. proteins.Select(p => (double)ProteinRelatives.Self(p))];
+                var scores = found[i].Select(t => (Self: (double)ProteinRelatives.Self(t), Scores: ProteinRelatives.Scores(proteins, t))).ToArray();
+                return [.. near.Select((x, r) => new Reading(x.Exons, x.Decoder, [.. scores.Select(t => 2 * t.Scores[r] / (selves[r] + t.Self))], [.. scores.Select(t => 2 * t.Scores[r] - selves[r] - t.Self)]))];
+            }
+            var first = new Reading[calls.Length][];
+            Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, calls.Length, 16), workers, range => { for (int i = range.Item1; i < range.Item2; i++) first[i] = found[i].Length > 0 ? ReadingsOf(i, Sense(calls[i])) : []; });
+            Log($"   readings one change away: {first.Where(x => x.Length > 0).Average(x => x.Length - 1.0):F0} a call; better than the call for the decoder itself {first.Sum(x => x.Skip(1).Count(y => y.Decoder > x[0].Decoder + 1e-6)):N0}");
+
+            if (step > 1)
+            {
+                var tested = Enumerable.Range(0, calls.Length).Where(i => found[i].Length > 0).Take(100).AsParallel().Select(i =>
+                {
+                    var s = byStrand[(calls[i].SeqId, calls[i].Reverse)]; var exons = Sense(calls[i]); double now = ScoreOf(s, exons)!.Value;
+                    HashSet<string> Near(bool skip) => [.. OneChange(s, exons, LimitOf(i), skip).Where(x => x.Decoder >= now - margin).Select(x => ExonsText(x.Exons))];
+                    HashSet<string> with = Near(true), without = Near(false);
+                    return (Without: without.Count, Lost: without.Except(with).Count());
+                }).ToArray();
+                Log($"   the estimate skips {tested.Sum(x => x.Lost):N0} of {tested.Sum(x => x.Without):N0} readings it should keep");
+            }
+
+            // How far the true reading can be reached at all.
+            var indexOf = Enumerable.Range(0, calls.Length).ToDictionary(i => calls[i]);
+            var target = before.Where(o => o.Class is "both ends right, inside wrong" or "stop wrong" && !o.Gene.Partial).ToList();
+            var related = target.Where(o => found[indexOf[o.Best!]].Length > 0).ToList();
+            int reachable = related.Count(o => { var i = indexOf[o.Best!]; var truth = o.Gene.Reverse ? Flip(o.Gene.Exons, byStrand[(o.Gene.SeqId, true)].Bases.Length) : o.Gene.Exons; return first[i].Any(x => x.Exons.SequenceEqual(truth)); });
+            int all = genome.All.Count;
+            Log($"   right start, inside or stop wrong {target.Count:N0} ({100.0 * target.Count / all:F1}% of genes); with a relative {related.Count:N0} ({100.0 * related.Count / all:F1}%); the true reading among the readings {reachable:N0} ({100.0 * reachable / all:F1}%)");
+
+            var second = new System.Collections.Concurrent.ConcurrentDictionary<string, Reading[]>();
+            (int Fixed, int Broken, double Exact, string Text) Choose((bool Total, int Relatives, double W) p, bool write)
+            {
+                double Worth(Reading r) => r.Decoder + p.W * (p.Total ? r.Total : r.Share).Take(p.Relatives).Average();
+                var chosen = new Called[calls.Length]; var gain = new double[calls.Length]; var parts = new (double Decoder, double Relative)[calls.Length];
+                Parallel.For(0, calls.Length, workers, i =>
+                {
+                    chosen[i] = calls[i];
+                    if (first[i].Length == 0) return;
+                    var options = first[i]; var start = options[0]; var best = start;
+                    for (int round = 0; round < 2; round++)
+                    {
+                        var next = options.MaxBy(Worth)!;
+                        if (Worth(next) <= Worth(best) + 1e-9) break;
+                        best = next;
+                        if (round == 0) options = second.GetOrAdd($"{i}:{ExonsText(best.Exons)}", _ => ReadingsOf(i, best.Exons));
+                    }
+                    if (best == start) return;
+                    var c = calls[i];
+                    chosen[i] = new Called(c.SeqId, c.Reverse, c.Reverse ? Flip(best.Exons, byStrand[(c.SeqId, true)].Bases.Length) : best.Exons, best.Decoder);
+                    gain[i] = Worth(best) - Worth(start); parts[i] = (best.Decoder - start.Decoder, gain[i] - best.Decoder + start.Decoder);
+                });
+                // Two neighbours can grow into the same gap: the one gaining less goes back.
+                for (int i = 0; i + 1 < chosen.Length; i++)
+                    if (chosen[i].SeqId == chosen[i + 1].SeqId && chosen[i].Exons[^1].End > chosen[i + 1].Exons[0].Start) { int back = gain[i] < gain[i + 1] ? i : i + 1; chosen[back] = calls[back]; }
+                var after = Classify(genome, [.. chosen]);
+                int @fixed = 0, broken = 0;
+                for (int g = 0; g < after.Count; g++) { if (after[g].Class == "exact" && before[g].Class != "exact") @fixed++; if (after[g].Class != "exact" && before[g].Class == "exact") broken++; }
+                int changed = Enumerable.Range(0, calls.Length).Count(i => chosen[i] != calls[i]);
+                if (write)
+                {
+                    foreach (var c in before.Zip(after).Where(x => x.First.Class != x.Second.Class).GroupBy(x => $"{x.First.Class} -> {x.Second.Class}").OrderByDescending(c => c.Count()).Take(12)) Log($"      {c.Count(),5:N0}  {c.Key}");
+                    var exactCalls = before.Where(o => o.Class == "exact" && first[indexOf[o.Best!]].Length > 0).ToList();
+                    Log($"      exact calls with a relative {exactCalls.Count:N0}, talked into something else {broken:N0} ({100.0 * broken / Math.Max(1, exactCalls.Count):F1}%)");
+                    var was = before.Where(o => o.Best is not null).ToLookup(o => o.Best!); var now = after.Where(o => o.Best is not null).ToLookup(o => o.Best!);
+                    for (int i = 0; i < calls.Length; i++)
+                        if (chosen[i] != calls[i])
+                            changes.Add(string.Create(CultureInfo.InvariantCulture, $"{genome.Label}\t{calls[i].SeqId}\t{(calls[i].Reverse ? '-' : '+')}\t{ExonsText(calls[i].Exons)}\t{ExonsText(chosen[i].Exons)}\t{was[calls[i]].FirstOrDefault()?.Class ?? "extra"}\t{now[chosen[i]].FirstOrDefault()?.Class ?? "extra"}\t{parts[i].Decoder:F2}\t{parts[i].Relative:F2}"));
+                }
+                return (@fixed, broken, 100.0 * (@fixed - broken) / all, $"{changed,5:N0} calls changed, fixed {@fixed,4:N0}, broken {broken,4:N0}, exact genes {100.0 * (@fixed - broken) / all:+0.00;-0.00} points");
+            }
+            return (genome.Label, Choose: (Func<(bool, int, double), bool, (int Fixed, int Broken, double Exact, string Text)>)Choose);
+        }).ToArray();
+
+        static string ExonsText((int Start, int End)[] exons) => string.Join(";", exons.Select(e => $"{e.Start}-{e.End}"));
+        Log("");
+        Log($"==== Tuning on {sides[0].Label}");
+        var tried = new List<((bool Total, int Relatives, double W) P, (int Fixed, int Broken, double Exact, string Text) Result)>();
+        foreach (bool total in new[] { false, true })
+            foreach (int many in new[] { 1, 3 })
+                foreach (double w in total ? new[] { 0.01, 0.02, 0.04 } : [5.0, 10, 20, 40, 80, 160, 320, 640])
+                {
+                    var p = (total, many, w);
+                    tried.Add((p, sides[0].Choose(p, false)));
+                    Log($"   {(total ? "summed" : "shared")} score, {many} relative(s), w {w,-5}: {tried[^1].Result.Text}");
+                }
+        // The most exact genes among the settings that keep the rule's four fixed for one broken; without one, the most exact genes.
+        var chosen = tried.Where(x => x.Result.Fixed >= 4 * x.Result.Broken).DefaultIfEmpty(tried.MaxBy(x => x.Result.Exact)).MaxBy(x => x.Result.Exact);
+        Log($"chosen: {(chosen.P.Total ? "summed" : "shared")} score, {chosen.P.Relatives} relative(s), w {chosen.P.W}");
+        var judged = sides[1..].Select(s => { Log(""); Log($"==== {s.Label}"); var r = s.Choose(chosen.P, true); Log($"   {r.Text}; {(r.Broken == 0 ? double.PositiveInfinity : r.Fixed / (double)r.Broken):F1} fixed for one broken"); return r; }).ToArray();
+        bool pass = judged.Count(r => r.Exact >= 2.0) >= 2 && judged.All(r => r.Exact >= 0 && r.Fixed >= 4 * r.Broken);
+        Log($"Step 1 {(pass ? "PASSES" : "FAILS")}: exact genes {string.Join(" / ", judged.Select(r => $"{r.Exact:+0.00;-0.00}"))} points (rule: >= 2.0 in two of three, a fall in none, four fixed for one broken)");
+        if (positional.Length > 1) File.WriteAllLines(output, changes);
+    }
     void Improve()
     {
         double[][] axes = [grid[0], grid[1], grid[2], [-0.04, -0.02, 0, 0.02, 0.04, 0.06, 0.08, 0.12, 0.16]];
@@ -1576,6 +1829,9 @@ sealed record Annotated(string Name, string SeqId, bool Reverse, (int Start, int
 }
 
 sealed record Called(string SeqId, bool Reverse, (int Start, int End)[] Exons, double Score);
+
+// One way to read a call: its exons on the coding strand, the decoder's score, and its two forms of relative score, one number a relative.
+sealed record Reading((int Start, int End)[] Exons, double Decoder, double[] Share, double[] Total);
 
 sealed class Strand
 {

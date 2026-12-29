@@ -1,4 +1,5 @@
 #:include shared/GeneStructures.cs
+#:include shared/ProteinRelatives.cs
 #:property PublishAot=false
 using System.Diagnostics;
 using System.Globalization;
@@ -21,36 +22,8 @@ using System.IO.Compression;
 // cut and covers 70% of both proteins for either reading; decided when the two scores differ by 0.01 or more. Rule fixed before the run:
 // go on to step 2 only if the annotated reading wins >= 70% of the decided pairs and those are >= 30% of the wrongly called genes, in all
 // three genomes.
-const int k = 4, keep = 10, chanceSample = 4000, shuffles = 1200;
+const int chanceSample = 4000, shuffles = 1200;
 string[] bandNames = ["50-99", "100-149", "150-299", "300+"];
-const string blosum = """
-    4 -1 -2 -2 0 -1 -1 0 -2 -1 -1 -1 -1 -2 -1 1 0 -3 -2 0
-    -1 5 0 -2 -3 1 0 -2 0 -3 -2 2 -1 -3 -2 -1 -1 -3 -2 -3
-    -2 0 6 1 -3 0 0 0 1 -3 -3 0 -2 -3 -2 1 0 -4 -2 -3
-    -2 -2 1 6 -3 0 2 -1 -1 -3 -4 -1 -3 -3 -1 0 -1 -4 -3 -3
-    0 -3 -3 -3 9 -3 -4 -3 -3 -1 -1 -3 -1 -2 -3 -1 -1 -2 -2 -1
-    -1 1 0 0 -3 5 2 -2 0 -3 -2 1 0 -3 -1 0 -1 -2 -1 -2
-    -1 0 0 2 -4 2 5 -2 0 -3 -3 1 -2 -3 -1 0 -1 -3 -2 -2
-    0 -2 0 -1 -3 -2 -2 6 -2 -4 -4 -2 -3 -3 -2 0 -2 -2 -3 -3
-    -2 0 1 -1 -3 0 0 -2 8 -3 -3 -1 -2 -1 -2 -1 -2 -2 2 -3
-    -1 -3 -3 -3 -1 -3 -3 -4 -3 4 2 -3 1 0 -3 -2 -1 -3 -1 3
-    -1 -2 -3 -4 -1 -2 -3 -4 -3 2 4 -2 2 0 -3 -2 -1 -2 -1 1
-    -1 2 0 -1 -3 1 1 -2 -1 -3 -2 5 -1 -3 -1 0 -1 -3 -2 -2
-    -1 -1 -2 -3 -1 0 -2 -3 -2 1 2 -1 5 0 -2 -1 -1 -1 -1 1
-    -2 -3 -3 -3 -2 -3 -3 -3 -1 0 0 -3 0 6 -4 -2 -2 1 3 -1
-    -1 -2 -2 -1 -3 -1 -1 -2 -2 -3 -3 -1 -2 -4 7 -1 -1 -4 -3 -2
-    1 -1 1 0 -1 0 0 0 -1 -2 -2 0 -1 -2 -1 4 1 -3 -2 -2
-    0 -1 0 -1 -1 -1 -1 -2 -2 -1 -1 -1 -1 -2 -1 1 5 -2 -2 0
-    -3 -3 -4 -4 -2 -2 -3 -2 -2 -3 -2 -3 -1 1 -4 -3 -2 11 2 -3
-    -2 -2 -2 -3 -2 -1 -2 -3 2 -1 -1 -2 -1 3 -3 -2 -2 2 7 -1
-    0 -3 -3 -3 -1 -2 -2 -3 -3 3 1 -2 1 -1 -2 -2 0 -3 -1 4
-    """;
-const string residues = "ARNDCQEGHILKMFPSTWYV";
-var matrix = new int[21, 21];
-var rows = blosum.Split('\n').Select(r => r.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(int.Parse).ToArray()).ToArray();
-for (int a = 0; a < 21; a++) for (int b = 0; b < 21; b++) matrix[a, b] = a == 20 || b == 20 ? -1 : rows[a][b];
-for (int a = 0; a < 20; a++) for (int b = 0; b < 20; b++) if (matrix[a, b] != matrix[b, a]) throw new InvalidOperationException("The matrix isn't symmetric.");
-
 var watch = Stopwatch.StartNew();
 string At(string set, string file) => Path.Combine("data", "genomes", set, file);
 var references = new (string Genus, string Path)[]
@@ -61,14 +34,8 @@ var references = new (string Genus, string Path)[]
     ("Insectozyma", At("confirm64c", "60_GCA_987538045.1.cds.fna.gz")), ("Malassezia", At("confirm64c", "61_GCF_029542925.1.cds.fna.gz")),
 };
 var proteins = references.AsParallel().AsOrdered().SelectMany((r, genus) => ReadProteins(r.Path).Select(p => (Genus: genus, Protein: p))).ToArray();
-// Every 4-mer's places: protein and position, by counting sort.
-var starts = new int[160_001];
-foreach (var (_, p) in proteins) for (int i = 0; i + k <= p.Length; i++) if (Key(p, i) is >= 0 and int key) starts[key + 1]++;
-for (int i = 0; i < 160_000; i++) starts[i + 1] += starts[i];
-var places = new (int Protein, int At)[starts[^1]];
-var next = starts[..^1].ToArray();
-for (int j = 0; j < proteins.Length; j++) for (int i = 0; i + k <= proteins[j].Protein.Length; i++) if (Key(proteins[j].Protein, i) is >= 0 and int key) places[next[key]++] = (j, i);
-Console.WriteLine($"{proteins.Length:N0} proteins of {references.Length} fungi, {places.Length:N0} 4-mers ({watch.Elapsed.TotalSeconds:F0} s)");
+var library = new ProteinRelatives(proteins);
+Console.WriteLine($"{proteins.Length:N0} proteins of {references.Length} fungi, {library.Places:N0} 4-mers ({watch.Elapsed.TotalSeconds:F0} s)");
 
 bool readings = args.Contains("--readings");
 var structures = GeneStructures.Read(args[0]);
@@ -86,7 +53,7 @@ foreach (var (label, prefix) in files)
     if (readings) { CompareReadings(label, genome, own, genus); continue; }
     var queries = new List<Query>();
     foreach (var g in own.Where(g => !g.Called && !g.Partial && g.Group is "missed" or "exact" && !g.Called && !g.Partial && g.Bases >= 153))
-        queries.Add(new Query(g.Group!, Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')), g));
+        queries.Add(new Query(g.Group!, ProteinRelatives.Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')), g));
     // As many exact genes a band as there are misses there, at least 300.
     queries = [.. queries.Where(q => q.Group == "missed"), .. queries.Where(q => q.Group == "exact").OrderBy(_ => random.Next()).GroupBy(q => BandOf(q.Protein.Length)).SelectMany(b => b.Take(Math.Max(300, queries.Count(q => q.Group == "missed" && BandOf(q.Protein.Length) == b.Key))))];
     long clear = 0;
@@ -94,7 +61,7 @@ foreach (var (label, prefix) in files)
     queries.AddRange(chance.OrderBy(_ => random.Next()).Take(chanceSample).Select(o =>
     {
         var cds = genome[o.SeqId][o.Start..o.End];
-        return new Query("chance", Encode(GeneStructures.Translate(o.Reverse ? GeneStructures.ReverseComplement(cds) : cds).TrimEnd('*')), new GeneStructure(label, false, o.SeqId, o.Reverse, [(o.Start, o.End)], "", "", false, "", ""));
+        return new Query("chance", ProteinRelatives.Encode(GeneStructures.Translate(o.Reverse ? GeneStructures.ReverseComplement(cds) : cds).TrimEnd('*')), new GeneStructure(label, false, o.SeqId, o.Reverse, [(o.Start, o.End)], "", "", false, "", ""));
     }));
     for (int band = 0; band < bandNames.Length; band++)
     {
@@ -130,9 +97,6 @@ Console.WriteLine($"done in {watch.Elapsed.TotalSeconds:F0} s.");
 
 static int BandOf(int length) => length < 100 ? 0 : length < 150 ? 1 : length < 300 ? 2 : 3;
 static System.Collections.Concurrent.OrderablePartitioner<Query> Partitioner(List<Query> of) => System.Collections.Concurrent.Partitioner.Create(of, true);
-static byte[] Encode(string protein) => [.. protein.Select(c => residues.IndexOf(c) is >= 0 and int i ? (byte)i : (byte)20)];
-static int Key(byte[] p, int i) => p[i] > 19 || p[i + 1] > 19 || p[i + 2] > 19 || p[i + 3] > 19 ? -1 : ((p[i] * 20 + p[i + 1]) * 20 + p[i + 2]) * 20 + p[i + 3];
-
 static List<byte[]> ReadProteins(string path)
 {
     var found = new List<byte[]>();
@@ -141,7 +105,7 @@ static List<byte[]> ReadProteins(string path)
     {
         if (cds.Length < 150) return;
         var p = GeneStructures.Translate(cds.ToString()).TrimEnd('*');
-        if (!p.Contains('*')) found.Add(LowComplexity.Mask(Encode(p)));
+        if (!p.Contains('*')) found.Add(LowComplexity.Mask(ProteinRelatives.Encode(p)));
     }
     using var reader = new StreamReader(new GZipStream(File.OpenRead(path), CompressionMode.Decompress), bufferSize: 1 << 20);
     while (reader.ReadLine() is { } line)
@@ -152,14 +116,14 @@ static List<byte[]> ReadProteins(string path)
 
 void CompareReadings(string label, Dictionary<string, string> genome, List<GeneStructure> own, int genus)
 {
-    byte[] ProteinOf(GeneStructure g) => LowComplexity.Mask(Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')));
+    byte[] ProteinOf(GeneStructure g) => LowComplexity.Mask(ProteinRelatives.Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')));
     static int SharedBases(GeneStructure a, GeneStructure b) => a.Exons.Sum(x => b.Exons.Sum(y => Math.Max(0, Math.Min(x.End, y.End) - Math.Max(x.Start, y.Start))));
     var calls = own.Where(g => g.Called).ToLookup(g => (g.SeqId, g.Reverse));
     var wrong = own.Where(g => !g.Called && !g.Partial && g.Group is null).ToList();
     // The cut at whole-protein lengths, from shuffled annotated readings.
     var random = new Random(20261229);
-    var shuffled = wrong.OrderBy(_ => random.Next()).Take(1000).Select(g => { var p = Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')); random.Shuffle(p); return LowComplexity.Mask(p); }).ToArray();
-    int cut = shuffled.AsParallel().Select(p => Relatives(p, genus).Select(t => ScoreOf(p, proteins[t].Protein)).DefaultIfEmpty(0).Max()).OrderDescending().ElementAt(5);
+    var shuffled = wrong.OrderBy(_ => random.Next()).Take(1000).Select(g => { var p = ProteinRelatives.Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')); random.Shuffle(p); return LowComplexity.Mask(p); }).ToArray();
+    int cut = shuffled.AsParallel().Select(p => library.Find(p, genus).Select(t => ProteinRelatives.Score(p, proteins[t].Protein)).DefaultIfEmpty(0).Max()).OrderDescending().ElementAt(5);
     var results = new (GeneStructure Gene, bool Relative, double Annotated, double Ours, int Lengths)[wrong.Count];
     Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, wrong.Count, 16), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) }, range =>
     {
@@ -168,21 +132,20 @@ void CompareReadings(string label, Dictionary<string, string> genome, List<GeneS
             var g = wrong[i];
             var call = calls[(g.SeqId, g.Reverse)].Where(c => c.Start < g.End && c.End > g.Start).MaxBy(c => SharedBases(c, g))!;
             byte[] a = ProteinOf(g), b = ProteinOf(call);
-            double selfA = Self(a), selfB = Self(b), top = 0, bestA = 0, bestB = 0;
+            double selfA = ProteinRelatives.Self(a), selfB = ProteinRelatives.Self(b), top = 0, bestA = 0, bestB = 0;
             int target = -1, scoreA = 0, scoreB = 0;
-            foreach (int t in Relatives(a, genus).Union(Relatives(b, genus)))
+            foreach (int t in library.Find(a, genus).Union(library.Find(b, genus)))
             {
                 var p = proteins[t].Protein;
-                int sa = ScoreOf(a, p), sb = ScoreOf(b, p);
-                double self = Self(p), na = 2 * sa / (selfA + self), nb = 2 * sb / (selfB + self);
+                int sa = ProteinRelatives.Score(a, p), sb = ProteinRelatives.Score(b, p);
+                double self = ProteinRelatives.Self(p), na = 2 * sa / (selfA + self), nb = 2 * sb / (selfB + self);
                 if (Math.Max(na, nb) > top) (top, target, bestA, bestB, scoreA, scoreB) = (Math.Max(na, nb), t, na, nb, sa, sb);
             }
             bool relative = target >= 0 && Math.Max(scoreA, scoreB) > cut
-                && new[] { a, b }.Select(x => Align(x, proteins[target].Protein)).Any(h => h.QueryCover >= 0.7 && h.TargetCover >= 0.7);
+                && new[] { a, b }.Select(x => ProteinRelatives.Align(x, proteins[target].Protein)).Any(h => h.QueryCover >= 0.7 && h.TargetCover >= 0.7);
             results[i] = (g, relative, bestA, bestB, a.Length.CompareTo(b.Length));
         }
     });
-    double Self(byte[] p) => p.Sum(x => x > 19 ? 0 : matrix[x, x]);
     Console.WriteLine($"\n==== {label}: {wrong.Count:N0} genes called with the wrong structure; cut {cut} ({watch.Elapsed.TotalSeconds:F0} s)");
     Console.WriteLine($"   {"",-34} {"genes",6} {"relative",9} {"decided",8} {"of genes",9} {"annotated reading wins",23}");
     void Line(string name, Func<(GeneStructure Gene, bool Relative, double Annotated, double Ours, int Lengths), bool> of)
@@ -205,108 +168,15 @@ void CompareReadings(string label, Dictionary<string, string> genome, List<GeneS
 Hit Search(byte[] query, int ownGenus)
 {
     int best = 0, target = -1;
-    foreach (int protein in Relatives(query, ownGenus))
-        if (ScoreOf(query, proteins[protein].Protein) is var score && score > best) (best, target) = (score, protein);
+    foreach (int protein in library.Find(query, ownGenus))
+        if (ProteinRelatives.Score(query, proteins[protein].Protein) is var score && score > best) (best, target) = (score, protein);
     if (target < 0) return new Hit(0, 0, 0, 0);
-    var hit = Align(query, proteins[target].Protein);
+    var hit = ProteinRelatives.Align(query, proteins[target].Protein);
     return hit.Score == best ? hit : throw new InvalidOperationException("The two alignments disagree.");
 }
-
-List<int> Relatives(byte[] query, int ownGenus)
-{
-    // 4-mers shared within 16 residues of one diagonal, counted a protein.
-    var counts = new Dictionary<long, int>();
-    for (int i = 0; i + k <= query.Length; i++)
-    {
-        int key = Key(query, i);
-        if (key < 0) continue;
-        for (int x = starts[key]; x < starts[key + 1]; x++)
-        {
-            var (protein, at) = places[x];
-            if (proteins[protein].Genus == ownGenus) continue;
-            long bin = ((long)protein << 20) | (uint)((at - i + 65536) >> 4);
-            counts[bin] = counts.GetValueOrDefault(bin) + 1;
-        }
-    }
-    return [.. counts.Where(c => c.Value > 1).OrderByDescending(c => c.Value).Take(3 * keep).Select(c => (int)(c.Key >> 20)).Distinct().Take(keep)];
-}
-
-int ScoreOf(byte[] a, byte[] b)
-{
-    var h = new int[b.Length + 1];
-    var up = new int[b.Length + 1];
-    int top = 0;
-    foreach (byte x in a)
-    {
-        int diagonal = 0, left = 0, before = 0;
-        for (int j = 1; j < h.Length; j++)
-        {
-            int above = h[j];
-            up[j] = Math.Max(above - 12, up[j] - 1);
-            left = Math.Max(before - 12, left - 1);
-            before = Math.Max(Math.Max(0, diagonal + matrix[x, b[j - 1]]), Math.Max(up[j], left));
-            diagonal = above;
-            h[j] = before;
-            if (before > top) top = before;
-        }
-    }
-    return top;
-}
-
-// Local alignment with affine gaps; starts and matches are carried along with the scores, so no trace is kept.
-Hit Align(byte[] a, byte[] b)
-{
-    int m = b.Length;
-    var h = new (int Score, int A, int B, int Same, int Length)[m + 1];
-    var up = new (int Score, int A, int B, int Same, int Length)[m + 1];
-    Array.Fill(up, (-1000, 0, 0, 0, 0));
-    (int Score, int A, int B, int Same, int Length) top = default;
-    int endA = 0, endB = 0;
-    for (int i = 1; i <= a.Length; i++)
-    {
-        var diagonal = h[0];
-        (int Score, int A, int B, int Same, int Length) left = (-1000, 0, 0, 0, 0);
-        for (int j = 1; j <= m; j++)
-        {
-            var above = h[j]; var before = h[j - 1];
-            up[j] = above.Score - 12 >= up[j].Score - 1 ? (above.Score - 12, above.A, above.B, above.Same, above.Length + 1) : (up[j].Score - 1, up[j].A, up[j].B, up[j].Same, up[j].Length + 1);
-            left = before.Score - 12 >= left.Score - 1 ? (before.Score - 12, before.A, before.B, before.Same, before.Length + 1) : (left.Score - 1, left.A, left.B, left.Same, left.Length + 1);
-            int s = matrix[a[i - 1], b[j - 1]], same = a[i - 1] == b[j - 1] ? 1 : 0;
-            var cell = diagonal.Score > 0 ? (diagonal.Score + s, diagonal.A, diagonal.B, diagonal.Same + same, diagonal.Length + 1) : (Score: s, A: i - 1, B: j - 1, Same: same, Length: 1);
-            if (up[j].Score > cell.Item1) cell = up[j];
-            if (left.Score > cell.Item1) cell = left;
-            if (cell.Item1 <= 0) cell = default;
-            diagonal = above;
-            h[j] = cell;
-            if (cell.Item1 > top.Score) (top, endA, endB) = (cell, i, j);
-        }
-    }
-    return top.Score == 0 ? new Hit(0, 0, 0, 0) : new Hit(top.Score, top.Same / (double)top.Length, (endA - top.A) / (double)a.Length, (endB - top.B) / (double)m);
-}
-
-sealed record Hit(int Score, double Identity, double QueryCover, double TargetCover);
 
 sealed record Query(string Group, byte[] Raw, GeneStructure Gene)
 {
     public byte[] Protein { get; } = LowComplexity.Mask(Raw);
     public Hit Best { get; set; } = new(0, 0, 0, 0);
-}
-
-internal static class LowComplexity
-{
-    public static byte[] Mask(byte[] protein)
-    {
-        const int window = 12;
-        var masked = protein.ToArray();
-        Span<int> counts = stackalloc int[21];
-        for (int i = 0; i + window <= protein.Length; i++)
-        {
-            counts.Clear();
-            for (int j = i; j < i + window; j++) counts[protein[j]]++;
-            double bits = 0;
-            foreach (int c in counts) if (c > 0) bits -= c / (double)window * Math.Log2(c / (double)window);
-            if (bits < 2.2) masked.AsSpan(i, window).Fill(20);
-        }
-        return masked;
-    }
 }
