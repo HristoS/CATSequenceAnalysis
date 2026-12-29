@@ -510,9 +510,28 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     66–69% and 49–50%. Missed genes with a homolog look like the exact ones (C 5–9%). The signal is weak: the 30 bases after the stop tell exact
     genes from chance ORFs by 1.8 / 0.8 / 0.6 bits, the start context by 3.8 / 3.1 / 2.8. Misses found at 1% of chance ORFs: codons alone 22.0 /
     46.9 / 37.6%, with the start 26.7 / 53.6 / 58.2%, with the stop too 29.6 / 54.1 / 61.8%. Not tried in the decoder: the stronger start chain already missed its rule.
+  - **Stop codon and next base as one signal,** which is what the release factor touches: TGA+C is the most avoided or nearly so, 3 / 2 / 5% of
+    exact genes against 13 / 11 / 10% of chance ORFs. The favourites differ by genome (TAA+G, TAA+A, TAG+A). The pair says little more than its
+    two parts: AUC 0.669 / 0.648 / 0.624 against 0.661 / 0.645 / 0.615. A weak letter signal, learned per genome.
   - **The signals as a yes-or-no pattern** (A or G at −3, ATG to stop, no C after it): 88 / 85 / 81% of exact genes pass, and so do 18,913 / 18,064 /
     15,949 chance ORFs. Start, stop and 49 codons as weights, cut to pass as many exact genes, let through 472 / 609 / 767. Asking for GCC, GAC, GAG or
     AAG as the second codon keeps only 13–16% of exact genes: the four are 12–15% of a gene's codons all along it, against 7% by chance.
+- **Aligned with the annotated proteins of the other fungi on disk, 707 of the 2,970 genes still missed have a relative over their whole length, but only
+  202 of those are short** (2026-12-29, `short_gene_homology_check.cs`, 6 min, no CSV kept; the cheap check behind a card, no rule).
+  Smith-Waterman against 7 to 8 fungi of other genera, low-complexity stretches masked, the cut set by shuffled proteins (0.5% pass); "whole
+  length" is 70% of both proteins.
+
+  | | *P. pseudocomata* | *T. semiorbis* | *V. effusa* |
+  |---|---|---|---|
+  | Missed genes with a hit / over the whole length | 473 / 244 of 1,692 | 494 / 343 of 823 | 194 / 120 of 455 |
+  | Of these under 150 aa, whole length (share of all genes) | 79 (0.7%) | 72 (0.7%) | 51 (0.5%) |
+  | All lengths, whole length (share of all genes) | 2.2% | 3.3% | 1.1% |
+  | Exact genes of the same lengths, whole length | 56% | 52% | 40% |
+  | Chance ORFs in the genome, hit / whole length (estimate) | 325 / 0 | 476 / 12 | 198 / 0 |
+
+  - Whole-length relatives are nearly free of chance hits, so what they find can be trusted. A median 51–57% of residues are the same.
+  - Missing the relative is common even for exact genes, so having none proves nothing.
+  - *Limits:* the gene's exons were given, so these are ceilings for a search of the DNA. An annotation made with protein evidence would favour genes with relatives.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the

@@ -74,4 +74,47 @@ internal static class GeneStructures
     }
 
     public static int Digit(char c) => c switch { 'A' or 'a' => 0, 'C' or 'c' => 1, 'G' or 'g' => 2, 'T' or 't' => 3, _ => -1 };
+
+    /// <summary>ATG to stop, 50 aa and up, the first ATG after a stop, in DNA clear of annotated and called genes on both strands, mostly unmasked.</summary>
+    public static List<(string SeqId, int Start, int End, bool Reverse)> ChanceOrfs(Dictionary<string, string> genome, List<GeneStructure> genes, ref long clear)
+    {
+        var found = new List<(string, int, int, bool)>();
+        foreach (var (id, s) in genome)
+        {
+            int at = 0;
+            foreach (var g in genes.Where(g => g.SeqId == id).OrderBy(g => g.Start).Append(null))
+            {
+                int end = g?.Start ?? s.Length;
+                if (end - at >= 300)
+                {
+                    clear += end - at;
+                    var piece = s[at..end];
+                    foreach (bool reverse in new[] { false, true })
+                    {
+                        var p = reverse ? ReverseComplement(piece) : piece;
+                        for (int frame = 0; frame < 3; frame++)
+                        {
+                            int start = -1;
+                            // An ORF counts only after a stop seen in its frame, so its ATG is the first one.
+                            bool open = false;
+                            for (int i = frame; i + 3 <= p.Length; i += 3)
+                            {
+                                var residue = Translate(p.Substring(i, 3))[0];
+                                if (residue == 'X') { open = false; start = -1; }
+                                else if (residue == '*')
+                                {
+                                    if (start >= 0 && i + 3 - start >= 153 && p.AsSpan(start, i + 3 - start).ToArray().Count(char.IsLower) <= (i + 3 - start) / 2)
+                                        found.Add(reverse ? (id, end - i - 3, end - start, true) : (id, at + start, at + i + 3, false));
+                                    (open, start) = (true, -1);
+                                }
+                                else if (residue == 'M' && open && start < 0) start = i;
+                            }
+                        }
+                    }
+                }
+                if (g is not null) at = Math.Max(at, g.End);
+            }
+        }
+        return found;
+    }
 }

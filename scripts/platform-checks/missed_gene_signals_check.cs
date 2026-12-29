@@ -48,7 +48,7 @@ string Report(string label, string prefix)
             homolog.TryGetValue(key, out bool h) ? h : null, conserved.TryGetValue(key, out bool c) ? c : null));
     }
     long clear = 0;
-    var chance = ControlOrfs(genome, own, ref clear);
+    var chance = GeneStructures.ChanceOrfs(genome, own, ref clear);
     var sample = chance.OrderBy(_ => random.Next()).Take(6000).Select(o => Make(genome[o.SeqId], [(o.Start, o.End)], o.Reverse, "control", null, null, null)).ToList();
     items.AddRange(sample);
     foreach (var i in items) i.Learn = random.Next(2) == 0;
@@ -146,6 +146,15 @@ static void Stops(Action<string> say, List<Item> items)
     }
     double[] bits = [.. Enumerable.Range(0, after).Select(p => Enumerable.Range(0, 4).Sum(b => real1[p, b] * Math.Log2(real1[p, b] / null1[p, b])))];
     say($"   Stops: bits that tell exact genes from chance ORFs: stop codon {Enumerable.Range(0, 3).Sum(b => stop1[0, b] * Math.Log2(stop1[0, b] / stop0[0, b])):F3}, base after it {bits[0]:F3}, bases 2-6 {bits[1..6].Sum():F3}, 7-30 {bits[6..].Sum():F3} (start context {Information(real, Table(chance, i => i.Context!, before + 3, 4)):F2})");
+    // The stop codon with the base after it as one signal of 12 kinds, which is what the release factor touches: does the pair say more than its two parts?
+    int[] Pair(Item i) => [i.Stop < 0 || i.After![0] < 0 ? -1 : 4 * i.Stop + i.After[0]];
+    double[,] pair1 = Table(real, Pair, 1, 12), pair0 = Table(chance, Pair, 1, 12);
+    double PairScore(Item i) => Pair(i)[0] is >= 0 and int x ? Math.Log2(pair1[0, x] / pair0[0, x]) : 0;
+    double PartScore(Item i) => i.StopScore + (i.After![0] < 0 ? 0 : Math.Log2(real1[0, i.After[0]] / null1[0, i.After[0]]));
+    var held = whole.Where(i => !i.Learn).ToList();
+    double PairAuc(Func<Item, double> of) => Auc(held.Where(i => i.Group == "exact").Select(of), [.. held.Where(i => i.Group == "control").Select(of).Order()]);
+    var kinds = Enumerable.Range(0, 12).Select(x => (Name: $"{new[] { "TAA", "TAG", "TGA" }[x / 4]}+{"ACGT"[x % 4]}", Exact: pair1[0, x], Chance: pair0[0, x])).OrderByDescending(x => x.Exact / x.Chance).ToList();
+    say($"   Stop pair: AUC {PairAuc(PairScore):F3}, its two parts added {PairAuc(PartScore):F3}; bits {Enumerable.Range(0, 12).Sum(x => pair1[0, x] * Math.Log2(pair1[0, x] / pair0[0, x])):F3}; exact against chance: " + string.Join(", ", kinds.Select(x => $"{x.Name} {x.Exact:P0}/{x.Chance:P0}")));
     var groups = new (string Name, Func<Item, bool> Of)[]
     {
         ("exact (test half)", i => i.Group == "exact" && !i.Learn), ("control ORFs (test half)", i => i.Group == "control" && !i.Learn), ("missed", i => i.Group == "missed"),
@@ -244,48 +253,6 @@ static Item Make(string s, (int Start, int End)[] exons, bool reverse, string gr
     bool Sd(int from, int to) => upstream is not null && new[] { "AGGA", "GGAG", "GAGG" }.Any(w => upstream[(60 + from)..(61 + to)].Contains(w, StringComparison.OrdinalIgnoreCase));
     return new Item(group, gene, codons, context, orf, Sd(-20, -5), Sd(-60, -45), homolog, conserved)
     { After = downstream?.Select(GeneStructures.Digit).ToArray(), Stop = Array.IndexOf(new[] { "TAA", "TAG", "TGA" }, cds[^3..].ToUpperInvariant()) };
-}
-
-static List<(string SeqId, int Start, int End, bool Reverse)> ControlOrfs(Dictionary<string, string> genome, List<GeneStructure> genes, ref long clear)
-{
-    var found = new List<(string, int, int, bool)>();
-    foreach (var (id, s) in genome)
-    {
-        int at = 0;
-        foreach (var g in genes.Where(g => g.SeqId == id).OrderBy(g => g.Start).Append(null))
-        {
-            int end = g?.Start ?? s.Length;
-            if (end - at >= 300)
-            {
-                clear += end - at;
-                var piece = s[at..end];
-                foreach (bool reverse in new[] { false, true })
-                {
-                    var p = reverse ? GeneStructures.ReverseComplement(piece) : piece;
-                    for (int frame = 0; frame < 3; frame++)
-                    {
-                        int start = -1;
-                        // An ORF counts only after a stop seen in its frame, so its ATG is the first one.
-                        bool open = false;
-                        for (int i = frame; i + 3 <= p.Length; i += 3)
-                        {
-                            var residue = GeneStructures.Translate(p.Substring(i, 3))[0];
-                            if (residue == 'X') { open = false; start = -1; }
-                            else if (residue == '*')
-                            {
-                                if (start >= 0 && i + 3 - start >= 153 && p.AsSpan(start, i + 3 - start).ToArray().Count(char.IsLower) <= (i + 3 - start) / 2)
-                                    found.Add(reverse ? (id, end - i - 3, end - start, true) : (id, at + start, at + i + 3, false));
-                                (open, start) = (true, -1);
-                            }
-                            else if (residue == 'M' && open && start < 0) start = i;
-                        }
-                    }
-                }
-            }
-            if (g is not null) at = Math.Max(at, g.End);
-        }
-    }
-    return found;
 }
 
 static double[,] Table<T>(IReadOnlyCollection<T> of, Func<T, int[]> values, int positions, int letters)
