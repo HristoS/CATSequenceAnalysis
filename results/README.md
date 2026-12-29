@@ -586,6 +586,35 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - *How they were chosen:* lowest accession among annotated reference genomes, in a new genus of Sordariomycetes and in Eurotiomycetes, before any
     sequence was read. The decoder's own scores on them were known before this run; no setting of the relatives step was tuned on them. An annotation
     made with known proteins is still possible here.
+- **The decoder's genes aren't good enough for protein search: they answer 69 / 65% of what the annotated genes answer, the rule asked for 80%**
+  (2026-12-29, `predicted_gene_search_check.cs`, 12 min, no CSV kept). The proteins of *Aspergillus fumigatus* and *Pyricularia oryzae* search each other's genes by
+  the residue profile with the platform's buckets, candidate rule and scorer. The right answer is the annotated gene closest to the query by direct alignment
+  over the whole length; a call holding at least half of its coding bases counts as it. Neither fungus is in the reference set of the relatives step.
+  Rules, fixed before the run: annotated genes right first for ≥ 50% of queries (control), and our calls for ≥ 80% of those, on both.
+
+  | Genes searched | Queries from | Annotated, right gene first | Our calls, right gene first | Of what annotated genes answer |
+  |---|---|---|---|---|
+  | ***P. oryzae*** | *A. fumigatus* (5,252) | 54.9% | 41.6% | **69.2%**: fail |
+  | ***A. fumigatus*** | *P. oryzae* (5,199) | 55.2% | 39.5% | **64.8%**: fail |
+  | *P. pseudocomata*, no rule | both | 51.2 / 63.2% | 46.0 / 55.4% | 80.3 / 80.6% |
+  | *T. semiorbis*, no rule | both | 55.7 / 63.4% | 45.1 / 52.3% | 76.3 / 78.4% |
+  | *V. effusa*, no rule | both | 55.9 / 54.2% | 45.0 / 42.9% | 73.9 / 71.2% |
+
+  - Read as a ratio of the two rates instead, it is 76 and 72%: the same verdict.
+  - **Length decides:** on the two judged fungi 71 to 76% are kept from 500 aa, 43 to 48% at 100-199 aa and 10 to 31% under 100 aa.
+  - **Why an answer is lost** (judged fungi): the call is outside the 10% length band 38 to 39%, no call holds half of the gene 30 to 35%, another call scores higher 27 to 31%.
+  - The relatives step adds 2 to 4 points of the last column. The three fungi that shaped the decoder do better than the unseen ones, as for exact genes.
+  - **The genes or the search? Both, and the search loses more** (scratch follow-up the same day, no rule, *P. oryzae* / *A. fumigatus* as targets). On the same calls direct
+    alignment puts the right gene first for 84.4 / 82.8% of queries (a random quarter of them), the profile for 41.6 / 39.5%; on the annotated genes the profile reaches 54.9 / 55.2%,
+    where alignment is right by definition. So the calls would serve an alignment search; the profile doesn't forgive their errors: where the annotated gene
+    is found and we have a call, exact calls keep 98.0 / 97.9% of the answers and the others 48.2 / 41.5%.
+  - *Another call scores higher* means our call lost score, not that a false gene won: the call scores under the annotated gene in 86 / 90% of these cases (median -2.15 to
+    -3.11, the winner -2.53, on *P. oryzae*), and only 16 / 15% of the winners would have beaten the annotated gene. A 20% length band adds 2 to 3 points to both kinds of genes.
+  - **Why annotated genes fail too** (same follow-up; *P. oryzae* / *A. fumigatus* as targets): right gene first 54.9 / 55.2%, in the first 50 72.1 / 73.4%, never compared because of its length
+    15.7 / 15.3%. An unrelated gene comes first for 22.4 / 21.8% of queries, one related to the query for 7.0 / 7.8%. By identity: 9 / 13% under 30%, 53 / 55% at 40-50%, 81 / 79% at 60-70%, 90 / 89% from 80%.
+    By length difference, under 500 aa: 87 / 87% right within 2%, 68 / 69% at 2-10%; from 500 aa 79 / 78% and 48 / 45%. More distant genes also differ more in length, so
+    this doesn't yet say how much is the windows shifting.
+  - *Limits:* one genome searched at a time, not the catalogue; ascomycetes of two classes, so distant relatives; relatives and trees not tested.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the

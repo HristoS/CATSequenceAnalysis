@@ -35,6 +35,9 @@ choosing settings. They were downloaded from NCBI by hand and checked against it
 Per genome: `*_genomic.fna.gz` (NCBI genome FASTA), `*_cds_from_genomic.fna.gz` (annotated coding sequences, spliced), `*_genomic.gff.gz` (transcript ends) and
 `*_assembly_report.txt` (which sequences are nuclear), all from NCBI's FTP tree.
 
+`gene-search/` holds the inputs and outcome of `predicted_gene_search_check.cs` (2026-12-29: genes and calls, the relatives step's changes, one line a query) and the two scratch
+scripts that took its losses apart, `genes_or_search.cs` and `official_gene_losses.cs`. Kept on this machine only.
+
 `proteins/` holds the reference proteins (2026-12-29): 83,170 annotated proteins of ten fungi, one `<accession>.faa.gz` each and `index.tsv`.
 Nothing is downloaded for them; they are translated from the coding sequences here and in `confirm64*/`:
 
