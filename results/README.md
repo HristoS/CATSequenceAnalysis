@@ -532,6 +532,23 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - Whole-length relatives are nearly free of chance hits, so what they find can be trusted. A median 51–57% of residues are the same.
   - Missing the relative is common even for exact genes, so having none proves nothing.
   - *Limits:* the gene's exons were given, so these are ceilings for a search of the DNA. An annotation made with protein evidence would favour genes with relatives.
+- **Relatives judge introns and stops well and starts badly, so as a judge of every wrongly called gene they fail the rule** (2026-12-29,
+  `short_gene_homology_check.cs --readings`, 20 min, no CSV kept; step 1 of the card "relatives' proteins as evidence"). For each gene called with
+  the wrong structure, the annotated reading and ours are aligned with the same relative; residues left over on either side cost. Rule, fixed
+  before the run: annotated reading wins ≥ 70% of the decided pairs, those ≥ 30% of the genes, in all three genomes.
+
+  | Annotated reading wins (decided genes) | *P. pseudocomata* | *T. semiorbis* | *V. effusa* |
+  |---|---|---|---|
+  | All wrongly called genes | **63.0%** (1,906): fail | 79.4% (2,248) | 82.9% (2,461) |
+  | Decided, share of those genes | 41.7% | 51.8% | 42.2% |
+  | Both ends right, inside wrong | 86.0% (442) | 94.6% (596) | 91.2% (705) |
+  | Stop wrong | 81.4% (323) | 89.0% (546) | 89.0% (490) |
+  | Start wrong | 44.1% (844) | 68.1% (583) | 82.2% (758) |
+
+  - Step 2, the search of the DNA, wasn't run. The score favours the shorter reading (the annotated one wins 78 / 81 / 88% when shorter, 54 / 77 / 75%
+    when longer), so part of the start result may be the score's doing.
+  - **Wrong introns and stops are usually one step from right.** Of the genes with the right start but a wrong inside or stop (16.4 / 19.6 / 25.3% of
+    all), 73 / 63 / 64% differ by one intron: missing, extra, replaced or with one end moved. A missing one is the commonest (35 / 28 / 30%).
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the

@@ -13,6 +13,14 @@ using System.IO.Compression;
 // windows under 2.2 bits), or proteins of repeats score high even shuffled. Asked of the genes still missed, of exact genes of the same lengths
 // (what a real short gene shows), of chance ORFs (what a search of the DNA would bring in by mistake) and of shuffled proteins, which set
 // the cut: the score 0.5% of them pass, per length band. Here the gene's exons are given; a real search would have to find them, so these are ceilings.
+//
+// --readings (2026-12-29, step 1 of the card "relatives' proteins as evidence"): for the genes called with the wrong structure, does a relative
+// prefer the annotated reading to ours? Each gene and the call sharing most of its coding bases are aligned with the relatives either one
+// finds. A reading's score with a relative is 2 x alignment / (its own + the relative's alignment with itself), so residues left over on
+// either side cost; the relative where the better of the two scores highest decides. Counted: genes where that relative passes the shuffled
+// cut and covers 70% of both proteins for either reading; decided when the two scores differ by 0.01 or more. Rule fixed before the run:
+// go on to step 2 only if the annotated reading wins >= 70% of the decided pairs and those are >= 30% of the wrongly called genes, in all
+// three genomes.
 const int k = 4, keep = 10, chanceSample = 4000, shuffles = 1200;
 string[] bandNames = ["50-99", "100-149", "150-299", "300+"];
 const string blosum = """
@@ -62,6 +70,7 @@ var next = starts[..^1].ToArray();
 for (int j = 0; j < proteins.Length; j++) for (int i = 0; i + k <= proteins[j].Protein.Length; i++) if (Key(proteins[j].Protein, i) is >= 0 and int key) places[next[key]++] = (j, i);
 Console.WriteLine($"{proteins.Length:N0} proteins of {references.Length} fungi, {places.Length:N0} 4-mers ({watch.Elapsed.TotalSeconds:F0} s)");
 
+bool readings = args.Contains("--readings");
 var structures = GeneStructures.Read(args[0]);
 var files = new (string Label, string Prefix)[]
 {
@@ -74,6 +83,7 @@ foreach (var (label, prefix) in files)
     var genome = GeneStructures.ReadGenome(At("eukaryotes", prefix + "_genomic.fna.gz"));
     var own = structures.Where(g => g.Genome == label).ToList();
     int genus = Array.FindIndex(references, r => label.StartsWith(r.Genus));
+    if (readings) { CompareReadings(label, genome, own, genus); continue; }
     var queries = new List<Query>();
     foreach (var g in own.Where(g => !g.Called && !g.Partial && g.Group is "missed" or "exact" && !g.Called && !g.Partial && g.Bases >= 153))
         queries.Add(new Query(g.Group!, Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')), g));
@@ -115,7 +125,7 @@ foreach (var (label, prefix) in files)
     }
     lines.AddRange(queries.Where(q => q.Group != "shuffled").Select(q => string.Create(CultureInfo.InvariantCulture, $"{label}\t{q.Group}\t{q.Protein.Length}\t{q.Best.Score}\t{q.Best.Identity:F2}\t{q.Best.QueryCover:F2}\t{q.Best.TargetCover:F2}\t{Hit(q)}\t{q.Gene.SeqId}\t{q.Gene.Start}\t{q.Gene.End}\t{q.Gene.Reason}\t{q.Gene.Product}")));
 }
-if (args.Length > 1) File.WriteAllLines(args[1], lines);
+if (args.Length > 1 && !readings) File.WriteAllLines(args[1], lines);
 Console.WriteLine($"done in {watch.Elapsed.TotalSeconds:F0} s.");
 
 static int BandOf(int length) => length < 100 ? 0 : length < 150 ? 1 : length < 300 ? 2 : 3;
@@ -140,7 +150,69 @@ static List<byte[]> ReadProteins(string path)
     return found;
 }
 
+void CompareReadings(string label, Dictionary<string, string> genome, List<GeneStructure> own, int genus)
+{
+    byte[] ProteinOf(GeneStructure g) => LowComplexity.Mask(Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')));
+    static int SharedBases(GeneStructure a, GeneStructure b) => a.Exons.Sum(x => b.Exons.Sum(y => Math.Max(0, Math.Min(x.End, y.End) - Math.Max(x.Start, y.Start))));
+    var calls = own.Where(g => g.Called).ToLookup(g => (g.SeqId, g.Reverse));
+    var wrong = own.Where(g => !g.Called && !g.Partial && g.Group is null).ToList();
+    // The cut at whole-protein lengths, from shuffled annotated readings.
+    var random = new Random(20261229);
+    var shuffled = wrong.OrderBy(_ => random.Next()).Take(1000).Select(g => { var p = Encode(GeneStructures.Translate(GeneStructures.CodingSequence(g, genome[g.SeqId])).TrimEnd('*')); random.Shuffle(p); return LowComplexity.Mask(p); }).ToArray();
+    int cut = shuffled.AsParallel().Select(p => Relatives(p, genus).Select(t => ScoreOf(p, proteins[t].Protein)).DefaultIfEmpty(0).Max()).OrderDescending().ElementAt(5);
+    var results = new (GeneStructure Gene, bool Relative, double Annotated, double Ours, int Lengths)[wrong.Count];
+    Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(0, wrong.Count, 16), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) }, range =>
+    {
+        for (int i = range.Item1; i < range.Item2; i++)
+        {
+            var g = wrong[i];
+            var call = calls[(g.SeqId, g.Reverse)].Where(c => c.Start < g.End && c.End > g.Start).MaxBy(c => SharedBases(c, g))!;
+            byte[] a = ProteinOf(g), b = ProteinOf(call);
+            double selfA = Self(a), selfB = Self(b), top = 0, bestA = 0, bestB = 0;
+            int target = -1, scoreA = 0, scoreB = 0;
+            foreach (int t in Relatives(a, genus).Union(Relatives(b, genus)))
+            {
+                var p = proteins[t].Protein;
+                int sa = ScoreOf(a, p), sb = ScoreOf(b, p);
+                double self = Self(p), na = 2 * sa / (selfA + self), nb = 2 * sb / (selfB + self);
+                if (Math.Max(na, nb) > top) (top, target, bestA, bestB, scoreA, scoreB) = (Math.Max(na, nb), t, na, nb, sa, sb);
+            }
+            bool relative = target >= 0 && Math.Max(scoreA, scoreB) > cut
+                && new[] { a, b }.Select(x => Align(x, proteins[target].Protein)).Any(h => h.QueryCover >= 0.7 && h.TargetCover >= 0.7);
+            results[i] = (g, relative, bestA, bestB, a.Length.CompareTo(b.Length));
+        }
+    });
+    double Self(byte[] p) => p.Sum(x => x > 19 ? 0 : matrix[x, x]);
+    Console.WriteLine($"\n==== {label}: {wrong.Count:N0} genes called with the wrong structure; cut {cut} ({watch.Elapsed.TotalSeconds:F0} s)");
+    Console.WriteLine($"   {"",-34} {"genes",6} {"relative",9} {"decided",8} {"of genes",9} {"annotated reading wins",23}");
+    void Line(string name, Func<(GeneStructure Gene, bool Relative, double Annotated, double Ours, int Lengths), bool> of)
+    {
+        var g = results.Where(of).ToList();
+        var decided = g.Where(r => r.Relative && Math.Abs(r.Annotated - r.Ours) >= 0.01).ToList();
+        if (g.Count > 0) Console.WriteLine($"   {name,-34} {g.Count,6:N0} {g.Count(r => r.Relative),9:N0} {decided.Count,8:N0} {decided.Count / (double)g.Count,9:P1} {decided.Count(r => r.Annotated > r.Ours) / (double)Math.Max(1, decided.Count),23:P1}");
+    }
+    Line("all", _ => true);
+    foreach (var c in results.GroupBy(r => r.Gene.Class).OrderByDescending(c => c.Count())) Line(c.Key, r => r.Gene.Class == c.Key);
+    Line("annotated reading longer", r => r.Lengths > 0);
+    Line("annotated reading shorter", r => r.Lengths < 0);
+    Line("named", r => r.Gene.IsNamed);
+    Line("no known function", r => !r.Gene.IsNamed);
+    var all = results.Where(r => r.Relative && Math.Abs(r.Annotated - r.Ours) >= 0.01).ToList();
+    double wins = all.Count(r => r.Annotated > r.Ours) / (double)all.Count, share = all.Count / (double)wrong.Count;
+    Console.WriteLine($"   Step 1: {(wins >= 0.7 && share >= 0.3 ? "PASS" : "FAIL")} (wins {wins:P1}, rule 70%; decided {share:P1} of the genes, rule 30%)");
+}
+
 Hit Search(byte[] query, int ownGenus)
+{
+    int best = 0, target = -1;
+    foreach (int protein in Relatives(query, ownGenus))
+        if (ScoreOf(query, proteins[protein].Protein) is var score && score > best) (best, target) = (score, protein);
+    if (target < 0) return new Hit(0, 0, 0, 0);
+    var hit = Align(query, proteins[target].Protein);
+    return hit.Score == best ? hit : throw new InvalidOperationException("The two alignments disagree.");
+}
+
+List<int> Relatives(byte[] query, int ownGenus)
 {
     // 4-mers shared within 16 residues of one diagonal, counted a protein.
     var counts = new Dictionary<long, int>();
@@ -156,12 +228,7 @@ Hit Search(byte[] query, int ownGenus)
             counts[bin] = counts.GetValueOrDefault(bin) + 1;
         }
     }
-    int best = 0, target = -1;
-    foreach (int protein in counts.Where(c => c.Value > 1).OrderByDescending(c => c.Value).Take(3 * keep).Select(c => (int)(c.Key >> 20)).Distinct().Take(keep))
-        if (ScoreOf(query, proteins[protein].Protein) is var score && score > best) (best, target) = (score, protein);
-    if (target < 0) return new Hit(0, 0, 0, 0);
-    var hit = Align(query, proteins[target].Protein);
-    return hit.Score == best ? hit : throw new InvalidOperationException("The two alignments disagree.");
+    return [.. counts.Where(c => c.Value > 1).OrderByDescending(c => c.Value).Take(3 * keep).Select(c => (int)(c.Key >> 20)).Distinct().Take(keep)];
 }
 
 int ScoreOf(byte[] a, byte[] b)

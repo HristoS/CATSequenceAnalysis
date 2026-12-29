@@ -26,3 +26,13 @@ Two fungi of other orders are kept as test genomes for the *Podospora* models (`
 
 Per genome: `*_genomic.fna.gz` (NCBI genome FASTA), `*_cds_from_genomic.fna.gz` (annotated coding sequences, spliced), `*_genomic.gff.gz` (transcript ends) and
 `*_assembly_report.txt` (which sequences are nuclear), all from NCBI's FTP tree.
+
+`proteins/` holds the reference proteins (2026-12-29): 83,170 annotated proteins of ten fungi, one `<accession>.faa.gz` each and `index.tsv`.
+Nothing is downloaded for them; they are translated from the coding sequences here and in `confirm64*/`:
+
+```
+dotnet run -c Release scripts/platform-checks/reference_proteins.cs      # from the repo root, no database
+```
+
+Complete reading frames of 50 residues and up, exact repeats within a fungus dropped. They are research files on this machine; the platform
+database holds no protein sequences. Leave a query's own genus out when comparing.
