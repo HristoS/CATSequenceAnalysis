@@ -20,4 +20,9 @@
     <ProjectReference Include="..\SequenceAnalise\SequenceAnalise.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The shifted gene score, shared with scripts/platform-checks/shifted_gene_score_check.cs so both score the same way. -->
+    <Compile Include="..\scripts\platform-checks\shared\ShiftedWindowScore.cs" Link="Shared\ShiftedWindowScore.cs" />
+  </ItemGroup>
+
 </Project>

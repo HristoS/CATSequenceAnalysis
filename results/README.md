@@ -636,6 +636,41 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - *Limits:* a ceiling, not a search — the right gene alone is given the freedom and the alignment hands it the answer. It bounds step 1
     from above and says nothing about how much of the 13 points a profile search can find on its own. The 15 / 16% never compared need the
     length band, which this card doesn't touch.
+- **The shifted score finds most of that ceiling without the answer, and every rule of the card passes — but the fungal and the cross-genus
+  corpora want costs ten times apart, so there is no one setting yet** (2026-12-29, `shifted_gene_score_check.cs` and
+  `ProteinMomentCreditBenchmark.ShiftedWindows`; 18 min tuning, 6 min judging, 9 min cross-genus; no CSV kept). Step 1 of the insertion-tolerant score. Stored genes don't change;
+  the query's windows may each slide along the protein, chosen by a dynamic programme over the windows that pays `cost` for every residue a
+  window's shift moves from the window before it and `start` for the first window's own shift, with the cost inside the score, in the same
+  whitened units as the distances (`scripts/platform-checks/shared/ShiftedWindowScore.cs`, shared by both harnesses). Only the best `top`
+  genes of today's search are scored again; since shift 0 is always allowed, a rescored gene can only rise, so the winner is always one of them.
+  - **The fungal rule passes: right gene first 54.9 → 62.0% and 55.2 → 62.4%** (+7.1 / +7.3 points, rule +5 on both), on the annotated genes of
+    *P. oryzae* and *A. fumigatus* searched by each other's proteins — 55% of step 0's ceiling of +13.0 / +13.6, found without the alignment.
+    Setting (cost 0.02, start 0.02, range ±50, top 200) tuned on *P. pseudocomata*, *T. semiorbis* and *V. effusa* searching each other, a
+    different gene set *and* different query proteins (31,112 queries; pooled 56.3 → 62.7%). The gain is largest at 500+ aa (+10.8 / +10.2
+    points) and smallest under 100 aa (+1.9 / 0.0). Our own decoder's calls in place of the annotated genes gain nearly as much: 41.6 → 48.4%
+    and 39.5 → 45.9% (+6.9 / +6.4), still short of what annotated genes answer.
+  - **The cross-genus rule passes on confirm64c: homolog top-1 73.3 → 77.1%** (+3.7 points, 95% CI +1.2 to +6.2, rule +2 with the CI above 0),
+    exact top-1 99.06% unchanged (+0.0, rule −0.5). By kind: bacteria +4.3 (CI +1.6 to +7.1), archaea −1.6 (62 queries), eukaryotes +14.3 (14
+    queries, too few). Setting (cost 0.2, start 0.2, range ±15, top 200) tuned on confirm64.
+  - **No single setting passes both rules.** The fungal pick scores 67.8% on confirm64 against today's 68.6%, a loss of 0.8 points; the
+    confirm64 pick gains only +2.4 on the fungal corpus, under its +5 bar. The best compromise on the two seen corpora (cost 0.2, a free start,
+    range ±50) is +5.4 fungal and +2.0 cross-genus, but every free-start cell's cross-genus CI touches below 0, so it was not judged on the
+    unseen sets. Reading: the fungal corpus is one genome's genes in a narrow length band (about 11,000 candidates), confirm64 is 304,890 genes
+    of 64 genomes, and with 25× the candidates cheap freedom helps the impostors more than the right gene. So **the +7 points are measured
+    against one genome and are optimistic about how much freedom a catalogue of 1.98M genes can afford**; the catalogue's setting should be at
+    least as tight as confirm64's.
+  - **Timing: a fixed 28.2 ms a query** (median, 200 genes rescored, one query at a time), of which 22.4 ms is rebuilding the query's windows
+    once per shift and 5.8 ms is scoring the shortlist. Against a catalogue protein search of 2.8–7.8 s (`SearchBreakdown_*.csv`) that is
+    1.004–1.010×, inside the 1.5× rule; against this harness's own in-memory search of one genome (0.17 ms) it is 171×. The 22.4 ms is an
+    implementation cost, not an intrinsic one: a residue's contribution doesn't depend on the shift, so an incremental aggregation would build
+    all 101 shifted window sets for about the cost of a few.
+  - *Checks:* with the range set to 0 the shifted arm reproduces today's arm exactly on both fungi (54.9 / 55.2%, every band to the digit), and
+    no rescored gene anywhere had an unshifted score differing from the score it was shortlisted by — the fungal harness checks every one
+    against the library's own `ScoreRow`, the benchmark against `MixedLevelScore`. The right gene's windows moved for 92–93% of the compared fungal
+    queries and 80% of confirm64c's, and the widest shift sat at the ±50 edge for only 2.4–4.0%, so the range binds rarely.
+  - *Limits:* a query much longer than a gene would need a shift far beyond ±50 to reach the matching stretch, which this mechanism can't do;
+    archaea lost 1.6 points on 62 queries; and nothing is built — a search job keeps the query's windows, not the protein, so step 2 would have
+    to keep finer windows and rebuild the protein null.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
