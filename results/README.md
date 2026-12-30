@@ -228,9 +228,29 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     | Half B and confirmed, archaea, 1,841 | 80.2% | 74.4% | 82.2% | **78.5%** | 95.5% |
     | Eukaryotic RNA viruses, 68 | 41.2% | 20.6% | 42.6% | **20.6%** | 69.1% |
 
-    **So the earlier claim that it beats Prodigal on viruses is withdrawn.** Counting codons twice had doubled the coding term's weight, which
-    helped the archaea and the viruses by accident. "Place only" scores highest on the confirmed starts, but choosing it for that would be
-    fitting the test set.
+    **So the earlier claim that it beats Prodigal on viruses is withdrawn.** Counting codons twice gave the coding term more weight, which
+    helped the archaea by accident. It isn't what helped the viruses: with each codon counted once, more weight lowers them (next entry), and
+    the reason is open. "Place only" scores highest on the confirmed starts, but choosing it for that would be fitting the test set.
+  - **One weight on the coding term: fails, stays at 1** (2026-12-30, the author's idea; scratch script, no CSV, 19 min). Nine weights from 0.5
+    to 10, chosen on half A by the mean of the three kinds: 1.5. Against weight 1 it gains +0.78 points on the lab-confirmed starts (rule
+    +1.0; worst genome -0.57) and +0.10 on half B. The best weight read off the confirmed starts themselves, 2, reaches 88.6%. Half B's
+    viruses fall from 72.3% at 1 to 70.0% at 2 and 57.8% at 10.
+  - **How much a genome's starts lean on coding evidence follows its SD use, not its domain** (2026-12-30, scratch script, no CSV, 9 min; rules
+    fixed before the run). 54 new catalogue genomes, 30 bacteria (one per phylum) and 24 archaea (one per order), 500 genes each, PATRIC's
+    starts as truth, no RNA folding in any arm. The five confirmed genomes keep their order without folding.
+
+    | Gain from weight 2 over 1, points | Bacteria | Archaea |
+    |---|---|---|
+    | SD share 70% or more (10 / 9 genomes) | -0.1 | -1.6 |
+    | SD share under 50% (9 / 8 genomes) | +1.6 | +1.6 |
+    | All (30 / 24) | +0.3 | +0.1 |
+
+    - *Pattern:* Spearman of that gain with the model's own SD share is -0.57 over all (p 0.0002), -0.72 within archaea (p 0.0003) and -0.33
+      within bacteria (p 0.08, a trend only). GC follows it too (+0.52 over all), so SD use may not be the only cause.
+    - *Not evolution, as far as this can tell:* archaea don't gain more than bacteria (difference -1.18 to +0.63). Protein 4-mer distance from
+      *Roseobacter* shows no link (p 0.12 over all), a weak test, because nearly all distances lie between 0.45 and 0.49.
+    - *No use for scoring:* 1 for bacteria and 2 for archaea gains +0.02 points (-0.31 to +0.37), and 1 / 2 / 3 by SD share +0.38 (-0.07 to
+      +0.84), against a rule of +1.0. Don't retry a weight on this term without a new idea.
   - Untested: Prodigal's per-genome table of RBS motifs against spacer bins,
     which a model of independent positions can't hold.
   - On eukaryotic RNA viruses the unified model fails (20.6%, 41.2% as first built, against Prodigal meta's 69.1%): a median of 6 training ORFs per genome.
