@@ -51,7 +51,7 @@ Files behind the TCBB manuscript's tables (section numbers are the manuscript's)
 | `GenomeScale*_3100000000.csv` | 8.2, 8.3, 8.5 | Synthetic 3.1 Gbp streaming build, planted-fragment search 141.4 ms (manuscript: 141.7), profile 74.4 MB (83:1 against the sequence) |
 | `RealGenomeDistanceMatrix_*.csv` | 8.6 | 435 pairs of the 30 bacteria; means 0.8187 / 0.7914 / 0.7573 / 0.6063 for same species / genus / phylum / different phylum |
 | `ExternalBaseline_*.csv` | 8.7 | Mash and FastANI on the same pairs. Mash saturates for distant pairs while the Z-curve stays graded; r = 0.39 on the 22 pairs above Mash's floor. FastANI returns nothing for most pairs |
-| `ReportRetrievalClassification.csv`, `ReportRetrievalOperatingPoint.csv` | 8.8 | **Mash ranks better**: AUC 0.969 vs 0.835 (same genus) and 0.802 vs 0.789 (same phylum); best F1 0.480 vs 0.229 |
+| `ReportRetrievalClassification.csv`, `ReportRetrievalOperatingPoint.csv` | 8.8 | **Mash ranks better than the windowed profile**: AUC 0.969 vs 0.835 (same genus) and 0.802 vs 0.789 (same phylum); best F1 0.480 vs 0.229. **The second-order Z-curve is level with Mash** (added 2026-12-30): 0.948 and 0.872, best F1 0.625 and 0.672 |
 | `WindowSizeSensitivity.csv` | 8.9 | 250 / 500 / 1,000 / 2,000 bp windows |
 | `ReportPhageMotivatingExample.csv` | 2.3 | CAT scores phiX174 against lambda at about 0.99: the single-point ceiling (CAT removed; commit `e152aa4`) |
 | `ReportWindowingStrategy.csv`, `ReportRegionalStructureDetection.csv` | 5.1, 5.3 | Fixed window size, not fixed count, keeps unrelated pairs from drifting together with length |
@@ -68,6 +68,11 @@ Measured after the manuscript:
   aren't on one scale, so a search ranks at one level per query (0 of 1,485 ranked scores changed).
 - Coarse-to-fine localization works when the fragment spans at least 2 coarse windows. Weighting GC by 0.5 nudged AUC up (0.837 /
   0.806); dropping GC collapses it (0.606 / 0.709). int16 window sums were 0.94× (slower) and were removed.
+- **The Mash rows were checked for bugs and have none** (2026-12-30, scratch script, no CSV). An independent scalar rewrite gives `Compare`'s
+  score on all 435 pairs (largest difference 7.4e-8). Whole assemblies instead of the longest record, 8 kbp windows, either strand, a circular
+  layout or the mean over offsets raise the AUC by at most 0.013 / 0.003. Mash's lead at genus is 0.133 (interval 0.006 to 0.322, 8 positive
+  pairs) and at phylum 0.013 (-0.141 to 0.171), a tie. The second-order Z-curve against Mash, on whole assemblies (0.947 / 0.868): -0.022 (-0.095
+  to 0.025) and +0.066 (-0.077 to 0.216), so neither is ahead. It reads the same dinucleotides as Karlin's signature, and it has no positions.
 - **GC alone gets close** (`GcBaseline_Retrieval.csv`): GC-only AUC 0.852 vs 0.835 at genus (only 8 positive pairs, CI about ±0.17),
   0.769 vs 0.789 at phylum. On 437 catalogue genomes (`S51_GcStratumCheck.csv`), 1 − `Compare` has Spearman 0.993 with |ΔGC|;
   on same-GC pairs it ties GC at genus (0.614 vs 0.610) and beats it at family (+0.074) and phylum (+0.10 to +0.14).
@@ -195,7 +200,8 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   | C + SD duplex energy + fold (RNAfold ±30 nt) | viruses 80.4%, bacteria 82.1% | 79.9% |
   | … + a coding model between starts / + a simulated ribosome | viruses 81.6% / 80.5% | 79.2% / 80.2% |
   | Catalogue homology, best score (species / genus removed) | 83.8% / 77.4% | |
-  | Unified self-trained model (SD and Kozak as one mechanism, EM, no labels) | viruses 75.2%, bacteria 86.1% | **87.2%** |
+  | Unified self-trained model (SD and Kozak as one mechanism, EM, no labels), corrected 2026-12-30 | viruses 72.3%, bacteria 87.2% | **87.3%** |
+  | … as first built, with two errors | viruses 75.2%, bacteria 86.1% | 87.2% |
   | Prodigal | 96.0% (genes whose stop it found) | **94.8%** |
 
   - Every arm failed its rule, fixed before its run. The start ramp and the 14's pattern describe the neighbourhood of every real start,
@@ -208,11 +214,26 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     viral genes that have a relative outside their genus (90.3% against 79.5%), but only 45.4% have one, so the combined route gives
     76.6% (rule 90%). The first run found the protein null degenerate (next entry).
   - **Prodigal picks 88–98% of the lab-confirmed starts**, so its lead over PATRIC's labels is real, not self-agreement. The unified model
-    is our best: +7 points over C + SD + fold + binding, the first to beat Prodigal on viruses (75.2% against 73.8%), and it reads each
-    genome's mode (SD weight 77% in E. coli, 35–39% in the two leaderless haloarchaea, 53% in M. tuberculosis). A per-genome length
-    model and neighbour calls change it by ≤ 0.4, all negative. Untested: Prodigal's per-genome table of RBS motifs against spacer bins,
+    is our best: +7 points over C + SD + fold + binding, and it reads each genome's mode (SD weight 78% in E. coli, 34–41% in the two
+    leaderless haloarchaea, 55% in M. tuberculosis). A per-genome length model and neighbour calls lower it by 0.6–0.7.
+  - **Two errors in the unified model, corrected 2026-12-30** (`--unified-starts --chase`, 13 min; the old form reproduces every earlier
+    figure). The coding term counted every inner codon twice, and the start's place in the list was scored as odds, not as a probability.
+    Both were corrected because they were wrong, not for the score:
+
+    | Starts picked | As built | Codons only | Place only | **Both** | Prodigal |
+    |---|---|---|---|---|---|
+    | Lab-confirmed, 2,832 | 87.2% | 85.2% | 88.2% | **87.3%** | 94.8% |
+    | Half B, viruses, 657 | 75.2% | 71.7% | 74.4% | **72.3%** | 73.8% |
+    | Half B and confirmed, bacteria, 5,708 | 86.1% | 86.4% | 86.1% | **87.2%** | 94.6% |
+    | Half B and confirmed, archaea, 1,841 | 80.2% | 74.4% | 82.2% | **78.5%** | 95.5% |
+    | Eukaryotic RNA viruses, 68 | 41.2% | 20.6% | 42.6% | **20.6%** | 69.1% |
+
+    **So the earlier claim that it beats Prodigal on viruses is withdrawn.** Counting codons twice had doubled the coding term's weight, which
+    helped the archaea and the viruses by accident. "Place only" scores highest on the confirmed starts, but choosing it for that would be
+    fitting the test set.
+  - Untested: Prodigal's per-genome table of RBS motifs against spacer bins,
     which a model of independent positions can't hold.
-  - On eukaryotic RNA viruses the unified model fails (41.2% against Prodigal meta's 69.1%): a median of 6 training ORFs per genome.
+  - On eukaryotic RNA viruses the unified model fails (20.6%, 41.2% as first built, against Prodigal meta's 69.1%): a median of 6 training ORFs per genome.
     Its exploratory arm, the first ATG in a Kozak context, reached 82.4% on those 68 genes, which led to the scanning check below.
   - Several starts per predicted gene (Prodigal's plus W + C's two best) lift viral right gene first from 79.0% to 85.2%. Prodigal's
     viral misses are short phage genes (87 of 117 at 50–99 aa).
@@ -1905,7 +1926,9 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
 ## 4. Organizing organisms (Paper B section, or a note)
 
 - **Whole-genome first-order Z-curve trees are GC trees.** They beat permuted labels, but NJ lays the bacteria out by GC.
-- **Karlin ρ\* beats the Z-curve for trees and relatives**: genus AUC 0.966 vs 0.876 for window summaries; UPGMA recovers 76 / 37 / 8
+- **Karlin ρ\* beats the first-order Z-curve for trees and relatives, and is level with the second-order one**
+  (`S52c_SecondOrderGlobal.csv`, 437 genomes). Genus AUC: Karlin 0.966, second-order Z-curve 0.970 (difference +0.004, -0.001 to +0.011), window
+  summaries 0.876. Family: 0.897, 0.910 (+0.013, +0.001 to +0.026) and 0.766. Against window summaries, Karlin's UPGMA recovers 76 / 37 / 8
   GTDB genera / families / phyla of 150 / 99 / 24 against 25 / 16 / 6. Within a family Spearman with GTDB distance 0.616 vs 0.543.
 - **The complete second-order Z-curve equals Karlin exactly** (`S52e_GapDecomposition.csv`, `S52c_*.csv`): Z-curve means and lag-1
   covariances rebuild the dinucleotide table; log ρ\* in Z-curve axes is a rotation (same trees, map |r| = 1.000000). Dropping the 7

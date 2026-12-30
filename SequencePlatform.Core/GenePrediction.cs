@@ -12,7 +12,7 @@ namespace SequencePlatform.Core
     /// <para>
     /// <b>Scope.</b> Only for eukaryote-infecting RNA viruses, whose genome or segment is itself the mRNA, so translation starts by
     /// scanning from its 5' end. Bacteria, archaea and phages start at a Shine-Dalgarno sequence instead, where this rule was not measured
-    /// and Prodigal is far better (it picks 88–98% of starts confirmed by N-terminal sequencing, against 87.2% for our best model).
+    /// and Prodigal is far better (it picks 88–98% of starts confirmed by N-terminal sequencing, against 87.3% for our best model).
     /// </para>
     /// <para>The bases stay in the caller's memory; nothing here reads or writes the database.</para>
     /// </summary>

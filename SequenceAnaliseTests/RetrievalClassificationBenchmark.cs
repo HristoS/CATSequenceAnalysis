@@ -24,6 +24,10 @@ namespace SequenceAnaliseTests
     /// distant ones, so its AUC can stay high even where §8.7 shows it has no graded signal left; the
     /// two measurements answer different questions and are reported side by side rather than merged.
     ///
+    /// The second-order Z-curve (<see cref="GenomeSignatures.SecondOrder"/>, minus the Euclidean distance) is scored beside the
+    /// windowed profile since 2026-12-30: the windowed profile orders genomes mostly by GC content, while the second-order form
+    /// reads which bases follow each other. It is one vector per genome, so it has no positions and can't localize.
+    ///
     /// AUC is computed via the Mann-Whitney-U / rank-sum identity (with average ranks for ties), which
     /// is exactly equivalent to the area under the ROC curve without needing to sweep thresholds
     /// explicitly: AUC = (rankSum(positives) - nPos*(nPos+1)/2) / (nPos*nNeg).
@@ -97,16 +101,18 @@ namespace SequenceAnaliseTests
             var profiles = genomes.Select(g =>
             {
                 var primary = FastaReader.ReadPrimaryRecord(GenomeCatalog.PathTo(g.FileName));
-                return (Meta: g, Profile: new ZCurveWindowedProfile(primary.Sequence));
+                return (Meta: g, Profile: new ZCurveWindowedProfile(primary.Sequence),
+                    SecondOrder: GenomeSignatures.SecondOrder(GenomeSignatures.DinucleotideCounts(primary.Sequence)));
             }).ToList();
 
-            var rows = new List<(RelationshipLevel Level, double ZCurve, double MashSimilarity)>();
+            var rows = new List<(RelationshipLevel Level, double ZCurve, double SecondOrder, double MashSimilarity)>();
             for (int a = 0; a < profiles.Count; a++)
                 for (int b = a + 1; b < profiles.Count; b++)
                 {
                     var score = ZCurveWindowedProfile.Compare(profiles[a].Profile, profiles[b].Profile);
+                    var secondOrder = -Math.Sqrt(profiles[a].SecondOrder.Zip(profiles[b].SecondOrder, (x, y) => (x - y) * (x - y)).Sum());
                     var mashSimilarity = 1 - mash[ExternalBaselineData.PairKey(profiles[a].Meta.FileName, profiles[b].Meta.FileName)];
-                    rows.Add((GenomeTaxonomy.Classify(profiles[a].Meta, profiles[b].Meta), score, mashSimilarity));
+                    rows.Add((GenomeTaxonomy.Classify(profiles[a].Meta, profiles[b].Meta), score, secondOrder, mashSimilarity));
                 }
 
             Assert.That(rows.Count, Is.EqualTo(genomes.Length * (genomes.Length - 1) / 2));
@@ -131,25 +137,33 @@ namespace SequenceAnaliseTests
             {
                 var zPositive = rows.Where(r => isPositive(r.Level)).Select(r => r.ZCurve).ToList();
                 var zNegative = rows.Where(r => !isPositive(r.Level)).Select(r => r.ZCurve).ToList();
+                var sPositive = rows.Where(r => isPositive(r.Level)).Select(r => r.SecondOrder).ToList();
+                var sNegative = rows.Where(r => !isPositive(r.Level)).Select(r => r.SecondOrder).ToList();
                 var mPositive = rows.Where(r => isPositive(r.Level)).Select(r => r.MashSimilarity).ToList();
                 var mNegative = rows.Where(r => !isPositive(r.Level)).Select(r => r.MashSimilarity).ToList();
 
                 var zAuc = ComputeAuc(zPositive, zNegative);
+                var sAuc = ComputeAuc(sPositive, sNegative);
                 var mAuc = ComputeAuc(mPositive, mNegative);
                 zCurveAucs.Add(zAuc);
+                zCurveAucs.Add(sAuc);
 
                 aucReport.WriteLine($"{name}, ZCurveWindowedProfile, {zPositive.Count}, {zNegative.Count}, {zAuc}");
+                aucReport.WriteLine($"{name}, SecondOrderZCurve, {sPositive.Count}, {sNegative.Count}, {sAuc}");
                 aucReport.WriteLine($"{name}, Mash, {mPositive.Count}, {mNegative.Count}, {mAuc}");
 
                 var zPoint = BestF1OperatingPoint(zPositive, zNegative);
+                var sPoint = BestF1OperatingPoint(sPositive, sNegative);
                 var mPoint = BestF1OperatingPoint(mPositive, mNegative);
                 operatingPointReport.WriteLine($"{name}, ZCurveWindowedProfile, {zPoint.Threshold}, {zPoint.Precision}, {zPoint.Recall}, {zPoint.F1}");
+                operatingPointReport.WriteLine($"{name}, SecondOrderZCurve, {sPoint.Threshold}, {sPoint.Precision}, {sPoint.Recall}, {sPoint.F1}");
                 operatingPointReport.WriteLine($"{name}, Mash, {mPoint.Threshold}, {mPoint.Precision}, {mPoint.Recall}, {mPoint.F1}");
 
                 TestContext.Out.WriteLine(
                     $"{name} (n={zPositive.Count}/{zNegative.Count}):  " +
-                    $"AUC ZCurve={zAuc:F4} Mash={mAuc:F4}  |  " +
+                    $"AUC ZCurve={zAuc:F4} SecondOrder={sAuc:F4} Mash={mAuc:F4}  |  " +
                     $"best-F1 ZCurve: cutoff={zPoint.Threshold:F4} P={zPoint.Precision:F3} R={zPoint.Recall:F3} F1={zPoint.F1:F3}  |  " +
+                    $"SecondOrder: cutoff={sPoint.Threshold:F4} P={sPoint.Precision:F3} R={sPoint.Recall:F3} F1={sPoint.F1:F3}  |  " +
                     $"Mash: cutoff={mPoint.Threshold:F4} P={mPoint.Precision:F3} R={mPoint.Recall:F3} F1={mPoint.F1:F3}");
             }
 

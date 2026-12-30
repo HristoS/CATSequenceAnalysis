@@ -98,6 +98,11 @@ using SequencePlatform.Core;
 // archaeal genus; RNA families listed in the code). The card's other stage-2 set, Podospora's first exons, isn't part of this mode.
 // Rules fixed before the run: stage 1, the confirmed starts overall >= 86% or the prokaryote side stops, and a card only at >= 91.8%
 // (Prodigal - 3); stage 2, on eukaryotic RNA viruses >= 90% of PATRIC's starts and >= Prodigal (meta) + 5.
+// Two corrections (2026-12-30), both made because the old form was wrong, whatever they do to the score. (1) The coding term summed
+// in-frame hexamers, which counts every inner codon twice; it now adds each hexamer less the codon it shares with the one before. (2) The
+// start's place in the list was scored picked against rejected candidates, which are the odds of that place; one candidate of each ORF is
+// the start, so the right term is the share of candidates at that place that are picked. "as built" keeps both old forms, and "codons
+// only" and "place only" have one correction each.
 // --unified-starts --chase (2026-12-22, the author: "then lets chase the 7.6 points"): the two pieces Prodigal has and the model above
 // lacks, each fitted on its own and together, so what each is worth can be read off. "+ length" bins the gene's length in codons against
 // the quantiles of this genome's own long ORFs, so a start that makes an implausibly long gene is paid for. "+ neighbour" bins how the
@@ -1269,9 +1274,9 @@ async Task UnifiedStartsAsync()
         var hexamer = codingModels[gi].Hexamer;
         var pick = new Random(seed + 1);
         foreach (var t in genome.Truth.OrderBy(_ => pick.Next()).Take(startGenesPerGenome))
-            judged.Add((gi, t, SitesOf(genome, t, t, hexamer)));
+            judged.Add((gi, t, SitesOf(genome, t, t, codingModels[gi])));
         var orfs = LongOrfsOf(genome, hexamer).OrderBy(_ => pick.Next()).Take(trainingOrfsPerGenome).ToList();
-        training[gi] = orfs.Select(o => SitesOf(genome, o, null, hexamer)).Where(s => s.Count > 0).ToList();
+        training[gi] = orfs.Select(o => SitesOf(genome, o, null, codingModels[gi])).Where(s => s.Count > 0).ToList();
     }
     judged = judged.Where(s => s.Sites.Count > 0 && s.Sites.Any(c => c.IsTrue)).ToList();
     var everySite = judged.SelectMany(s => s.Sites).Concat(training.Values.SelectMany(g => g.SelectMany(s => s))).ToList();
@@ -1285,17 +1290,18 @@ async Task UnifiedStartsAsync()
     foreach (var (gi, sets) in training) sitesByGenome[gi].AddRange(sets.SelectMany(s => s));
 
     string GroupOf(int gi) => eukaryotic.Contains(gi) ? "eukaryotic virus" : genomes[gi].Kind;
+    static double CodingOf(Site site, StartScoring scoring) => scoring.CodonsOnce ? site.Coding : site.CodingTwice;
     static int PickWith(UnifiedStartModel model, List<Site> sites, Dictionary<Site, int[]> features) =>
-        Enumerable.Range(0, sites.Count).MaxBy(k => sites[k].Coding + model.Score(features[sites[k]]));
+        Enumerable.Range(0, sites.Count).MaxBy(k => CodingOf(sites[k], model.Scoring) + model.Score(features[sites[k]]));
 
-    UnifiedStartModel SelfTrain(List<List<Site>> sets, GroupPrior? prior, Dictionary<Site, int[]> features, int[] cardinalities)
+    UnifiedStartModel SelfTrain(List<List<Site>> sets, GroupPrior? prior, Dictionary<Site, int[]> features, int[] cardinalities, StartScoring scoring)
     {
-        var model = new UnifiedStartModel(components, cardinalities);
+        var model = new UnifiedStartModel(components, cardinalities, scoring);
         var responsibility = new double[sets.Count][];
         var picks = new int[sets.Count];
         for (int s = 0; s < sets.Count; s++)
         {
-            picks[s] = Enumerable.Range(0, sets[s].Count).MaxBy(k => sets[s][k].Coding);
+            picks[s] = Enumerable.Range(0, sets[s].Count).MaxBy(k => CodingOf(sets[s][k], scoring));
             // The SD component starts with the genes that have a strong duplex at the right spacing; the other component takes the rest.
             bool led = features[sets[s][picks[s]]][StartFeatures.ShineDalgarnoFeature] >= 3;
             responsibility[s] = [led ? 0.9 : 0.1, led ? 0.1 : 0.9];
@@ -1318,10 +1324,10 @@ async Task UnifiedStartsAsync()
     }
 
     // Pass 1 fits every genome alone; pass 2 refits the ones with few ORFs, with their group's counts as a prior worth the ORFs they lack.
-    Dictionary<int, UnifiedStartModel> FitAll(Dictionary<Site, int[]> features, int[] cardinalities)
+    Dictionary<int, UnifiedStartModel> FitAll(Dictionary<Site, int[]> features, int[] cardinalities, StartScoring scoring)
     {
         var models = new Dictionary<int, UnifiedStartModel>();
-        foreach (int gi in studied) models[gi] = SelfTrain(training[gi], null, features, cardinalities);
+        foreach (int gi in studied) models[gi] = SelfTrain(training[gi], null, features, cardinalities, scoring);
         var priors = studied.GroupBy(GroupOf).ToDictionary(g => g.Key, g =>
         {
             var rich = g.Where(gi => training[gi].Count >= trainingOrfTarget).ToList();
@@ -1331,11 +1337,12 @@ async Task UnifiedStartsAsync()
             return counts;
         });
         foreach (int gi in studied.Where(gi => training[gi].Count < trainingOrfTarget))
-            models[gi] = SelfTrain(training[gi], priors[GroupOf(gi)], features, cardinalities);
+            models[gi] = SelfTrain(training[gi], priors[GroupOf(gi)], features, cardinalities, scoring);
         return models;
     }
 
-    var fitted = FitAll(baseFeatures, StartFeatures.Cardinalities);
+    var corrected = new StartScoring(CodonsOnce: true, PlaceAsPrior: true);
+    var fitted = FitAll(baseFeatures, StartFeatures.Cardinalities, corrected);
 
     // The two pieces Prodigal has that the model above lacks (the author: "chase the 7.6 points"): the gene's length against the lengths
     // of this genome's own long ORFs, and how the start sits against the genes already called around it, which is what calling a whole
@@ -1391,8 +1398,13 @@ async Task UnifiedStartsAsync()
         ["longest ORF"] = judged.Select(s => 0).ToArray(),
         ["coding alone"] = judged.Select(s => Enumerable.Range(0, s.Sites.Count).MaxBy(k => s.Sites[k].Coding)).ToArray(),
         ["first Kozak"] = judged.Select(s => FirstKozak(s.Sites)).ToArray(),
-        ["unified"] = judged.Select(s => PickWith(fitted[s.Genome], s.Sites, baseFeatures)).ToArray(),
     };
+    foreach (var (name, scoring) in new[] { ("as built", new StartScoring(false, false)), ("codons only", new StartScoring(true, false)), ("place only", new StartScoring(false, true)) })
+    {
+        var models = FitAll(baseFeatures, StartFeatures.Cardinalities, scoring);
+        picks[name] = judged.Select(s => PickWith(models[s.Genome], s.Sites, baseFeatures)).ToArray();
+    }
+    picks["unified"] = judged.Select(s => PickWith(fitted[s.Genome], s.Sites, baseFeatures)).ToArray();
     // Each extra piece is fitted the same way as the plain model, on its own, so what it is worth can be read off.
     foreach (var (name, extras, cardinalities) in chase
         ? new (string, Func<Site, int[]>, int[])[]
@@ -1405,7 +1417,7 @@ async Task UnifiedStartsAsync()
     {
         var features = new Dictionary<Site, int[]>(ReferenceEqualityComparer.Instance);
         foreach (var site in everySite) features[site] = [.. baseFeatures[site], .. extras(site)];
-        var models = FitAll(features, cardinalities);
+        var models = FitAll(features, cardinalities, corrected);
         picks[name] = judged.Select(s => PickWith(models[s.Genome], s.Sites, features)).ToArray();
         Console.WriteLine($"  {name} fitted: {watch.Elapsed.TotalMinutes:F1} min");
     }
@@ -1470,7 +1482,7 @@ async Task KozakScanAsync()
         }
     Console.WriteLine($"\nPATRIC CDS identical to a RefSeq CDS: {agreed:N0} of {compared:N0} ({agreed / (double)Math.Max(1, compared):P1}) in {genomesCompared} genomes");
 
-    var zero = new double[4096];
+    var zero = (Hexamer: new double[4096], Codon: new double[64]);
     var judged = new List<(int Genome, Cds Truth, List<Site> Sites)>();
     foreach (int gi in loaded)
         foreach (var t in genomes[gi].Truth)
@@ -2066,7 +2078,7 @@ static List<Cds> LongOrfsOf(Genome genome, double[] hexamer)
 
 // Every in-frame start of the ORF ending at anchor's stop, as --starts builds them, with only what the unified model reads: the DNA
 // around the start, the start's place in the list, its distance from the strand's 5' end, and the coding log-odds it adds.
-List<Site> SitesOf(Genome genome, Cds anchor, Cds? truth, double[] hexamer)
+List<Site> SitesOf(Genome genome, Cds anchor, Cds? truth, (double[] Hexamer, double[] Codon) coding)
 {
     var record = genome.Records[anchor.Record];
     string code = genome.CodeOf[anchor.Record];
@@ -2086,11 +2098,17 @@ List<Site> SitesOf(Genome genome, Cds anchor, Cds? truth, double[] hexamer)
     {
         int i = positions[n];
         var cds = anchor.Reverse ? new Cds(anchor.Record, anchor.Start, anchor.End + 3 * up - i, true) : new Cds(anchor.Record, anchor.Start - 3 * up + i, anchor.End, false);
-        double sum = 0;
-        for (int k = i; k < last && k + 6 <= extended.Length; k += 3) sum += HexamerScore(hexamer, extended, k);
+        // ln P of a chain of codons: the first one, then each hexamer less the codon it shares with the one before, so no codon counts twice.
+        double once = CodonScore(coding.Codon, extended, i), twice = 0;
+        for (int k = i; k < last && k + 6 <= extended.Length; k += 3)
+        {
+            double pair = HexamerScore(coding.Hexamer, extended, k);
+            twice += pair;
+            once += pair - CodonScore(coding.Codon, extended, k);
+        }
         int from = Math.Max(0, i - contextFlank);
         sites.Add(new Site(cds, truth is { } t && t == cds, extended[from..Math.Min(extended.Length, i + contextFlank)], i - from, n,
-            cds.Reverse ? record.Length - cds.End : cds.Start, sum));
+            cds.Reverse ? record.Length - cds.End : cds.Start, once, twice));
     }
     return sites;
 }
@@ -2552,7 +2570,10 @@ internal sealed record StartCandidate(Cds Cds, bool IsTrue, double[] Region, dou
 
 // One candidate start for the unified model: Context is the coding-strand DNA around it (At is its place in it), Index its place among
 // the ORF's starts, FromEnd its distance from the strand's 5' end, Coding the in-frame hexamer log-odds it adds over the last candidate.
-internal sealed record Site(Cds Cds, bool IsTrue, string Context, int At, int Index, int FromEnd, double Coding);
+internal sealed record Site(Cds Cds, bool IsTrue, string Context, int At, int Index, int FromEnd, double Coding, double CodingTwice);
+
+// How the unified model reads two of its terms; false is the form it was built with (see --unified-starts in the header).
+internal sealed record StartScoring(bool CodonsOnce, bool PlaceAsPrior);
 
 // What the unified model reads at a start, all discrete: the bases the ribosome contacts (Kozak's -3 and +4 among them, and whatever
 // upstream box a leaderless genome uses), the start codon, the Shine-Dalgarno duplex and its spacer, the fold, the distance to the
@@ -2562,7 +2583,7 @@ internal static class StartFeatures
 {
     public static readonly int[] Positions = [.. Enumerable.Range(-30, 30), .. Enumerable.Range(3, 12)];
 
-    public const int ShineDalgarnoFeature = 1;
+    public const int ShineDalgarnoFeature = 1, PlaceFeature = 5;
 
     public static readonly int[] Cardinalities = [3, 7, 4, 6, 5, 4, 4, .. Positions.Select(_ => 5)];
 
@@ -2577,7 +2598,7 @@ internal static class StartFeatures
         values[2] = shineDalgarno[2] > 0 ? 1 : shineDalgarno[3] > 0 ? 2 : shineDalgarno[4] > 0 ? 3 : 0;
         values[3] = fold switch { > -4 => 0, > -8 => 1, > -12 => 2, > -16 => 3, > -22 => 4, _ => 5 };
         values[4] = UpstreamStop(site) switch { < 0 => 4, <= 3 => 0, <= 10 => 1, <= 25 => 2, <= 40 => 3, _ => 4 };
-        values[5] = Math.Min(site.Index, 3);
+        values[PlaceFeature] = Math.Min(site.Index, 3);
         values[6] = site.FromEnd switch { < 50 => 0, < 200 => 1, < 1000 => 2, _ => 3 };
         for (int p = 0; p < Positions.Length; p++)
         {
@@ -2632,14 +2653,17 @@ internal sealed class UnifiedStartModel
     private double[][][] positiveLog;
     private double[][] backgroundLog;
 
-    public UnifiedStartModel(int components, int[] cardinalities)
+    public UnifiedStartModel(int components, int[] cardinalities, StartScoring scoring)
     {
+        Scoring = scoring;
         positive = [.. Enumerable.Range(0, components).Select(_ => new FeatureCounts(cardinalities))];
         background = new FeatureCounts(cardinalities);
         positiveLog = [.. positive.Select(p => p.LogProbabilities())];
         backgroundLog = background.LogProbabilities();
         Pi = [.. Enumerable.Repeat(1.0 / components, components)];
     }
+
+    public StartScoring Scoring { get; }
 
     public double[] Pi { get; private set; }
 
@@ -2674,6 +2698,10 @@ internal sealed class UnifiedStartModel
         Pi = total > 0 ? [.. weight.Select(w => Math.Max(1e-6, w / total))] : [.. Enumerable.Repeat(1.0 / positive.Length, positive.Length)];
         positiveLog = [.. positive.Select(p => p.LogProbabilities())];
         backgroundLog = background.LogProbabilities();
+        if (!Scoring.PlaceAsPrior) return;
+        // The place is a prior, not evidence: picked over all candidates at that place, not picked over rejected.
+        var every = background.Values[StartFeatures.PlaceFeature].Select((v, k) => v + positive.Sum(p => p.Values[StartFeatures.PlaceFeature][k])).ToArray();
+        backgroundLog[StartFeatures.PlaceFeature] = [.. every.Select(v => Math.Log((v + 1) / (every.Sum() + every.Length)))];
     }
 
     public GroupPrior AddTo(GroupPrior counts)

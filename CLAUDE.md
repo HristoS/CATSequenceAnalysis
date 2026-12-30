@@ -146,7 +146,7 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   `gene_name.source` = 'predicted'. **Only** for the eukaryote-infecting RNA virus families in `GenePrediction.Families`, where it was
   measured (90.9% right gene first against Prodigal's 85.8%, `results/README.md` §2). Bacteria, archaea and phages start at a
   Shine-Dalgarno sequence, where Prodigal is far better than every start picker we built (94.8% of lab-confirmed starts against our best
-  87.2%), so don't extend the rule there without a new idea. Predicted genes carry no family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;
+  87.3%), so don't extend the rule there without a new idea. Predicted genes carry no family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;
   `RecordGeneLayer.KmerStatusOf` is the one place that decides it), which every reader of the curated CVTree index filters out, so the
   signatures, relatives and trees stay on curated proteins and a predicted vector is served only as the suggested view. What predicted genes
   join is protein search, gene matching, `/genes/{index}/neighbours` and that suggested view. A FASTA upload can ask for the same with `predict=true` (`kind=virus`, ≤ 100,000 bases a record; opt-in because the API
