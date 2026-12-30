@@ -101,22 +101,23 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   `--dry-run` builds and reports without writing (the largest bucket row against gene rows' 4 MB limit, `GeneProfiles.MaxRowBytes`; genome levels keep 1 MB); `--check-search N` then searches
   N proteins of each assembly through `ProteinSearch` over the whole catalogue. On 2026-11-06, 131 of the 587 stored eukaryotes
   were annotated: 4–38 s per assembly; a 3 Gbp mammal kept 20,457 genes of 47,953 coding sequences (26,268 other isoforms).
-- `backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run]` (migration 0031, 2026-12-22) gives a gene layer to records whose
-  provider annotates none, by predicting the genes from the bases (`GenePrediction` in Core): every ORF of 50 aa or more, read from its
-  first in-frame ATG to its stop, kept longest first with buried ones dropped. The genome is downloaded again and must match what was
-  profiled (the same SHA-256 and dinucleotide counts, as `backfill-genes`), then the record gets its codon and residue gene profile rows,
-  a `gene_name` row whose source is `predicted`, and its amino-acid 4-mer counts under `protein_kmer.status` = `predicted` (migration 0032),
-  which is what the suggested CVTree view reads and what every reader of the curated index filters out; the file is deleted as soon as it is
-  read and no base is stored. A record where the rule keeps no ORF is reported as `none` and gets nothing, so a later run retries it. A
-  record is owed a run when it has no gene profile at all **or** its predicted layer has no k-mer row yet, so the pass also completes the
-  layers written before migration 0032.
-  **Only public BV-BRC virus records of `GenePrediction.Families`** — eukaryote-infecting RNA viruses, whose genome or segment is itself the
-  mRNA — because that is where the rule was measured (`results/README.md` §2: 93.5% of annotated genes found, 0.38 extra per gene, 86.6%
-  with the annotated start, 90.9% right gene first, against Prodigal's 90.5% / 0.17 / 72.4% / 85.8%). Bacteria, archaea and phages start at
-  a Shine-Dalgarno sequence and are out of scope. The amino-acid k-mers go in under status `predicted`, which no reader of the curated
-  index reads, so the CVTree signatures, relatives and trees keep reading curated proteins only (the Suggested view reads them as a query
-  vector); the predicted genes carry no family, so the protein null skips them too. What they join is protein search and gene matching. Run on 2026-12-22: 362 genomes in 2.3 min, 329 records given 947 genes from
-  4,567 candidate ORFs, 35 records with no ORF to keep. To undo, delete those records' gene rows and their `gene_name` row.
+- `backfill-genes-predicted [--limit N] [--sample SEED] [--parallel P] [--again] [--dry-run]` (migrations 0031, 0032, 0034) gives a gene layer
+  to public BV-BRC records nobody annotated, by reading the genes from the bases. `GeneFinder` in Core picks the tool: our ORF rule
+  (`GenePrediction`) for the eukaryote-infecting RNA virus families it was measured on, up to 100,000 bases, and Prodigal 2.6.3 for every
+  other virus, bacterium, archaeon and plasmid (`results/README.md` §2). Eukaryotes get nothing.
+  - *Which records:* those the gene pass has asked BV-BRC about and got no coding sequence for (`protein_kmer.status` = `no_cds`), so run
+    `backfill-genes` first. A bacterium, archaeon or plasmid only when nothing on its whole genome is annotated.
+  - *What it does:* the genome is downloaded again and must match what was profiled (same SHA-256 and dinucleotide counts), then the record
+    gets its codon and residue gene rows, a `gene_name` row with source `predicted` and the tool in `finder`, and its amino-acid 4-mers under
+    status `predicted`, which only the Suggested CVTree view reads. The genes carry no family, so the protein null skips them. The file is
+    deleted as soon as it is read; Prodigal gets the bases on standard input and writes none of them to a file. A record in which no gene is
+    found gets the status `no_prediction` and isn't downloaded again. To undo, delete a record's gene rows and its `gene_name` row, and set
+    its k-mer status back to `no_cds`.
+  - *Prodigal* is in the `ingest` image. Elsewhere set `PRODIGAL_COMMAND`.
+  - `--again` writes the ORF rule's layers anew after a change of that rule, the one rewritten longest ago first; annotated layers and
+    Prodigal's are never taken, and a record where the rule now keeps no ORF keeps its old layer. With `--dry-run` nothing is written and
+    the stored and new gene counts are compared. The default `--limit` is 100.
+  - New rows are appended, so `check` then owes `cluster-genes`. `catch-up` runs this pass as `genes-predicted`.
 - `backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N]` (migration 0025, 2026-11-22) stores each stored gene's name as
   its provider gives it, for genes stored before the gene passes kept names (`backfill-genes` and `backfill-genes-ncbi` write them since).
   BV-BRC records take their coding sequences' products from BV-BRC's feature list, 20 genomes per listing, with no genome download; NCBI

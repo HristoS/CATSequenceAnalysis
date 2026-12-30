@@ -2,7 +2,7 @@ import { get, loadGenes } from "./api.js";
 import { FilterBox, HowTo, Message, Pager, PanelBar, Segmented, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
 import { drawCurves, useZoom, views } from "./zcurve3d.js";
 
-// A gene layer read from the bases where no provider annotates any (GenePrediction, migration 0031): nameSource says so, and a predicted
+// A gene layer read from the bases where no provider annotates any (GeneFinder, migrations 0031 and 0034): nameSource says so, and a predicted
 // layer is marked everywhere it is listed, because it is a guess and an annotated layer is not.
 export const isPredicted = list => list?.nameSource === "predicted";
 
@@ -14,20 +14,23 @@ export const geneLabel = (gene, predicted = false, fallback = "–") =>
 export const PredictedBadge = () => html`<p class="badges"><span class="methodbadge predicted" title=${PREDICTED_TITLE}>Predicted</span>
   <span class="hint">Read from the bases, not annotated by a provider.</span></p>`;
 
-const PREDICTED_TITLE = "No provider annotates genes on this record, so they were read from its bases: every ORF of 50 aa and up, from its " +
-  "first in-frame ATG to its stop.";
+const PREDICTED_TITLE = "No provider annotates genes on this record, so they were read from its bases by a gene finder.";
 
-// What the rule got on 200 annotated genomes of the same virus families (results/README.md §2, 2026-12-22), so a reader can judge the list.
-export const PredictedHowTo = () => html`<${HowTo} title="How these genes were found">
-  <p>No provider annotates genes on this record, so they were read from the bases alone: every ORF of 50 aa and up, from its first in-frame
-    ATG to its stop, kept longest first with any that buries one already kept dropped. There is no model, no catalogue and no external gene
-    finder in this.</p>
-  <p>On 200 annotated genomes of eukaryote-infecting RNA viruses (505 genes) the rule found 93.5% of the annotated genes, with 0.38 extra
-    genes for every real one, and gave 86.6% of them the annotated start; Prodigal on the same genomes found 90.5% with 0.17 extra and 72.4%
-    right starts. So expect a few genes to be missing, a few to be spurious, and some to start earlier or later than a curator would put
-    them.</p>
-  <p>A predicted gene carries no name and no protein family. It joins protein search and gene pairing, but it is deliberately left out of the
-    protein null's statistics and of the amino-acid CVTree signatures, so relatives and trees stay on curated proteins.</p><//>`;
+// What each finder got on annotated genomes (results/README.md §2, 2026-12-30), so a reader can judge the list.
+export const PredictedHowTo = ({ finder }) => html`<${HowTo} title="How these genes were found">
+  ${finder === "prodigal"
+    ? html`<p>No provider annotates genes on this record, so Prodigal 2.6.3 read them from the bases alone. It is the usual gene finder for
+        bacteria, archaea and phages.</p>
+      <p>On 100 annotated phages it found 96.4% of the genes, 96.0% of its calls were annotated genes, and 87.3% of the genes got the
+        annotated start. On 100 other viruses it found 93.4%, but only 63.1% with the annotated start. So expect a few genes to be missing, a
+        few to be spurious, and some to start earlier or later than a curator would put them, most of all in viruses of eukaryotes.</p>`
+    : html`<p>No provider annotates genes on this record, so they were read from the bases alone: every ORF of 50 aa and up, from its first in-frame
+        ATG to its stop, kept longest first. One buried in a longer gene is kept only when it starts near that gene's start.</p>
+      <p>On 466 annotated genomes of eukaryote-infecting RNA viruses the rule found 98.1% of the genes, with 0.33 extra calls for
+        every real gene, and gave 92.2% of them the annotated start. So expect a few genes to be spurious, and some to start earlier or later
+        than a curator would put them.</p>`}
+  <p>A predicted gene carries no name and no protein family. It joins protein search and gene pairing, but it is left out of the
+    protein null's statistics. Relatives found through predicted proteins are marked "Suggested", and are always annotated genomes.</p><//>`;
 
 const rowsPerPage = 25;
 const samplesPerWindow = 24;
@@ -142,7 +145,7 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
     <${Pager} paged=${paged} noun="genes" />
     ${cut != null && html`<p class="hint">${membraneHint(rule, cut)} A hint from the profile, not an annotation. Hover a gene's Profile
       cell for its hydropathy.</p>`}
-    ${isPredicted(list) && html`<${PredictedHowTo} />`}
+    ${isPredicted(list) && html`<${PredictedHowTo} finder=${list.finder} />`}
     ${selected != null && !onPage && html`<p class="showing">Drawn: gene #${selected + 1}, which isn't on this page.
       <button type="button" onClick=${() => paged.locate(g => g.index === selected)}>Show it in the table</button>
       <button type="button" class="quiet" onClick=${clear}>Clear</button></p>`}`;

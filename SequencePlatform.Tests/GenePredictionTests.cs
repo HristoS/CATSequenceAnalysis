@@ -5,7 +5,8 @@ namespace SequencePlatform.Tests
 {
     /// <summary>
     /// Genes predicted from the bases alone (migration 0031): the rule measured on 2026-12-22 for eukaryote-infecting RNA viruses — every
-    /// ORF of 50 aa or more read from its first in-frame ATG to its stop, longest first with buried ones dropped.
+    /// ORF of 50 aa or more read from its first in-frame ATG to its stop, longest first with buried ones dropped — and, since 2026-12-30,
+    /// the nested-gene exception to it.
     /// </summary>
     public class GenePredictionTests
     {
@@ -88,32 +89,102 @@ namespace SequencePlatform.Tests
             Assert.That(predicted.Select(c => (c.Start, c.End, c.Reverse)).Distinct().Count(), Is.EqualTo(predicted.Count), "no gene twice");
         }
 
+        private static int Overlap(PlacedCds a, PlacedCds b) => Math.Max(0, Math.Min(a.End, b.End) - Math.Max(a.Start, b.Start));
+
         [Test]
-        public void OfTwoOverlappingCandidatesTheLongerIsKept()
+        public void ADroppedCandidateIsBlockedByAKeptOneAtLeastAsLong()
         {
-            // Whichever strand it lies on: a gene really can lose to a longer ORF across from it, which is why the rule finds 93.5% of
-            // annotated genes rather than all of them.
-            var dna = Generator.GetRandomDNA(20_000, 20);
+            // A gene really can lose to a longer ORF across from it, which is why the rule finds most annotated genes, not all.
+            var dna = Generator.GetRandomDNA(30_000, 20);
             var candidates = GenePrediction.Candidates(dna);
             var kept = GenePrediction.Genes(dna).ToHashSet();
+            int blockedOnlyByTheOtherStrand = 0;
             foreach (var dropped in candidates.Where(c => !kept.Contains(c)))
-                Assert.That(kept.Any(k => Math.Max(0, Math.Min(k.End, dropped.End) - Math.Max(k.Start, dropped.Start))
-                        > Math.Min(k.End - k.Start, dropped.End - dropped.Start) / 2 && k.End - k.Start >= dropped.End - dropped.Start),
-                    $"{dropped.Start}..{dropped.End} was dropped, so a kept candidate at least as long buries it");
+            {
+                int length = dropped.End - dropped.Start;
+                var longer = kept.Where(k => k.End - k.Start >= length && Overlap(k, dropped) > 0).ToList();
+                Assert.That(longer.Any(k => k.Reverse != dropped.Reverse || Overlap(k, dropped) > length / 2),
+                    $"{dropped.Start}..{dropped.End} was dropped, so a kept gene at least as long lies across from it or buries it");
+                if (longer.All(k => k.Reverse != dropped.Reverse && Overlap(k, dropped) <= length / 2)) blockedOnlyByTheOtherStrand++;
+            }
+            Assert.That(blockedOnlyByTheOtherStrand, Is.GreaterThan(0), "the sample has an opposite-strand overlap the earlier rule would have let through");
         }
 
         [Test]
-        public void KeptGenesDoNotBuryEachOther()
+        public void KeptGenesOverlapOnlyAsTheRuleAllows()
         {
             var predicted = GenePrediction.Genes(Generator.GetRandomDNA(50_000, 14));
             for (int i = 0; i < predicted.Count; i++)
                 for (int j = i + 1; j < predicted.Count; j++)
                 {
-                    int overlap = Math.Max(0, Math.Min(predicted[i].End, predicted[j].End) - Math.Max(predicted[i].Start, predicted[j].Start));
+                    int overlap = Overlap(predicted[i], predicted[j]);
+                    string pair = $"{predicted[i].Start}..{predicted[i].End} and {predicted[j].Start}..{predicted[j].End}";
+                    if (predicted[i].Reverse != predicted[j].Reverse)
+                    {
+                        Assert.That(overlap, Is.EqualTo(0), $"{pair} are on opposite strands");
+                        continue;
+                    }
                     int shorter = Math.Min(predicted[i].End - predicted[i].Start, predicted[j].End - predicted[j].Start);
-                    Assert.That(overlap, Is.LessThanOrEqualTo(shorter / 2), $"{predicted[i].Start}..{predicted[i].End} and {predicted[j].Start}..{predicted[j].End}");
+                    if (overlap > shorter / 2)
+                        Assert.That(shorter / 3 - 1, Is.GreaterThanOrEqualTo(75), $"{pair}: a gene buried by another is kept only as a nested gene of 75 aa or more");
                 }
         }
+
+        // Bases from A and G only have no stop or ATG on either strand (every stop and start has a T or a C), so the planted ORFs below are
+        // the only ones: a host ORF in frame 0 and genes nested in frames 1 and 2 of the same strand. A nested gene's ATG is followed by a G
+        // so that its T starts a host codon TGG and not the stop TGA, and a nested gene starts one base after a multiple of three so that the
+        // host frame reads its stop codon's T in the middle of a codon.
+        internal static string Plain(int bases, int seed)
+        {
+            var random = new Random(seed);
+            return string.Concat(Enumerable.Range(0, bases).Select(_ => random.Next(2) == 0 ? "A" : "G"));
+        }
+
+        // ATG, a G, plain bases, and a stop: `codons` codons between the ATG and the stop.
+        internal static string Nested(int codons, int seed) => "ATGG" + Plain(3 * codons - 1, seed) + "TAA";
+
+        // The host starts at 0 and its stop is the last codon. `before` plain bases (1 mod 3) put the nested gene at 3 + before, in frame 1.
+        internal static string Host(int before, string nested, int after) => "ATG" + Plain(before, 1) + nested + Plain(after, 2) + "TAA";
+
+        [Test]
+        public void AGeneNestedNearTheStartOfItsHostIsKept()
+        {
+            var dna = Host(100, Nested(120, 3), 200);
+            var candidates = GenePrediction.Candidates(dna);
+            Assert.That(candidates.Select(c => (c.Start, c.End, c.Reverse)), Is.EquivalentTo(new[] { (0, dna.Length, false), (103, 103 + 366, false) }),
+                "the plant makes exactly the host and the nested gene");
+            var kept = GenePrediction.Genes(dna);
+            Assert.That(kept.Select(c => (c.Start, c.End)), Is.EqualTo(new[] { (0, dna.Length), (103, 469) }), "buried by more than half, kept as a nested gene");
+        }
+
+        [Test]
+        public void AGeneNestedFarFromTheStartOfItsHostIsDropped()
+        {
+            var dna = Host(400, Nested(120, 3), 200);
+            Assert.That(GenePrediction.Candidates(dna), Has.Count.EqualTo(2), "the nested gene is a candidate");
+            Assert.That(GenePrediction.Genes(dna).Select(c => (c.Start, c.End)), Is.EqualTo(new[] { (0, dna.Length) }), "403 nt from the host's start is too far");
+        }
+
+        [Test]
+        public void ANestedGeneTooShortToBeOneIsDropped()
+        {
+            var dna = Host(100, Nested(60, 3), 200);
+            Assert.That(GenePrediction.Candidates(dna), Has.Count.EqualTo(2), "the short gene is a candidate, 61 aa");
+            Assert.That(GenePrediction.Genes(dna).Select(c => (c.Start, c.End)), Is.EqualTo(new[] { (0, dna.Length) }), "under 75 aa");
+        }
+
+        [Test]
+        public void OnlyTheFirstNestedGeneUnderAHostIsKept()
+        {
+            // The second is in frame 2, inside the first, 113 nt from the host's start and 101 aa, so only the one-per-host rule drops it.
+            var second = Nested(100, 5);
+            var first = "ATGG" + Plain(6, 4) + second + Plain(200, 6) + "TAA";
+            var dna = Host(100, first, 200);
+            Assert.That(GenePrediction.Candidates(dna), Has.Count.EqualTo(3), "host, first and second");
+            Assert.That(GenePrediction.Genes(dna).Select(c => (c.Start, c.End)), Is.EqualTo(new[] { (0, dna.Length), (103, 103 + first.Length) }),
+                "the longer nested gene first, and the one inside it dropped");
+        }
+
 
         [Test]
         public async Task APredictedLayerIsStoredAndMarkedPredicted()

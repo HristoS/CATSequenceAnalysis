@@ -49,10 +49,6 @@ namespace SequencePlatform.Core
         }
 
         /// <summary>
-        /// Writes a finished layer in the caller's transaction, replacing any the record had: its gene profile rows (codon and residue),
-        /// its names from <paramref name="nameSource"/> and its amino-acid k-mer counts.
-        /// </summary>
-        /// <summary>
         /// The status a layer's amino-acid k-mer counts are stored under: the one place that decides it. A predicted layer
         /// (<see cref="GenePrediction"/>) gets <see cref="ProteinKmers.Predicted"/>, which every reader of the curated CVTree index filters
         /// out, so the signatures, relatives and trees that rank genomes by protein content stay on curated proteins and a predicted vector
@@ -60,12 +56,20 @@ namespace SequencePlatform.Core
         /// </summary>
         public static string KmerStatusOf(string nameSource) => nameSource == GenePrediction.Source ? ProteinKmers.Predicted : ProteinKmers.Done;
 
+        /// <summary>A layer <see cref="GeneFinder"/> predicted: written as any other, under the predicted source and naming its tool.</summary>
+        public static Task WritePredictedAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, RecordGenes layer,
+            string finder) => WriteAsync(connection, transaction, sequenceId, layer, GenePrediction.Source, finder);
+
+        /// <summary>
+        /// Writes a finished layer in the caller's transaction, replacing any the record had: its gene profile rows (codon and residue),
+        /// its names from <paramref name="nameSource"/> and its amino-acid k-mer counts.
+        /// </summary>
         public static async Task WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, RecordGenes layer,
-            string nameSource)
+            string nameSource, string? finder = null)
         {
             if (!await GeneProfiles.WriteAsync(connection, transaction, sequenceId, layer.Genes, layer.Residues))
                 throw new InvalidOperationException($"A gene profile bucket of record {sequenceId} is over {GeneProfiles.MaxRowBytes:N0} bytes.");
-            await GeneNames.WriteAsync(connection, transaction, sequenceId, nameSource, layer.Names);
+            await GeneNames.WriteAsync(connection, transaction, sequenceId, nameSource, layer.Names, finder: finder);
             var status = KmerStatusOf(nameSource);
             foreach (var k in ProteinKmers.Ks)
                 await ProteinKmers.WriteAsync(connection, transaction, sequenceId, k, status, layer.Genes.Genes.Count, layer.ProteinCounts[k]);

@@ -4,8 +4,12 @@ using SequencePlatform.Core;
 
 namespace SequencePlatform.Ingest
 {
-    /// <summary>One stored record as the gene pass checks it: its hash and dinucleotides, whether it has 6-mers, and its order (genetic code).</summary>
-    internal sealed record StoredGeneRecord(long SequenceId, string RecordId, byte[]? Sha256, long[]? DinucleotideCounts, bool HasHexamers, string? TaxOrder);
+    /// <summary>
+    /// One stored record as the gene pass checks it: its hash and dinucleotides, whether it has 6-mers, and its order (genetic code). Kind and
+    /// TaxFamily choose the gene finder, so only the predicted pass reads them.
+    /// </summary>
+    internal sealed record StoredGeneRecord(long SequenceId, string RecordId, byte[]? Sha256, long[]? DinucleotideCounts, bool HasHexamers, string? TaxOrder,
+        string Kind = "virus", string? TaxFamily = null);
 
     /// <summary>
     /// What the pass found for one record. Proteins, one per stored gene in the profile's order, are kept only in memory, for the trial's
@@ -31,8 +35,6 @@ namespace SequencePlatform.Ingest
         private const string pending = "(not exists (select 1 from protein_kmer k where k.sequence_id = r.id and k.k = $2) or (exists (" +
             "select 1 from protein_kmer k where k.sequence_id = r.id and k.k = $2 and k.status = 'done') and not exists (" +
             "select 1 from gene_profile_codon g where g.sequence_id = r.id)))";
-        // NCBI orders whose members read TGA as Trp (translation table 4).
-        private static readonly string[] mycoplasmaOrders = { "Mycoplasmatales", "Entomoplasmatales", "Mycoplasmoidales" };
         private readonly NpgsqlDataSource dataSource;
         private readonly BvBrcClient client;
 
@@ -127,7 +129,7 @@ namespace SequencePlatform.Ingest
                     continue;
                 }
 
-                var code = GeneticCodeOf(record.TaxOrder);
+                var code = GeneFinder.GeneticCodeOf(record.TaxOrder);
                 var cds = onRecord.GetValueOrDefault(recordId) ?? new List<BvBrcCds>();
                 var usable = RecordGeneLayer.Usable(cds.Select(Placed), sequence.Length);
                 var layer = RecordGeneLayer.FromRecord(sequence, usable, code);
@@ -155,10 +157,6 @@ namespace SequencePlatform.Ingest
                 && record.DinucleotideCounts is not null && record.DinucleotideCounts.AsSpan().SequenceEqual(dinucleotides);
             return (same, features.HexamerCounts);
         }
-
-        /// <summary>The translation table of a record by its NCBI order: 4 (TGA is Trp) for the Mycoplasma orders, else 11.</summary>
-        internal static string GeneticCodeOf(string? taxOrder) =>
-            taxOrder is not null && mycoplasmaOrders.Contains(taxOrder) ? ZCurveGeneProfile.mycoplasmaCode : ZCurveGeneProfile.standardCode;
 
         internal static PlacedCds Placed(BvBrcCds c) => new(c.Start, c.End, c.Reverse, ProteinFamilies.Parse(c.FamilyId), c.Product);
 

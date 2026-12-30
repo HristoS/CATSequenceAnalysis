@@ -24,15 +24,20 @@ COPY SequencePlatform.Ingest/ SequencePlatform.Ingest/
 RUN dotnet publish SequencePlatform.Api/SequencePlatform.Api.csproj -c Release --no-restore -o /out/api \
  && dotnet publish SequencePlatform.Ingest/SequencePlatform.Ingest.csproj -c Release --no-restore -o /out/ingest
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS api
+# Prodigal (GPL-3, a separate program the platform starts, SequencePlatform.Core/ProdigalRunner.cs) reads the genes of sequences nobody
+# annotated: the API's FASTA uploads, and the Ingest's backfill-genes-predicted. Ubuntu's package is 2.6.3, the version measured.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends prodigal && rm -rf /var/lib/apt/lists/*
+
+FROM runtime AS api
 WORKDIR /app
 COPY --from=build /out/api .
 USER $APP_UID
 ENTRYPOINT ["dotnet", "/app/SequencePlatform.Api.dll"]
 
-# Same base as the API, so the two images share their layers. Commands run in /work, where compose mounts the repository read-only, so
+# Same base as the API, Prodigal included, so the two images share their layers. Commands run in /work, where compose mounts the repository read-only, so
 # paths such as results/experiments.json resolve as they do from the repository root.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS ingest
+FROM runtime AS ingest
 WORKDIR /app
 COPY --from=build /out/ingest .
 WORKDIR /work

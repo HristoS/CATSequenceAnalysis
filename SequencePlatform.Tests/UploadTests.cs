@@ -139,18 +139,20 @@ namespace SequencePlatform.Tests
             var (_, client) = await factory.NewClientAsync("alice");
             var dna = Generator.GetRandomDNA(400, seed: 41) + Gene(600, 42) + Generator.GetRandomDNA(400, seed: 43);
 
-            var response = await client.PostAsync("/api/sequences?kind=virus&predict=true", Fasta($">predicted-virus\n{Wrap(dna, 70)}\n"));
+            var response = await client.PostAsync("/api/sequences?kind=virus&finder=orf-rule", Fasta($">predicted-virus\n{Wrap(dna, 70)}\n"));
 
             Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created));
             var record = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0];
             var predicted = record.GetProperty("predicted");
             int genes = predicted.GetProperty("genes").GetInt32();
             Assert.That(genes, Is.GreaterThan(0), "the planted gene is among those kept");
+            Assert.That(predicted.GetProperty("finder").GetString(), Is.EqualTo(GeneFinder.OrfRule));
             Assert.That(predicted.GetProperty("candidates").GetInt32(), Is.GreaterThanOrEqualTo(genes), "the kept genes come from the candidate ORFs");
 
             long id = record.GetProperty("id").GetInt64();
             var list = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes"))!;
             Assert.That(list.GetProperty("nameSource").GetString(), Is.EqualTo("predicted"), "the layer says it is predicted, which is what the UI labels");
+            Assert.That(list.GetProperty("finder").GetString(), Is.EqualTo(GeneFinder.OrfRule), "and by which tool");
             Assert.That(list.GetProperty("geneCount").GetInt32(), Is.EqualTo(genes));
             foreach (var gene in list.GetProperty("genes").EnumerateArray())
             {
@@ -162,23 +164,61 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
-        public async Task PredictIsRefusedWhereTheRuleWasNotMeasured()
+        public async Task PredictionIsRefusedWhereItCannotBeGiven()
         {
             var (alice, client) = await factory.NewClientAsync("alice");
             var dna = Generator.GetRandomDNA(2_000, seed: 44);
             var fasta = $">r\n{Wrap(dna, 70)}\n";
 
-            var bacterium = await client.PostAsync("/api/sequences?kind=bacterium&predict=true", Fasta(fasta));
+            var bacterium = await client.PostAsync("/api/sequences?kind=bacterium&finder=orf-rule", Fasta(fasta));
+            var eukaryote = await client.PostAsync("/api/sequences?kind=eukaryote&predict=true", Fasta(fasta));
+            var unknown = await client.PostAsync("/api/sequences?kind=virus&finder=vgas", Fasta(fasta));
+            var contradiction = await client.PostAsync("/api/sequences?kind=virus&finder=prodigal&predict=false", Fasta(fasta));
+            var notInstalled = await client.PostAsync("/api/sequences?kind=virus&predict=true", Fasta(fasta));
             var profile = await client.PostAsync("/api/sequences?kind=virus&lengthBp=2000&predict=true", Zcwp(new ZCurveWindowedProfile(dna).ToBinary()));
-            var tooLong = await client.PostAsync("/api/sequences?kind=virus&predict=true",
+            var tooLong = await client.PostAsync("/api/sequences?kind=virus&finder=orf-rule",
                 Fasta($">big\n{Wrap(Generator.GetRandomDNA(120_000, seed: 45), 70)}\n"));
 
-            foreach (var (what, refused) in new[] { ("a bacterium", bacterium), ("a profile body", profile), ("a record over the cap", tooLong) })
+            foreach (var (what, refused) in new[] { ("the ORF rule on a bacterium", bacterium), ("a kind without a finder", eukaryote), ("an unknown finder", unknown),
+                ("a finder and no prediction", contradiction), ("a profile body", profile), ("a record over the rule's cap", tooLong) })
             {
                 Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), what);
                 Assert.That(refused.Content.Headers.ContentType!.MediaType, Is.EqualTo("application/problem+json"), what);
             }
+            Assert.That(notInstalled.StatusCode, Is.EqualTo(HttpStatusCode.ServiceUnavailable), "asked for, and this host has no Prodigal");
             Assert.That(await UploadCountAsync(alice.Id), Is.Zero, "a refused upload stores nothing, so none of them became a record without genes");
+        }
+
+        [Test]
+        public async Task AnUploadThatDidNotAskIsStoredWithoutGenesWhenTheFinderCannotRunAndSaysSo()
+        {
+            var (_, client) = await factory.NewClientAsync("alice");
+            var fasta = $">r\n{Generator.GetRandomDNA(2_000, seed: 46)}\n";
+
+            var automatic = await client.PostAsync("/api/sequences?kind=virus", Fasta(fasta));
+            var leftOut = await client.PostAsync("/api/sequences?kind=virus&predict=false", Fasta(fasta));
+
+            Assert.That((automatic.StatusCode, leftOut.StatusCode), Is.EqualTo((HttpStatusCode.Created, HttpStatusCode.Created)));
+            var predicted = (await automatic.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0].GetProperty("predicted");
+            Assert.That((predicted.GetProperty("genes").GetInt32(), predicted.TryGetProperty("finder", out _)), Is.EqualTo((0, false)));
+            Assert.That(predicted.GetProperty("problem").GetString(), Does.Contain("without genes"));
+            Assert.That((await leftOut.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0].TryGetProperty("predicted", out _), Is.False);
+        }
+
+        [Test]
+        public async Task ATaxidOfARulesFamilyChoosesTheOrfRuleByItself()
+        {
+            var (_, client) = await factory.NewClientAsync("alice");
+            await using (var taxon = ThrowawayDatabase.DataSource.CreateCommand(
+                "insert into taxon (taxid, status, current_taxid, tax_family) values (987001, 'current', 987001, 'Picornaviridae')"))
+                await taxon.ExecuteNonQueryAsync();
+            var dna = Generator.GetRandomDNA(400, seed: 47) + Gene(600, 48) + Generator.GetRandomDNA(400, seed: 49);
+
+            var response = await client.PostAsync("/api/sequences?kind=virus&taxid=987001", Fasta($">picorna\n{dna}\n"));
+
+            var predicted = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0].GetProperty("predicted");
+            Assert.That(predicted.GetProperty("finder").GetString(), Is.EqualTo(GeneFinder.OrfRule), "no Prodigal on this host, and none needed");
+            Assert.That(predicted.GetProperty("genes").GetInt32(), Is.GreaterThan(0));
         }
 
         [Test]

@@ -24,6 +24,8 @@ namespace SequencePlatform.Core
         public const string Mismatch = "mismatch";
         public const string Missing = "missing";
         public const string NoCds = "no_cds";
+        /// <summary>The provider annotates no genes and <see cref="GeneFinder"/>'s tool found none either (migration 0034).</summary>
+        public const string NoPrediction = "no_prediction";
         private const short formatVersion = 1;
 
         /// <summary>The statuses that carry counts, and so a vector.</summary>

@@ -12,25 +12,18 @@ namespace SequencePlatform.Api
     /// POST /api/sequences (P4 S4.2b, D2): a private upload, as FASTA or as a ZCWP profile. The body is the file itself, with the
     /// metadata in the query string: a multipart form would go through IFormFile, which buffers anything over 64 KB to a temp file.
     ///
-    /// FASTA streams in one pass through <see cref="FastaReader.ReadRecordStreams"/> and <see cref="RecordStore.Profile(TextReader)"/>:
-    /// every record is profiled as it arrives and never exists as a string, and the body is hashed on the way
-    /// (<see cref="HashingReadStream"/>). Only the profile, the hashes and the metadata are stored, as for a download.
+    /// FASTA is read in one pass through <see cref="FastaReader.ReadRecordStreams"/>, and the body is hashed on the way
+    /// (<see cref="HashingReadStream"/>). It carries no annotation, so for the kinds <see cref="GeneFinder"/> has a tool for, each record's
+    /// genes are predicted from its bases (2026-12-30): those bases are then held in memory until the genes are read, and go to Prodigal on
+    /// its standard input, never to a file. Any other FASTA is profiled as it arrives and never exists as a string. Only the profile, the
+    /// gene layer, the hashes and the metadata are stored, as for a download.
     /// </summary>
     internal static class SequenceUpload
     {
         private const int maxNameLength = 500;
-        /// <summary>
-        /// The longest record whose genes are predicted. Prediction needs the bases, so one record at a time is held in memory as a GenBank
-        /// upload's are; the cap is well above the longest eukaryote-infecting RNA virus genome (about 41 kbp, a coronavirus) and well below
-        /// any cellular genome, which is the scope <see cref="GenePrediction"/> was measured on.
-        /// </summary>
-        private const int maxPredictedBases = 100_000;
 
         private static readonly HashSet<string> kinds = ["virus", "bacterium", "archaeon", "eukaryote", "plasmid", "organelle", "other"];
         private static readonly HashSet<string> dataClasses = ["restricted", "public_microbe", "public_eukaryote", "human"];
-
-        /// <summary>What prediction made of one uploaded record: its layer, null when no ORF was kept, and the ORFs it chose from.</summary>
-        private sealed record PredictedLayer(RecordGenes? Layer, int Candidates);
 
         /// <param name="kind">virus, bacterium, archaeon, eukaryote, plasmid, organelle or other: what every record of the upload is.</param>
         /// <param name="name">Every record's name; by default its FASTA header description, else its id.</param>
@@ -38,12 +31,16 @@ namespace SequencePlatform.Api
         /// <param name="lengthBp">ZCWP only, required: the sequence's length, which must agree with the window count.</param>
         /// <param name="recordId">ZCWP only: the record's id within the upload, by default "profile".</param>
         /// <param name="predict">
-        /// FASTA viruses only: read each record's genes from its bases (<see cref="GenePrediction"/>) instead of leaving it without a gene
-        /// layer. Opt-in because the rule holds for eukaryote-infecting RNA viruses alone and nothing here can tell whether an upload is one.
+        /// FASTA only. Left out: genes are predicted where a finder is adopted for the kind, and an upload whose finder can't run is stored
+        /// without them and says so. true: the same, but refused where they can't be predicted. false: no genes.
+        /// </param>
+        /// <param name="finder">
+        /// The tool to use, orf-rule or prodigal (<see cref="GeneFinder"/>); by default chosen by kind and by the taxid's family. A virus of
+        /// unknown family gets Prodigal, so a caller who knows it is a eukaryote's RNA virus asks for orf-rule, which is better there.
         /// </param>
         public static async Task<Results<Created<UploadResponse>, ProblemHttpResult>> UploadAsync(HttpRequest request, NpgsqlDataSource dataSource,
-            ClaimsPrincipal user, ILoggerFactory loggers, string? kind, string? name, string? dataClass, int? taxid, long? lengthBp, string? recordId,
-            bool? predict, CancellationToken cancellationToken)
+            ClaimsPrincipal user, ILoggerFactory loggers, ProdigalRunner prodigal, string? kind, string? name, string? dataClass, int? taxid,
+            long? lengthBp, string? recordId, bool? predict, string? finder, CancellationToken cancellationToken)
         {
             if (kind is null || !kinds.Contains(kind))
                 throw new ArgumentException($"kind is required: one of {string.Join(", ", kinds)}.");
@@ -54,12 +51,16 @@ namespace SequencePlatform.Api
 
             var format = RequestBody.Format(request);
             if (format == BodyFormat.Unsupported) return RequestBody.Unsupported(genBank: true);
-            // Nullable so the query parameter stays optional: a required bool would make every upload send predict.
-            bool asked = predict == true;
-            if (asked) CheckPredictable(kind, format);
+            bool asked = predict == true || finder is not null;
+            if (asked) CheckPredictable(kind, format, predict, finder);
+            bool predicting = format == BodyFormat.Fasta && predict != false && GeneFinder.Kinds.Contains(kind);
+            if (asked && finder != GeneFinder.OrfRule && !prodigal.IsAvailable)
+                return TypedResults.Problem("The gene finder, Prodigal, isn't installed on this server. Upload without predict to store the sequence alone.",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            var lineage = predicting && taxid is { } id ? await GeneFinder.LineageAsync(dataSource, id, cancellationToken) : default;
             List<ProfiledRecord> records;
             var genes = new List<GenBankGenes?>();
-            var predicted = new List<PredictedLayer?>();
+            var bases = new List<string>();
             byte[] rawSha256;
             long rawByteSize;
             await using (var body = new HashingReadStream(request.Body))
@@ -70,11 +71,9 @@ namespace SequencePlatform.Api
                     records = profiled.Select(p => p.Record).ToList();
                     genes.AddRange(profiled.Select(p => (GenBankGenes?)p.Genes));
                 }
-                else if (asked)
+                else if (predicting)
                 {
-                    var profiled = PredictFasta(request.HttpContext, body);
-                    records = profiled.Select(p => p.Record).ToList();
-                    predicted.AddRange(profiled.Select(p => (PredictedLayer?)p.Predicted));
+                    (records, bases) = ProfileFastaKeepingBases(request.HttpContext, body);
                 }
                 else
                 {
@@ -83,10 +82,11 @@ namespace SequencePlatform.Api
                         : [await ReadProfileAsync(body, lengthBp, recordId ?? "profile", cancellationToken)];
                 }
                 while (genes.Count < records.Count) genes.Add(null);
-                while (predicted.Count < records.Count) predicted.Add(null);
                 rawSha256 = body.Sha256();
                 rawByteSize = body.BytesRead;
             }
+            var (predicted, problem) = await PredictAsync(prodigal, bases, kind, finder, lineage, asked, loggers, cancellationToken);
+            bases.Clear();
 
             var rows = records.Select(r => (r, new RecordRow(r.HeaderId, name ?? (r.Description.Length > 0 ? r.Description[..Math.Min(r.Description.Length, maxNameLength)] : r.HeaderId),
                 kind, taxid, new Lineage(null, null, null, null, null, null, null, null, null), "{}", DataClass: dataClass))).ToList();
@@ -100,8 +100,8 @@ namespace SequencePlatform.Api
                     if (genes[r]?.Layer is { } layer)
                         await RecordGeneLayer.WriteAsync(connection, transaction, stored.SequenceIds[r], layer, GeneNames.Upload);
                     // Its amino-acid k-mers go in under the predicted status, so the curated CVTree index never sees them.
-                    else if (predicted[r]?.Layer is { } guessed)
-                        await RecordGeneLayer.WriteAsync(connection, transaction, stored.SequenceIds[r], guessed, GenePrediction.Source);
+                    else if (predicted.ElementAtOrDefault(r) is { Layer: { } guessed } prediction)
+                        await RecordGeneLayer.WritePredictedAsync(connection, transaction, stored.SequenceIds[r], guessed, prediction.Finder);
                 await transaction.CommitAsync(cancellationToken);
             }
 
@@ -110,25 +110,31 @@ namespace SequencePlatform.Api
                 "User {UserId} uploaded source {SourceId} ({Bytes} bytes, sha256 {Sha256}): {Records} record(s), {Bases} bp, {Genes} genes, " +
                 "{Predicted} predicted genes",
                 user.UserId(), stored.SourceId, rawByteSize, Convert.ToHexStringLower(rawSha256), records.Count, records.Sum(r => r.LengthBp),
-                genes.Sum(g => g?.Layer?.Genes.Genes.Count ?? 0), predicted.Sum(p => p?.Layer?.Genes.Genes.Count ?? 0));
+                genes.Sum(g => g?.Layer?.Genes.Genes.Count ?? 0), predicted.Sum(p => p.Layer?.Genes.Genes.Count ?? 0));
 
             var uploaded = records.Select((r, i) => new UploadedRecordResponse(stored.SequenceIds[i], r.HeaderId, r.LengthBp,
                 r.Levels.Count == 0 ? 0 : r.Levels[0].Level.WindowCount, $"/api/sequences/{stored.SequenceIds[i]}",
                 genes[i] is { } g ? UploadedGenesResponse.From(g) : null,
-                predicted[i] is { } p ? new PredictedGenesResponse(p.Candidates, p.Layer?.Genes.Genes.Count ?? 0) : null)).ToList();
+                predicted.ElementAtOrDefault(i) is { } p ? new PredictedGenesResponse(p.Finder, p.Layer?.Genes.Genes.Count ?? 0, p.Candidates)
+                    : problem is not null ? new PredictedGenesResponse(null, 0, null, problem) : null)).ToList();
             return TypedResults.Created(uploaded[0].Href, new UploadResponse(uploaded));
         }
 
         // predict is refused rather than ignored, so an upload that asked for genes never comes back silently without them.
-        private static void CheckPredictable(string kind, BodyFormat format)
+        private static void CheckPredictable(string kind, BodyFormat format, bool? predict, string? finder)
         {
+            if (predict == false) throw new ArgumentException("finder names the tool that predicts the genes, so it can't go with predict=false.");
+            if (finder is not (null or GeneFinder.OrfRule or GeneFinder.Prodigal))
+                throw new ArgumentException($"finder is {GeneFinder.OrfRule} or {GeneFinder.Prodigal}.");
             if (format != BodyFormat.Fasta)
                 throw new ArgumentException(format == BodyFormat.GenBank
                     ? "predict is for FASTA: a GenBank file's CDS features already give the genes, which are an annotation rather than a guess."
                     : "predict is for FASTA: a ZCWP profile carries no bases to read genes from.");
-            if (kind != "virus")
-                throw new ArgumentException($"predict is for viruses, not a {kind}. The rule was measured on eukaryote-infecting RNA viruses; " +
-                    "bacteria, archaea and phages start at a Shine-Dalgarno sequence, where it was not measured and Prodigal is far better.");
+            if (!GeneFinder.Kinds.Contains(kind))
+                throw new ArgumentException($"No gene finder is adopted for kind {kind}, only for {string.Join(", ", GeneFinder.Kinds)}.");
+            if (finder == GeneFinder.OrfRule && kind != "virus")
+                throw new ArgumentException($"{GeneFinder.OrfRule} is for viruses, not a {kind}. It was measured on eukaryote-infecting RNA viruses; " +
+                    "bacteria, archaea and phages start at a Shine-Dalgarno sequence, where Prodigal is far better.");
         }
 
         /// <summary>
@@ -184,23 +190,40 @@ namespace SequencePlatform.Api
             return CheckedFasta(RecordStore.Profile(text).ToList());
         }
 
-        /// <summary>
-        /// The same, with each record's genes predicted from its bases. As the GenBank path does, one record's bases are held in memory
-        /// while it is profiled and read, then dropped with the record; nothing is written to disk and no base is stored.
-        /// </summary>
-        private static List<(ProfiledRecord Record, PredictedLayer Predicted)> PredictFasta(HttpContext context, Stream body)
+        /// <summary>The same, keeping each record's bases in memory for the gene finder; nothing is written to disk and no base is stored.</summary>
+        private static (List<ProfiledRecord> Records, List<string> Bases) ProfileFastaKeepingBases(HttpContext context, Stream body)
         {
-            var profiled = new List<(ProfiledRecord Record, PredictedLayer Predicted)>();
+            var (records, bases) = (new List<ProfiledRecord>(), new List<string>());
             using (var text = RequestBody.OpenFasta(context, body))
                 foreach (var (headerId, description, sequence) in FastaReader.ReadRecordStreams(text))
                 {
-                    var bases = ReadBases(headerId, sequence);
-                    profiled.Add((RecordStore.Profile(headerId, description, new StringReader(bases)),
-                        new PredictedLayer(GenePrediction.Layer(bases), GenePrediction.Candidates(bases).Count)));
+                    bases.Add(sequence.ReadToEnd());
+                    records.Add(RecordStore.Profile(headerId, description, new StringReader(bases[^1])));
                 }
+            return (CheckedFasta(records), bases);
+        }
 
-            CheckedFasta(profiled.Select(p => p.Record).ToList());
-            return profiled;
+        /// <summary>
+        /// Every record's predicted layer, or none and the reason when the finder failed on an upload that didn't ask for it: the sequence is
+        /// still worth storing, and its answer says it has no genes and why.
+        /// </summary>
+        private static async Task<(IReadOnlyList<PredictedLayer> Layers, string? Problem)> PredictAsync(ProdigalRunner prodigal, List<string> bases, string kind,
+            string? finder, (string? Family, string? Order) lineage, bool asked, ILoggerFactory loggers, CancellationToken cancellationToken)
+        {
+            if (bases.Count == 0) return ([], null);
+            if (finder == GeneFinder.OrfRule && bases.FindIndex(b => b.Length > GeneFinder.MaxOrfRuleBases) is >= 0 and var tooLong)
+                throw new ArgumentException($"Record {tooLong + 1} is longer than {GeneFinder.MaxOrfRuleBases:N0} bases, so {GeneFinder.OrfRule} doesn't read it: " +
+                    "it was measured on eukaryote-infecting RNA viruses, whose genomes and segments are tens of kbp.");
+            try
+            {
+                return (await GeneFinder.PredictAsync(prodigal, bases.Select(b => new UnannotatedRecord(b, kind,
+                    finder ?? GeneFinder.For(kind, lineage.Family, b.Length)!, lineage.Order)).ToList(), cancellationToken), null);
+            }
+            catch (ProdigalException e) when (!asked)
+            {
+                loggers.CreateLogger(typeof(SequenceUpload).FullName!).LogWarning("An upload is stored without genes: {Reason}", e.Message);
+                return ([], "The gene finder could not run, so the sequence is stored without genes.");
+            }
         }
 
         private static List<ProfiledRecord> CheckedFasta(List<ProfiledRecord> records)
@@ -210,19 +233,6 @@ namespace SequencePlatform.Api
             if (records.GroupBy(r => r.HeaderId).FirstOrDefault(g => g.Count() > 1) is { } repeated)
                 throw new FormatException($"Record id {repeated.Key} appears more than once.");
             return records;
-        }
-
-        // Refused at the cap rather than read past it, so a bacterial genome sent with predict can't be held in memory whole.
-        private static string ReadBases(string headerId, TextReader sequence)
-        {
-            var buffer = new char[maxPredictedBases + 1];
-            int length = 0, read;
-            while (length < buffer.Length && (read = sequence.Read(buffer, length, buffer.Length - length)) > 0) length += read;
-            if (length > maxPredictedBases)
-                throw new ArgumentException($"Record {headerId} is longer than {maxPredictedBases:N0} bases, so its genes aren't predicted: the rule " +
-                    "was measured on eukaryote-infecting RNA viruses, whose genomes and segments are tens of kbp. Upload it without predict, or " +
-                    "with a GenBank file of its annotation.");
-            return new string(buffer, 0, length);
         }
 
         // Each record's bases are held only while it is profiled and its genes built, then dropped with the record.

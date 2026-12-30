@@ -27,7 +27,7 @@ using SequencePlatform.Ingest;
 //   backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]   the residue gene layer (0030) for BV-BRC records stored before it, by re-downloading; same genes or nothing written
 //   backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL]   the same for NCBI eukaryotes, from their CDS files again
 //   convert-residue-mixed [--parallel P] [--limit N]   residue rows of the 4-bit layout (versions 6, 7) rewritten as the mixed one (8, 9) from the codon rows; no download
-//   backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run] [--contact EMAIL]   a gene layer predicted from the bases (0031) for eukaryote-infecting RNA viruses BV-BRC annotates none on, by re-downloading
+//   backfill-genes-predicted [--limit N] [--sample SEED] [--parallel P] [--again] [--dry-run] [--contact EMAIL]   a gene layer predicted from the bases (0031, 0034) for records BV-BRC annotates none on, by Prodigal or, for the RNA virus families it was measured on, our ORF rule; by re-downloading; --again writes our rule's layers anew (after a change of the rule)
 //   backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]   each stored gene's name (0025): BV-BRC from feature metadata, NCBI from the CDS file's headers
 //   backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]   500 bp and 32 kbp levels per eukaryote chromosome (0022), by re-downloading; smallest genomes first
 //   build-protein-null [--layer codon|residue [--shifted]] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 7 (the mixed layout), with --shifted version 8 (ShiftedGeneScore, what searches on that layer read)
@@ -54,7 +54,7 @@ const string usage =
     "       | backfill-genes-ncbi [--limit N] [--accession A] [--dry-run] [--check-search N] [--recheck] [--contact EMAIL]\n" +
     "       | backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]\n" +
     "       | backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL] | convert-residue-mixed [--parallel P] [--limit N]\n" +
-    "       | backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run] [--contact EMAIL]\n" +
+    "       | backfill-genes-predicted [--limit N] [--sample SEED] [--parallel P] [--again] [--dry-run] [--contact EMAIL]\n" +
     "       | backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]\n" +
     "       | backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]\n" +
     "       | build-protein-null [--layer codon|residue [--shifted]] [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
@@ -226,7 +226,8 @@ switch (args[0])
     }
     case "backfill-genes-predicted":
         return await BackfillPredictedGenesAsync(dataSource, int.Parse(Option("--limit") ?? "100"),
-            Option("--sample") is { } predictedSeed ? int.Parse(predictedSeed) : null, Option("--contact"), args.Contains("--dry-run"));
+            Option("--sample") is { } predictedSeed ? int.Parse(predictedSeed) : null, Option("--contact"), args.Contains("--dry-run"), args.Contains("--again"),
+            int.Parse(Option("--parallel") ?? "1"));
 
     case "backfill-gene-names":
         return await BackfillGeneNamesAsync(dataSource, Option("--provider"), Option("--kind"), int.Parse(Option("--limit") ?? "1000000"), Option("--contact"));
@@ -859,39 +860,69 @@ static async Task<int> BackfillKmersAsync(NpgsqlDataSource dataSource, int limit
     return failed == 0 ? 0 : 1;
 }
 
-// Genes predicted from the bases for records BV-BRC annotates none on, in the families the rule was measured on
-// (GenePrediction.Families, eukaryote-infecting RNA viruses). --dry-run predicts and reports without writing anything.
-static async Task<int> BackfillPredictedGenesAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, bool dryRun)
+// Genes predicted from the bases for records BV-BRC annotates none on, by the tool GeneFinder chooses: Prodigal, or our ORF rule for the
+// RNA virus families it was measured on. --dry-run predicts and reports without writing anything. --again takes the records whose layer
+// our rule read instead and writes them anew (after the rule changed); with --dry-run it reports, over the records it would rewrite, how
+// the stored genes compare with the newly predicted ones.
+static async Task<int> BackfillPredictedGenesAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, bool dryRun, bool again, int parallel)
 {
     using var client = new BvBrcClient(contact);
-    var backfill = new PredictedGeneBackfill(dataSource, client);
+    var prodigal = ProdigalRunner.FromEnvironment();
+    var backfill = new PredictedGeneBackfill(dataSource, client, prodigal, again);
     var genomes = await backfill.PendingGenomesAsync(limit, seed);
-    Console.WriteLine($"{genomes.Count} genomes with a record to predict genes for{(seed is null ? "" : $" (random sample, seed {seed})")}" +
+    Console.WriteLine($"{genomes.Count} genomes with a record to {(again ? "predict genes for again" : "predict genes for")}{(seed is null ? "" : $" (random sample, seed {seed})")}" +
         (dryRun ? ", dry run" : "") + ".");
+    if (genomes.Count > 0 && !prodigal.IsAvailable)
+        Console.WriteLine($"  Prodigal doesn't start here (set {ProdigalRunner.CommandVariable}, or run this in the ingest image): genomes that need it will fail and stay owed.");
     var statuses = new Dictionary<string, int>();
-    int failed = 0, genes = 0, candidates = 0;
+    var byFinder = new Dictionary<string, (int Records, int Genes)>();
+    int failed = 0, candidates = 0, stored = 0, predicted = 0, more = 0, fewer = 0, same = 0, keptOld = 0, finished = 0;
     var watch = System.Diagnostics.Stopwatch.StartNew();
-    for (int i = 0; i < genomes.Count; i++)
+    var counting = new object();
+    await Parallel.ForEachAsync(genomes, new ParallelOptions { MaxDegreeOfParallelism = parallel }, async (genome, _) =>
     {
-        try
+        List<PredictedGeneResult> results = [];
+        string? failure = null;
+        try { results = await backfill.BackfillAsync(genome, dryRun); }
+        // Nothing was written for this genome, so the next run tries it again.
+        catch (Exception e) { failure = $"{e.GetType().Name}: {e.Message}"; }
+        lock (counting)
         {
-            foreach (var result in await backfill.BackfillAsync(genomes[i], dryRun))
+            if (failure is not null)
+            {
+                failed++;
+                Console.WriteLine($"  {genome}: {failure}");
+            }
+            foreach (var result in results)
             {
                 statuses[result.Status] = statuses.GetValueOrDefault(result.Status) + 1;
-                genes += result.Genes;
                 candidates += result.Candidates;
+                if (result.Status == ProteinKmers.Done)
+                {
+                    var (records, genes) = byFinder.GetValueOrDefault(result.Finder!);
+                    byFinder[result.Finder!] = (records + 1, genes + result.Genes);
+                }
+                if (!again) continue;
+                if (result.Status == ProteinKmers.Done)
+                {
+                    stored += result.StoredGenes;
+                    predicted += result.Genes;
+                    if (result.Genes > result.StoredGenes) more++;
+                    else if (result.Genes < result.StoredGenes) fewer++;
+                    else same++;
+                }
+                else if (result.Status == "none") keptOld++;
             }
+            if (++finished % 100 == 0 || finished == genomes.Count)
+                Console.WriteLine($"  {finished}/{genomes.Count} genomes, {watch.Elapsed.TotalMinutes:F1} min; " +
+                    string.Join(", ", byFinder.OrderBy(f => f.Key).Select(f => $"{f.Key} {f.Value.Genes:N0} genes in {f.Value.Records:N0} records")) + "; " +
+                    string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")) + (failed > 0 ? $", failed {failed}" : ""));
         }
-        catch (Exception e)
-        {
-            // Nothing was written for this genome, so the next run tries it again.
-            failed++;
-            Console.WriteLine($"  {genomes[i]}: {e.GetType().Name}: {e.Message}");
-        }
-        if ((i + 1) % 25 == 0 || i + 1 == genomes.Count)
-            Console.WriteLine($"  {i + 1}/{genomes.Count} genomes, {watch.Elapsed.TotalMinutes:F1} min, {genes:N0} genes kept of {candidates:N0} candidate ORFs; " +
-                string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")) + (failed > 0 ? $", failed {failed}" : ""));
-    }
+    });
+    if (again)
+        Console.WriteLine($"Against the stored layers, over the records that matched and kept a gene: {stored:N0} genes stored, {predicted:N0} predicted " +
+            $"from {candidates:N0} candidate ORFs; records with more genes {more}, fewer {fewer}, the same number {same}; {keptOld} would keep their old layer " +
+            $"(the rule keeps no ORF now).{(dryRun ? " Nothing was written." : "")}");
     return failed == 0 ? 0 : 1;
 }
 

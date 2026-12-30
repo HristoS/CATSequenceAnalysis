@@ -23,9 +23,9 @@ namespace SequencePlatform.Api
                 .WithSummary("A record's stored genes and its mean gene window")
                 .WithDescription("Genes of at least 50 aa that BV-BRC annotates on the record, with family and product, or that NCBI annotates on " +
                     "a eukaryote's nuclear sequences (no family), or that an upload's GenBank file gives (no family), in order of sequence and " +
-                    "start. nameSource says which, and \"predicted\" marks a layer read from the bases alone where no provider annotates any " +
-                    "(eukaryote-infecting RNA viruses): a prediction, not an annotation, with no family and no name per gene. " +
-                    "Records without a gene layer (FASTA uploads, unannotated eukaryotes) answer with no genes. Each gene carries its hydropathy, -(x + y) over its windows. For bacteria, " +
+                    "start. nameSource says which, and \"predicted\" marks a layer read from the bases alone where no provider annotates any: " +
+                    "a prediction, not an annotation, with no family and no name per gene; finder names the tool, prodigal or orf-rule " +
+                    "(eukaryote-infecting RNA viruses). Records without a gene layer (unannotated eukaryotes, uploads sent with predict=false) answer with no genes. Each gene carries its hydropathy, -(x + y) over its windows. For bacteria, " +
                     "archaea, viruses and eukaryotes each gene also carries membraneScore, membrane-like from membraneLikeCut; membraneRule " +
                     "names the score: mean -(x + y) (bacteria, archaea), the most water-repelling window (viruses) or a model on the whole " +
                     "profile (eukaryotes) (results/README.md section 2).")
@@ -107,7 +107,8 @@ namespace SequencePlatform.Api
                     MembraneScore = rule is { } r ? Math.Round(GeneProfiles.MembraneScore(codon, i, r.Score), 3) : null,
                 }).ToList(),
                 names.GetValueOrDefault(id) ?? [],
-                rule?.Cut, rule?.Score, await GeneNames.SourceAsync(dataSource, id, cancellationToken)));
+                rule?.Cut, rule?.Score, await GeneNames.SourceAsync(dataSource, id, cancellationToken),
+                await GeneNames.FinderAsync(dataSource, id, cancellationToken)));
         }
 
         private static async Task<Results<Ok<GenePathResponse>, ProblemHttpResult>> PathAsync(NpgsqlDataSource dataSource, ClaimsPrincipal user,

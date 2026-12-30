@@ -113,7 +113,7 @@ namespace SequencePlatform.Core
                     current = await LoadAsync(previous, count, maxId, kmerRows, suggestedRows, cancellationToken);
                 // Also after a failed build: the next refresh tries again.
                 lock (buildLock)
-                    if (current.Pending.Count > 0 && building.IsCompleted) building = Task.Run(BuildVectorsAsync, CancellationToken.None);
+                    if (current.Pending.Count + current.PendingSuggested.Count > 0 && building.IsCompleted) building = Task.Run(BuildVectorsAsync, CancellationToken.None);
                 return changed;
             }
             finally

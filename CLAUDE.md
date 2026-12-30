@@ -142,15 +142,23 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   0025) keeps each gene's name as its provider gives it (BV-BRC product, NCBI `[protein=]`), one int array per record in gene-profile order;
   the gene passes write it and `backfill-gene-names` fills older records.
   `GenePrediction` (migration 0031, 2026-12-22) reads genes from the bases alone where a provider annotates none: every ORF of 50 aa or more
-  from its first in-frame ATG to its stop, kept longest first with buried ones dropped, written by `backfill-genes-predicted` and marked by
+  from its first in-frame ATG to its stop, kept longest first with buried ones dropped unless nested (since 2026-12-30: across from a kept
+  gene no overlap at all; on its strand, a buried ORF of 75 aa or more starting within 200 nt of its host's start is kept, one per host),
+  written by `backfill-genes-predicted` and marked by
   `gene_name.source` = 'predicted'. **Only** for the eukaryote-infecting RNA virus families in `GenePrediction.Families`, where it was
   measured (90.9% right gene first against Prodigal's 85.8%, `results/README.md` §2). Bacteria, archaea and phages start at a
   Shine-Dalgarno sequence, where Prodigal is far better than every start picker we built (94.8% of lab-confirmed starts against our best
-  87.3%), so don't extend the rule there without a new idea. Predicted genes carry no family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;
+  87.3%), so don't extend the rule there without a new idea. `GeneFinder` (Core, migration 0034, 2026-12-30) picks the tool for a record
+  nobody annotated: that rule for its families up to 100,000 bases, **Prodigal 2.6.3** for every other virus, bacteria, archaea and
+  plasmids, nothing for eukaryotes; `gene_name.finder` keeps which. We build no gene finder of our own (the author's decision).
+  `ProdigalRunner` starts it as a child process fed on standard input; it is installed in the local images (root `Dockerfile`), not in the
+  server's. A genome is read in Prodigal's trained mode, split into a training run and a predicting run with `-c` in both, because one
+  run would copy its input to a file: keep it so. A record in which no gene is found gets the k-mer status `no_prediction`. Predicted genes carry no family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;
   `RecordGeneLayer.KmerStatusOf` is the one place that decides it), which every reader of the curated CVTree index filters out, so the
   signatures, relatives and trees stay on curated proteins and a predicted vector is served only as the suggested view. What predicted genes
-  join is protein search, gene matching, `/genes/{index}/neighbours` and that suggested view. A FASTA upload can ask for the same with `predict=true` (`kind=virus`, ≤ 100,000 bases a record; opt-in because the API
-  can't tell whether an upload is in scope), and `/genes` reports `nameSource`, which the UI shows as a dashed "Predicted" badge.
+  join is protein search, gene matching, `/genes/{index}/neighbours` and that suggested view. A FASTA upload of those kinds is predicted automatically (its `taxid` chooses the tool when the platform knows it, else Prodigal;
+  `finder=` overrides, `predict=false` leaves genes out, and where Prodigal can't run the upload is stored without genes and says so), and
+  `/genes` reports `nameSource` and `finder`, which the UI shows as a dashed "Predicted" badge.
 - `SequencePlatform.Api/`: ASP.NET Core minimal API on localhost:5080 (P4; see its README). Per-user API keys (`Users` in Core,
   only the SHA-256 stored); `CatalogueFilter.ViewerId` makes an upload visible to its owner only, and no viewer means public records
   only. The neighbour graph and score null are built from public records only. Uploads (`POST /api/sequences`) take the raw

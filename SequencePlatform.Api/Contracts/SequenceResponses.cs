@@ -87,18 +87,19 @@ namespace SequencePlatform.Api
     /// <param name="WindowCount">Its 500 bp windows; 0 for a record shorter than one window, which is stored but can't be searched.</param>
     /// <param name="Href">The record in the catalogue, visible to you only.</param>
     /// <param name="Genes">GenBank uploads only: what its CDS features gave.</param>
-    /// <param name="Predicted">With predict only: what reading the genes from the bases gave.</param>
+    /// <param name="Predicted">FASTA uploads of a kind with a gene finder: what reading the genes from the bases gave.</param>
     public sealed record UploadedRecordResponse(long Id, string RecordId, long LengthBp, int WindowCount, string Href, UploadedGenesResponse? Genes = null,
         PredictedGenesResponse? Predicted = null);
 
     /// <summary>
-    /// A record's gene layer read from its bases alone (<see cref="GenePrediction"/>), for an upload that asked for it: a prediction, not an
-    /// annotation, so every gene has no family and no name. On 200 annotated eukaryote-infecting RNA virus genomes the rule found 93.5% of
-    /// the annotated genes at 0.38 extra per gene, 86.6% of them with the annotated start (results/README.md section 2).
+    /// A record's gene layer read from its bases alone (<see cref="GeneFinder"/>), because a FASTA file carries no annotation: a prediction,
+    /// so every gene has no family and no name. How far to trust each tool is in results/README.md section 2.
     /// </summary>
-    /// <param name="Candidates">The ORFs of 50 aa and up it chose from, on both strands.</param>
-    /// <param name="Genes">Those kept and stored: longest first, dropping any that buries one already kept.</param>
-    public sealed record PredictedGenesResponse(int Candidates, int Genes);
+    /// <param name="Finder">"prodigal", or "orf-rule" for the eukaryote-infecting RNA viruses (<see cref="GenePrediction"/>); absent when none ran.</param>
+    /// <param name="Genes">Genes stored (50 aa and up).</param>
+    /// <param name="Candidates">orf-rule only: the ORFs of 50 aa and up it chose from, on both strands.</param>
+    /// <param name="Problem">Why the record has no genes, when the finder could not run.</param>
+    public sealed record PredictedGenesResponse(string? Finder, int Genes, int? Candidates = null, string? Problem = null);
 
     /// <summary>A record's gene layer from its GenBank CDS features.</summary>
     /// <param name="CodingSequences">CDS features in the file.</param>

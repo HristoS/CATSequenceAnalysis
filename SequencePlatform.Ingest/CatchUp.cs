@@ -57,6 +57,12 @@ namespace SequencePlatform.Ingest
                 using var client = new NcbiGenomeClient(null);
                 return (await new NcbiGeneLayer(dataSource, client).PendingAsync(noLimit)).Count;
             }, [WithContact("backfill-genes-ncbi", "--limit", noLimit.ToString())], true));
+            // After genes-bvbrc: only a record BV-BRC was asked about and annotates nothing on is owed a prediction.
+            list.Add(new Step("genes-predicted", "BV-BRC genomes nobody annotated, owed a predicted gene layer", async () =>
+            {
+                using var client = new BvBrcClient(null);
+                return (await new PredictedGeneBackfill(dataSource, client, ProdigalRunner.FromEnvironment()).PendingGenomesAsync(noLimit, null)).Count;
+            }, [WithContact("backfill-genes-predicted", "--limit", noLimit.ToString(), "--parallel", parallel)], true));
             // Records stored before migration 0030 have codon rows only; the gene passes above write both layers for anything new.
             list.Add(new Step("residue-bvbrc", "BV-BRC genomes with codon rows but no residue rows", async () =>
             {
@@ -210,7 +216,7 @@ namespace SequencePlatform.Ingest
                 Console.WriteLine();
                 Console.WriteLine($"== {step.Name}: {(before < 0 ? step.Unit : $"{before:N0} {step.Unit}")}");
                 var watch = Stopwatch.StartNew();
-                genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "residue-bvbrc" or "residue-ncbi" or "residue-mixed" or "cluster-genes"
+                genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "genes-predicted" or "residue-bvbrc" or "residue-ncbi" or "residue-mixed" or "cluster-genes"
                     or "ingest-bvbrc" or "ingest-ncbi";
                 foreach (var command in step.Commands)
                 {

@@ -63,3 +63,4 @@ export function loadGenes(id) {
   if (!geneLists.has(id)) geneLists.set(id, get(`/api/sequences/${id}/genes`).catch(e => { geneLists.delete(id); throw e; }));
   return geneLists.get(id);
 }
+export const forgetGenes = id => geneLists.delete(id);

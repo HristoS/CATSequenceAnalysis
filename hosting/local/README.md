@@ -16,6 +16,10 @@ longer used locally. Its publish mode still builds the server's stack ([`../tenc
 
 The settings mirror `SequencePlatform.AppHost/AppHost.cs`. Change both together.
 
+Both images hold Prodigal 2.6.3 (Ubuntu's `prodigal` package, GPL-3, a separate program the platform starts), which reads the genes of
+uploads and records nobody annotated. The images the AppHost publishes for the server don't have it, so there an upload is stored
+without genes and says so.
+
 ## Why the database is in Docker too
 
 The first plan kept the catalogue in the Windows PostgreSQL. From a container, Docker Desktop's forwarding to the host carries about

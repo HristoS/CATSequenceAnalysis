@@ -130,6 +130,25 @@ using SequencePlatform.Core;
 // stop), found with the same start too, extra predictions per annotated gene, and right gene first for each annotated protein against the
 // arm's predicted genes. Rule fixed before the run: an arm must find >= 90% of the annotated genes at <= 0.5 extra per gene, and reach
 // >= 85% right gene first; the homology arms are judged with the genus removed. Below either, eukaryotic RNA viruses keep no gene layer.
+// --orf-finding --vgas (2026-12-30, the author: "add the Vgas arm and run it"): the greedy rule against Vgas (Zhang et al. 2019), an ab
+// initio finder made for viruses, since Prodigal is a prokaryote's tool. The catalogue scan and the unrelated base sample are skipped.
+// Vgas runs per record in `cat-vgas:each` (scripts/platform-checks/vgas/), without its BLAST step, whose database likely holds the
+// answers, and its genes are cut to >= 50 aa as Prodigal's are. Fixed before the run: of its options (none, -s, -o, -s -o) the one with the
+// most right genes first on the training genomes within 0.5 extra per gene is judged; the test genomes are the result and all 200 are
+// context; differences are paired, with a 95% interval over 10,000 resamples of genomes, and an interval holding 0 is a tie. Records whose
+// only gene layer is a predicted one (stored since 2026-12-22, after the first run) are left out of the sample: they have no truth.
+// --orf-finding --nested (2026-12-30, the author: "can you make our RNA-virus methodology better, what Vgas could find that we couldn't"):
+// what both finders miss in the 200 genomes is mostly nested genes, an ORF in another frame inside a longer one (a paramyxovirus's C protein,
+// NSs, P0, movement proteins), which longest-first drops for lying more than half inside it. The rule (GenePrediction.Genes): an ORF across
+// from a kept gene may not overlap it at all, and one a kept gene buries is kept as that gene's first nested gene when it has >= 75 aa and
+// starts within 200 nt of the host's start. The idea came from reading the 200 genomes' misses, so those 200 are fitting data, not evidence.
+// Fixed before the run: 1,000 genomes drawn as for the other arms; the 200 and a third of the 233 or so more taxon ids not among them (a taxon id
+// is a species or a strain, so a species can sit on both sides) fit, the rest confirm; the settings come from a grid of 305 (share buried
+// 0.5-0.95, window 30-400 nt or none, 50-150 aa, one nested per host or any) as the best found within the extra calls the longest-first
+// rule makes on the fitting genomes; the result is the confirming genomes, with Vgas run on them, paired intervals as for --vgas. Stress
+// checks follow it: genera absent from the fitting set, without the family that gains most, and every family judged by settings fitted on the
+// others. The arm measured is GenePrediction.Genes itself, so the shipped code is what is counted. About 13 minutes: 1,000 downloads, the grid
+// of 305 over 1,000 genomes, Vgas, and a 10,000-resample interval for every comparison.
 // --cvtree-predicted (2026-12-22, the author: "Run Check B"): Check B of the predicted-CVTree card. Check A (cvtree_relatives_check.cs
 // --by-genes) showed CVTree beats log rho* most where a virus has fewest genes (+18.2 points at 1-2 genes, +31.7 at 3-5), so the signal is
 // not empty. This asks the half still unmeasured: does a CVTree vector built from PREDICTED proteins behave like the one built from the
@@ -138,7 +157,8 @@ using SequencePlatform.Core;
 //   stores and a predicted layer is written on.
 // - Pool: every public virus record with stored 4-mers, as a relatives request scans. The query's own record and every record of its own
 //   species are excluded in every arm, so nothing finds itself.
-// - Arms: annotated (amino-acid 4-mers of the PATRIC CDS translations), predicted (of GenePrediction's genes), stored (the record's own
+// - Arms: annotated (amino-acid 4-mers of the PATRIC CDS translations), predicted (of GenePrediction's genes; the rule was longest-first
+//   when Check B ran, and reads the nested-gene rule since 2026-12-30, so a rerun is not the published number), stored (the record's own
 //   catalogue vector - the gap to annotated is the short-CDS caveat Check A recorded, since the backfill counts every usable CDS while
 //   PATRIC's judged genes are >= 50 aa), and rho (log rho*, the signature these records fall back to today).
 // - Measures: same-genus and same-family share among the 10 nearest; and, with the species kept, how often the predicted vector's nearest
@@ -147,12 +167,12 @@ using SequencePlatform.Core;
 //   Below either, a predicted vector is not a usable relatives signal and the experimental CVTree view is dropped.
 // Run from the repo root with SEQUENCE_PLATFORM_DB set: dotnet run scripts/platform-checks/gene_finding_check.cs [--starts] [--l41]
 // [--residue-pattern] [--homology-starts [candidates.csv]] [--start-signals] [--start-model] [--unified-starts] [--kozak-scan]
-// [--orf-finding] [--cvtree-predicted]
+// [--orf-finding [--vgas | --nested]] [--cvtree-predicted]
 const int seed = 20261211, queriesPerGenome = 250, maxUpstreamCodons = 100;
 const int startGenesPerGenome = 1000, maxCandidateUpstream = 300, contextCodons = 10, contextFlank = 40;
 const string rnafoldImage = "cat-rnafold:check";
 const double extraPerGene = 0.10;
-const string prodigalImage = "cat-prodigal:check";
+const string prodigalImage = "cat-prodigal:check", vgasImage = "cat-vgas:each";
 (string Kind, int MinBp, int MaxBp, int Count)[] strata =
 [
     ("virus", 20_000, 100_000, 20), ("virus", 5_000, 20_000, 5), ("virus", 0, 5_000, 5),
@@ -160,7 +180,7 @@ const string prodigalImage = "cat-prodigal:check";
 ];
 string[] mycoplasmaOrders = ["Mycoplasmatales", "Entomoplasmatales", "Mycoplasmoidales"];
 string[] bands = ["50-99", "100-166", "167-332", "333-499", "500+"];
-bool l41 = args.Contains("--l41");
+bool l41 = args.Contains("--l41"), againstVgas = args.Contains("--vgas"), nested = args.Contains("--nested");
 Layer[] scorers = l41 ? [Layer.Codon, Layer.Residue] : [Layer.Codon];
 
 await using var dataSource = NpgsqlDataSource.Create(ConnectionString.Resolve());
@@ -203,7 +223,7 @@ async Task<HttpResponseMessage> SendAsync(string url, string accept)
 }
 
 var genomes = new List<Genome>();
-foreach (var (accession, kind, _, codeOf, family, train) in drawn)
+foreach (var (accession, kind, _, codeOf, family, train) in drawn.Where(_ => !againstVgas && !nested))
     if (await LoadGenomeAsync(accession, kind, codeOf, family, train) is { } loaded)
     {
         genomes.Add(loaded);
@@ -1721,7 +1741,8 @@ async Task CvTreePredictedAsync()
 // inside each one being the first in-frame ATG, which --kozak-scan settled.
 async Task OrfFindingAsync()
 {
-    const int genomeCount = 200, judgedTier = 1;
+    int genomeCount = nested ? 1000 : 200;
+    const int judgedTier = 1;
     const double extraAllowed = 0.5, coveredLog10E = -1;
     string[] tierNames = ["species removed", "genus removed"];
     string[] families =
@@ -1746,26 +1767,33 @@ async Task OrfFindingAsync()
     Console.WriteLine($"  annotated genes among the candidates: {byStop / (double)annotated:P1} by stop, {exactly / (double)annotated:P1} with the same start too " +
         $"(the ceiling for everything below)");
 
-    var prodigal = new Dictionary<int, List<Cds>>();
-    foreach (int gi in loaded) prodigal[gi] = await ProdigalAsync(genomes[gi]);
+    if (nested)
+    {
+        await NestedAsync();
+        return;
+    }
+
+    var prodigal = new ConcurrentDictionary<int, List<Cds>>();
+    await Parallel.ForEachAsync(loaded, new ParallelOptions { MaxDegreeOfParallelism = 4 }, async (gi, _) => prodigal[gi] = await ProdigalAsync(genomes[gi]));
+
+    (int Found, int SameStart, int Extra) CountOf(int gi, List<Cds> genes)
+    {
+        int found = 0, sameStart = 0;
+        var first = genes.GroupBy(c => c.StopKey).ToDictionary(g => g.Key, g => g.First());
+        foreach (var t in genomes[gi].Truth)
+            if (first.TryGetValue(t.StopKey, out var p))
+            {
+                found++;
+                if (p.Equals(t)) sameStart++;
+            }
+        return (found, sameStart, genes.Count - found);
+    }
 
     (double Found, double SameStart, double Extra) Measure(List<int> list, Func<int, List<Cds>> arm)
     {
-        int real = 0, found = 0, sameStart = 0, predicted = 0;
-        foreach (int gi in list)
-        {
-            var genes = arm(gi);
-            var first = genes.GroupBy(c => c.StopKey).ToDictionary(g => g.Key, g => g.First());
-            real += genomes[gi].Truth.Count;
-            predicted += genes.Count;
-            foreach (var t in genomes[gi].Truth)
-                if (first.TryGetValue(t.StopKey, out var p))
-                {
-                    found++;
-                    if (p.Equals(t)) sameStart++;
-                }
-        }
-        return (found / (double)Math.Max(1, real), sameStart / (double)Math.Max(1, real), (predicted - found) / (double)Math.Max(1, real));
+        var counts = list.Select(gi => CountOf(gi, arm(gi))).ToList();
+        double real = Math.Max(1, list.Sum(gi => genomes[gi].Truth.Count));
+        return (counts.Sum(c => c.Found) / real, counts.Sum(c => c.SameStart) / real, counts.Sum(c => c.Extra) / real);
     }
 
     // The smallest length that keeps the extra predictions within the rule on the training genomes.
@@ -1800,6 +1828,224 @@ async Task OrfFindingAsync()
     Row($">= {lengthCut} codons", gi => [.. candidates[gi].Where(c => (c.End - c.Start) / 3 >= lengthCut)]);
     Row("greedy, no overlap", gi => Greedy(candidates[gi]));
     Row("Prodigal", gi => prodigal[gi]);
+    if (againstVgas)
+    {
+        await AgainstVgasAsync();
+        return;
+    }
+
+    async Task NestedAsync()
+    {
+        static int Len(Cds c) => c.End - c.Start;
+        static int Over(Cds a, Cds b) => a.Record != b.Record ? 0 : Math.Max(0, Math.Min(a.End, b.End) - Math.Max(a.Start, b.Start));
+        static string TaxonOf(string accession) => accession[..accession.IndexOf('.')];
+        static bool Has(List<Cds> list, Cds c) => list.Any(x => x.StopKey == c.StopKey);
+
+        var used = loaded.Take(200).ToList();
+        var seen = used.Select(gi => TaxonOf(genomes[gi].Accession)).ToHashSet();
+        var fresh = loaded.Skip(200).Where(gi => genomes[gi].Truth.Count > 0 && seen.Add(TaxonOf(genomes[gi].Accession))).ToList();
+        var fit = used.Concat(fresh.Where((_, n) => n % 3 == 0)).ToList();
+        var confirm = fresh.Where((_, n) => n % 3 != 0).ToList();
+        Console.WriteLine($"\nfit {fit.Count} genomes, {fit.Sum(gi => genomes[gi].Truth.Count):N0} genes; confirm {confirm.Count} genomes, " +
+            $"{confirm.Sum(gi => genomes[gi].Truth.Count):N0} genes, {confirm.Select(gi => genomes[gi].Family).Distinct().Count()} families");
+
+        // Longest first. An ORF across from a kept gene may not overlap it; one a kept gene buries by more than `same` of it is kept only as
+        // that gene's first `each` nested genes, within `near` nt of its start and of `min` aa or more (near -1: never).
+        List<Cds> Keep(int gi, double same, int near, int min, int each)
+        {
+            var kept = new List<Cds>();
+            var under = new Dictionary<Cds, int>();
+            foreach (var c in candidates[gi].OrderByDescending(Len))
+            {
+                if (kept.Any(k => k.Reverse != c.Reverse && Over(k, c) > 0)) continue;
+                var hosts = kept.Where(k => Over(k, c) > same * Math.Min(Len(k), Len(c))).ToList();
+                if (hosts.Count > 0)
+                {
+                    var host = hosts.MaxBy(k => Over(k, c));
+                    int apart = Math.Abs(c.Reverse ? host.End - c.End : c.Start - host.Start);
+                    if (apart > near || Len(c) / 3 - 1 < min || under.GetValueOrDefault(host) >= each) continue;
+                    under[host] = under.GetValueOrDefault(host) + 1;
+                }
+                kept.Add(c);
+            }
+            return kept;
+        }
+
+        double budget = Measure(fit, gi => Greedy(candidates[gi])).Extra;
+        var configs = (from same in new[] { 0.5, 0.75, 0.85, 0.9, 0.95 }
+                       from near in new[] { -1, 30, 60, 100, 200, 400, int.MaxValue }
+                       from min in new[] { 50, 75, 100, 125, 150 }
+                       from each in new[] { 1, int.MaxValue }
+                       where near >= 0 || (min == 50 && each == 1)
+                       select (same, near, min, each)).ToList();
+        var scored = configs.AsParallel().AsOrdered().Select(c => (Config: c, M: Measure(fit, gi => Keep(gi, c.same, c.near, c.min, c.each)))).ToList();
+        Console.WriteLine($"{configs.Count} settings; the longest-first rule's extra per gene on the fitting genomes is {budget:F3}, which is the budget");
+        foreach (double b in new[] { 0.6, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0 })
+        {
+            var within = scored.Where(s => s.M.Extra <= b * budget).OrderByDescending(s => s.M.Found).ThenBy(s => s.M.Extra).ToList();
+            if (within.Count == 0)
+            {
+                Console.WriteLine($"  fit, extra <= {b * budget:F2}: no setting stays within it");
+                continue;
+            }
+            var best = within[0];
+            Console.WriteLine($"  fit, extra <= {b * budget:F2}: found {best.M.Found:P1}, extra {best.M.Extra:F2}  (share {best.Config.same}, within {best.Config.near} nt, >= {best.Config.min} aa, {best.Config.each} per host)");
+        }
+        var chosen = scored.Where(s => s.M.Extra <= budget).OrderByDescending(s => s.M.Found).ThenBy(s => s.M.Extra).First().Config;
+
+        var now = loaded.ToDictionary(gi => gi, gi => Greedy(candidates[gi]));
+        var strand = loaded.ToDictionary(gi => gi, gi => Keep(gi, 0.5, -1, 50, 1));
+        var byGrid = loaded.ToDictionary(gi => gi, gi => Keep(gi, chosen.same, chosen.near, chosen.min, chosen.each));
+        var shipped = loaded.ToDictionary(gi => gi, gi => genomes[gi].Records.SelectMany(r =>
+            GenePrediction.Genes(r.Value, genomes[gi].CodeOf[r.Key]).Select(c => new Cds(r.Key, c.Start, c.End, c.Reverse))).ToList());
+        int differ = loaded.Count(gi => !shipped[gi].Select(c => c.StopKey).Order().SequenceEqual(byGrid[gi].Select(c => c.StopKey).Order()));
+        Console.WriteLine($"chosen on the fitting genomes: share {chosen.same}, within {chosen.near} nt, >= {chosen.min} aa, {chosen.each} per host; " +
+            $"GenePrediction.Genes calls different genes from it in {differ} of {loaded.Count} genomes");
+
+        var vgas = await VgasAsync(confirm, []);
+        string Line(List<int> list, Dictionary<int, List<Cds>> arm)
+        {
+            var (f, st, e) = Measure(list, gi => arm[gi]);
+            return $"{f,7:P1} {st,7:P1} {e,6:F3} {RightGeneFirst(list, gi => arm[gi]),7:P1}";
+        }
+        Console.WriteLine($"\n== found, same start, extra per gene, right gene first ==");
+        foreach (var (set, list) in new[] { ("fit", fit), ("confirm", confirm) })
+        {
+            Console.WriteLine($"  {set,-8} longest first    {Line(list, now)}");
+            Console.WriteLine($"  {set,-8} strand rule only {Line(list, strand)}");
+            Console.WriteLine($"  {set,-8} GenePrediction   {Line(list, shipped)}");
+            if (set == "confirm") Console.WriteLine($"  {set,-8} Vgas             {Line(list, vgas)}");
+        }
+
+        Console.WriteLine("\n== Confirming genomes, GenePrediction minus the other, 95% interval ==");
+        Paired("longest first", confirm, shipped, now);
+        Paired("Vgas", confirm, shipped, vgas);
+        Console.WriteLine("\n== Confirming genomes, strand rule only minus longest first ==");
+        Paired("longest first", confirm, strand, now);
+
+        var genus = new Dictionary<string, string>();
+        await using (var command = dataSource.CreateCommand("select s.accession, coalesce(min(r.tax_genus), '') from sequence_source s join sequence_record r on r.source_id = s.id where s.accession = any($1) group by s.accession"))
+        {
+            command.Parameters.AddWithValue(loaded.Select(gi => genomes[gi].Accession).ToArray());
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) genus[reader.GetString(0)] = reader.GetString(1);
+        }
+        var fitGenera = fit.Select(gi => genus.GetValueOrDefault(genomes[gi].Accession, "")).ToHashSet();
+        var sets = new[]
+        {
+            ("genus not among the fitting genomes' genera", confirm.Where(gi => genus.GetValueOrDefault(genomes[gi].Accession, "") is { Length: > 0 } g && !fitGenera.Contains(g)).ToList()),
+            ("without Solemoviridae, the family that gains most", confirm.Where(gi => genomes[gi].Family != "Solemoviridae").ToList()),
+        };
+        foreach (var (name, list) in sets)
+        {
+            Console.WriteLine($"\n== Confirming genomes, {name}: {list.Count} genomes, {list.Sum(gi => genomes[gi].Truth.Count):N0} genes; GenePrediction minus longest first ==");
+            Paired("longest first", list, shipped, now);
+        }
+
+        // Each family judged by the settings that find most within the longest-first rule's extra on every other family.
+        var all = fit.Concat(confirm).ToList();
+        var counts = configs.AsParallel().AsOrdered().Select(c => all.Select(gi => CountOf(gi, Keep(gi, c.same, c.near, c.min, c.each))).ToArray()).ToArray();
+        var before = all.Select(gi => CountOf(gi, now[gi])).ToArray();
+        var leftOut = new Dictionary<int, List<Cds>>();
+        var picks = new List<string>();
+        foreach (var family in all.Select(gi => genomes[gi].Family).Distinct())
+        {
+            var others = Enumerable.Range(0, all.Count).Where(n => genomes[all[n]].Family != family).ToArray();
+            int allowed = others.Sum(n => before[n].Extra);
+            var pick = configs[Enumerable.Range(0, configs.Count).Where(k => others.Sum(n => counts[k][n].Extra) <= allowed)
+                .OrderByDescending(k => others.Sum(n => counts[k][n].Found)).ThenBy(k => others.Sum(n => counts[k][n].Extra)).First()];
+            picks.Add($"share {pick.same}, {pick.near} nt, {pick.min} aa, {pick.each} per host");
+            foreach (int gi in all.Where(gi => genomes[gi].Family == family)) leftOut[gi] = Keep(gi, pick.same, pick.near, pick.min, pick.each);
+        }
+        Console.WriteLine($"\n== Leave one family out: {all.Count} genomes, {all.Sum(gi => genomes[gi].Truth.Count):N0} genes, settings picked on the others ==\n  " +
+            string.Join("; ", picks.GroupBy(p => p).Select(g => $"{g.Key} x{g.Count()}")));
+        Paired("longest first", all, leftOut, now);
+        foreach (var g in all.GroupBy(gi => genomes[gi].Family).OrderBy(g => g.Key))
+        {
+            int p = g.Sum(gi => CountOf(gi, now[gi]).Found), q = g.Sum(gi => CountOf(gi, leftOut[gi]).Found);
+            int pe = g.Sum(gi => CountOf(gi, now[gi]).Extra), qe = g.Sum(gi => CountOf(gi, leftOut[gi]).Extra);
+            Console.WriteLine($"  {g.Key,-18} {g.Count(),3} genomes {g.Sum(gi => genomes[gi].Truth.Count),4} genes: found {p,4} -> {q,4}, extra {pe,3} -> {qe,3}");
+        }
+
+        // What the genes gained on the confirming genomes are called by BV-BRC.
+        var gained = confirm.SelectMany(gi => genomes[gi].Truth.Where(t => !Has(now[gi], t) && Has(shipped[gi], t)).Select(t => (gi, t))).ToList();
+        var names = new ConcurrentBag<string>();
+        await Parallel.ForEachAsync(gained.GroupBy(x => x.gi), new ParallelOptions { MaxDegreeOfParallelism = 6 }, async (g, _) =>
+        {
+            using var response = await SendAsync($"https://www.bv-brc.org/api/genome_feature/?and(eq(genome_id,{genomes[g.Key].Accession}),eq(feature_type,CDS),eq(annotation,PATRIC))&select(accession,start,end,product)&limit(1000)", "application/json");
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            foreach (var (_, t) in g)
+                foreach (var f in document.RootElement.EnumerateArray().Where(f => f.GetProperty("start").GetInt32() - 1 == t.Start && f.GetProperty("end").GetInt32() == t.End))
+                    names.Add($"{genomes[g.Key].Family}: {(f.TryGetProperty("product", out var product) ? product.GetString() : "?")}");
+        });
+        Console.WriteLine($"\n== The {gained.Count} annotated genes GenePrediction finds on the confirming genomes and longest-first does not ==");
+        foreach (var g in names.GroupBy(n => n).OrderBy(g => g.Key)) Console.WriteLine($"  {g.Count(),3} {g.Key}");
+    }
+
+    async Task AgainstVgasAsync()
+    {
+        string[][] optionSets = [[], ["-s"], ["-o"], ["-s", "-o"]];
+        var arms = new List<(string Name, Dictionary<int, List<Cds>> Genes, double Extra, double First)>();
+        foreach (var options in optionSets)
+        {
+            string name = "Vgas" + string.Concat(options.Select(o => " " + o));
+            var genes = await VgasAsync(loaded, options);
+            Row(name, gi => genes[gi]);
+            arms.Add((name, genes, Measure(train, gi => genes[gi]).Extra, RightGeneFirst(train, gi => genes[gi])));
+        }
+        Console.WriteLine("\nOn the training genomes: " + string.Join("; ", arms.Select(a => $"{a.Name} {a.First:P1} right gene first, {a.Extra:F2} extra")));
+        var inBudget = arms.Where(a => a.Extra <= extraAllowed).ToList();
+        var judgedArm = inBudget.Count > 0 ? inBudget.MaxBy(a => a.First) : arms.MinBy(a => a.Extra);
+        Console.WriteLine($"Judged: {judgedArm.Name}");
+
+        var ours = loaded.ToDictionary(gi => gi, gi => Greedy(candidates[gi]));
+        int shared = 0, sharedStart = 0;
+        foreach (int gi in loaded)
+        {
+            var byStop = ours[gi].ToDictionary(c => c.StopKey);
+            foreach (var c in judgedArm.Genes[gi])
+                if (byStop.TryGetValue(c.StopKey, out var own))
+                {
+                    shared++;
+                    if (own == c) sharedStart++;
+                }
+        }
+        Console.WriteLine($"Genes both call: {shared:N0} of our {ours.Values.Sum(g => g.Count):N0} and its {judgedArm.Genes.Values.Sum(g => g.Count):N0}; same start in {sharedStart:N0}");
+        foreach (var (set, list) in new[] { ("test genomes", test), ("all genomes", loaded) })
+        {
+            Console.WriteLine($"\n== Greedy minus the other finder, {set} ({list.Count} genomes, {list.Sum(gi => genomes[gi].Truth.Count):N0} genes), 95% interval ==");
+            Paired(judgedArm.Name, list, ours, judgedArm.Genes);
+            Paired("Prodigal", list, ours, loaded.ToDictionary(gi => gi, gi => prodigal[gi]));
+        }
+    }
+
+    void Paired(string name, List<int> list, Dictionary<int, List<Cds>> ours, Dictionary<int, List<Cds>> theirs)
+    {
+        const int resamples = 10_000;
+        double[][] PerGenome(Dictionary<int, List<Cds>> genes)
+        {
+            var first = RightGenesFirst(list, gi => genes[gi]);
+            return [.. list.Select(gi =>
+            {
+                var (found, sameStart, extra) = CountOf(gi, genes[gi]);
+                return new double[] { found, sameStart, extra, first[gi] };
+            })];
+        }
+        var a = PerGenome(ours);
+        var b = PerGenome(theirs);
+        var real = list.Select(gi => genomes[gi].Truth.Count).ToArray();
+        string[] measures = ["found", "same start", "extra per gene", "right gene first"];
+        var resampler = new Random(seed);
+        var draws = Enumerable.Range(0, resamples).Select(_ => Enumerable.Range(0, list.Count).Select(_ => resampler.Next(list.Count)).ToArray()).ToArray();
+        for (int m = 0; m < measures.Length; m++)
+        {
+            double Difference(IEnumerable<int> of) => of.Sum(n => a[n][m] - b[n][m]) / Math.Max(1, of.Sum(n => real[n]));
+            var sorted = draws.Select(d => Difference(d)).Order().ToArray();
+            double low = sorted[(int)(0.025 * resamples)], high = sorted[(int)(0.975 * resamples)];
+            Console.WriteLine($"  against {name,-12} {measures[m],-17} {a.Sum(g => g[m]) / real.Sum(),7:F3} vs {b.Sum(g => g[m]) / real.Sum(),7:F3}  " +
+                $"{Difference(Enumerable.Range(0, list.Count)),7:+0.000;-0.000} ({low:+0.000;-0.000} to {high:+0.000;-0.000}){(low <= 0 && high >= 0 ? "  tie" : "")}");
+        }
+    }
 
     var homology = await HomologyForOrfsAsync(candidates, loaded, tierNames.Length);
     Console.WriteLine($"\n== The same, by a catalogue hit at E <= {Math.Pow(10, coveredLog10E):G2} ==");
@@ -1823,11 +2069,17 @@ async Task OrfFindingAsync()
 
 // Right gene first, as every other check here measures it: each annotated protein against the arm's predicted genes of every test genome,
 // its own gene being whichever prediction carries its stop.
-double RightGeneFirst(List<int> list, Func<int, List<Cds>> arm)
+double RightGeneFirst(List<int> list, Func<int, List<Cds>> arm) =>
+    RightGenesFirst(list, arm).Values.Sum() / (double)Math.Max(1, list.Sum(gi => genomes[gi].Truth.Count));
+
+// The same, as the number of such proteins per genome.
+Dictionary<int, int> RightGenesFirst(List<int> list, Func<int, List<Cds>> arm)
 {
     var pool = Pool.Of(list.Select(gi => (gi, arm(gi).Select(c => (c, c.GeneOf(genomes[gi].Records[c.Record]), genomes[gi].CodeOf[c.Record])))), Layer.Residue);
-    int first = 0, total = 0;
+    var firsts = new Dictionary<int, int>();
     foreach (int gi in list)
+    {
+        firsts[gi] = 0;
         foreach (var t in genomes[gi].Truth)
         {
             string code = genomes[gi].CodeOf[t.Record];
@@ -1835,10 +2087,10 @@ double RightGeneFirst(List<int> list, Func<int, List<Cds>> arm)
             var query = new Query(gi, t, ZCurveCodonProfile.QueryFromProtein(protein, geneticCode: code),
                 ZCurveResidueProfile.QueryFromProtein(protein, geneticCode: code), protein.Length);
             var others = pool.OtherScores(query, out double own, out bool ownIsCandidate);
-            total++;
-            if (ownIsCandidate && Beats(own, others, tied: false)) first++;
+            if (ownIsCandidate && Beats(own, others, tied: false)) firsts[gi]++;
         }
-    return first / (double)Math.Max(1, total);
+    }
+    return firsts;
 }
 
 // Every ORF of >= 50 aa on both strands and in every frame, as a gene would be read: from its first in-frame ATG after the previous
@@ -2009,6 +2261,7 @@ async Task<List<int>> LoadEukaryoticVirusesAsync(string[] families, int count)
         "select s.accession, array_agg(r.record_id), min(coalesce(r.tax_family, '')) from sequence_source s join sequence_record r on r.source_id = s.id " +
         "where s.provider = 'BV-BRC' and s.owner_id is null and r.kind = 'virus' and r.tax_family = any($1) " +
         "group by s.id, s.accession having bool_and(exists (select 1 from gene_profile_codon g where g.sequence_id = r.id)) " +
+        "and not bool_or(exists (select 1 from gene_name n where n.sequence_id = r.id and n.source = 'predicted')) " +
         "order by md5(s.accession || $2) limit $3"))
     {
         command.Parameters.AddWithValue(families);
@@ -2019,13 +2272,15 @@ async Task<List<int>> LoadEukaryoticVirusesAsync(string[] families, int count)
             picked.Add((reader.GetString(0), reader.GetFieldValue<string[]>(1).ToDictionary(r => r, _ => ZCurveGeneProfile.standardCode, StringComparer.Ordinal), reader.GetString(2)));
     }
     var added = new List<int>();
-    foreach (var (accession, codeOf, family) in picked)
-        if (await LoadGenomeAsync(accession, "virus", codeOf, family, train: false) is { } genome)
-        {
-            genomes.Add(genome);
-            added.Add(genomes.Count - 1);
-            Console.WriteLine($"  eukaryotic virus {accession,-14} {family,-18} {genome.Bases,8:N0} bp {genome.Truth.Count,4} genes");
-        }
+    var downloads = new Genome?[picked.Count];
+    await Parallel.ForAsync(0, picked.Count, new ParallelOptions { MaxDegreeOfParallelism = 6 }, async (n, _) =>
+        downloads[n] = await LoadGenomeAsync(picked[n].Accession, "virus", picked[n].CodeOf, picked[n].Family, train: false));
+    foreach (var genome in downloads.OfType<Genome>())
+    {
+        genomes.Add(genome);
+        added.Add(genomes.Count - 1);
+        Console.WriteLine($"  eukaryotic virus {genome.Accession,-14} {genome.Family,-18} {genome.Bases,8:N0} bp {genome.Truth.Count,4} genes");
+    }
     return added;
 }
 
@@ -2518,6 +2773,60 @@ async Task<List<Cds>> ProdigalAsync(Genome genome)
     }
     if (genes.Count == 0 && genome.Truth.Count >= 10) throw new InvalidOperationException($"Prodigal gave no usable gene on {genome.Accession}: read its GFF.");
     Console.WriteLine($"  {genome.Accession,-16} {(anonymous ? "meta" : "single"),-6} {genes.Count,6:N0} genes");
+    return genes;
+}
+
+// Vgas's genes of >= 50 aa per genome, every record in one throwaway container that runs them one by one.
+async Task<Dictionary<int, List<Cds>>> VgasAsync(List<int> list, string[] options)
+{
+    var records = list.SelectMany(gi => genomes[gi].Records.Select(r => (Genome: gi, Id: r.Key, Bases: r.Value))).ToList();
+    var start = new ProcessStartInfo("docker", ["run", "--rm", "-i", "--network", "none", "--read-only", "--tmpfs", "/tmp", vgasImage, .. options])
+    {
+        RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
+        StandardInputEncoding = new UTF8Encoding(false),
+    };
+    using var process = Process.Start(start)!;
+    process.StandardInput.NewLine = "\n";
+    var output = process.StandardOutput.ReadToEndAsync();
+    var errors = process.StandardError.ReadToEndAsync();
+    foreach (var (_, id, bases) in records)
+    {
+        await process.StandardInput.WriteLineAsync(">" + id);
+        for (int i = 0; i < bases.Length; i += 80) await process.StandardInput.WriteLineAsync(bases.AsMemory(i, Math.Min(80, bases.Length - i)));
+    }
+    process.StandardInput.Close();
+    await process.WaitForExitAsync();
+    if (process.ExitCode != 0) throw new InvalidOperationException($"Vgas failed: {await errors}");
+
+    var genes = list.ToDictionary(gi => gi, _ => new List<Cds>());
+    int answered = 0, silent = 0, silentWithTruth = 0, noStop = 0, misframed = 0;
+    var messages = new Dictionary<string, int>();
+    var at = records[0];
+    foreach (var line in (await output).Split('\n', StringSplitOptions.RemoveEmptyEntries))
+    {
+        var fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (line[0] == '>')
+        {
+            at = records[int.Parse(fields[0][1..], CultureInfo.InvariantCulture) - 1];
+            answered++;
+            if (fields[1] == "0") continue;
+            silent++;
+            if (genomes[at.Genome].Truth.Any(t => t.Record == at.Id)) silentWithTruth++;
+        }
+        else if (line[0] == '#') messages[line.Trim()] = messages.GetValueOrDefault(line.Trim()) + 1;
+        else
+        {
+            var cds = new Cds(at.Id, int.Parse(fields[1], CultureInfo.InvariantCulture) - 1, int.Parse(fields[2], CultureInfo.InvariantCulture), fields[3] == "-");
+            if ((cds.End - cds.Start) % 3 != 0) { misframed++; continue; }
+            string gene = cds.GeneOf(at.Bases), code = genomes[at.Genome].CodeOf[at.Id];
+            if (!CodonTable.IsStop(gene, gene.Length - 3, code)) noStop++;
+            if (ZCurveGeneProfile.Translate(gene, code).Length >= ZCurveGeneProfile.MinResidues) genes[at.Genome].Add(cds);
+        }
+    }
+    if (answered != records.Count) throw new InvalidOperationException($"Vgas answered for {answered} of {records.Count} records: {await errors}");
+    Console.WriteLine($"  Vgas [{string.Join(' ', options)}]: {records.Count} records, {genes.Values.Sum(g => g.Count):N0} genes; no answer for {silent} " +
+        $"({silentWithTruth} with annotated genes); {noStop} without a stop codon, {misframed} not a multiple of 3");
+    foreach (var (message, count) in messages.OrderByDescending(m => m.Value).Take(4)) Console.WriteLine($"    {count} x {message}");
     return genes;
 }
 

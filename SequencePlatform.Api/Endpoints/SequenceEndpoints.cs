@@ -47,13 +47,16 @@ namespace SequencePlatform.Api
                 .WithDescription("The body is the file: text/x-fasta (one or more records), application/x-genbank (a GenBank flat file, plain " +
                     "or gzip, one or more records: each record's CDS features become its gene layer) or application/x-zcwp (the 500 bp level, " +
                     "with lengthBp). Metadata goes in the query string. Each record is profiled as it is read and only its profile, hashes, " +
-                    "counts, gene layer and metadata are stored, never the DNA. predict=true asks for each record's genes to be read from its " +
-                    "bases instead (FASTA and kind=virus only, up to 100,000 bases a record): a prediction measured on eukaryote-infecting RNA " +
-                    "viruses, so the caller decides whether it applies. 201 with the new records; Location is the first one.")
+                    "counts, gene layer and metadata are stored, never the DNA. A FASTA file has no annotation, so for viruses, bacteria, archaea and " +
+                    "plasmids each record's genes are predicted from its bases: by Prodigal, or by orf-rule for the eukaryote-infecting RNA virus " +
+                    "families, recognised by taxid. finder=orf-rule or finder=prodigal chooses, predict=false leaves the genes out, and " +
+                    "predict=true refuses the upload where they can't be predicted. Every record of a bacterial or archaeal file is read as " +
+                    "one genome. 201 with the new records; Location is the first one.")
                 .Accepts<Stream>(RequestBody.FastaContentType, RequestBody.GenBankContentType, RequestBody.ProfileContentType)
                 .ProducesProblem(StatusCodes.Status400BadRequest)
                 .ProducesProblem(StatusCodes.Status413PayloadTooLarge)
-                .ProducesProblem(StatusCodes.Status415UnsupportedMediaType);
+                .ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
+                .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
             sequences.MapPost("/{id:long}/genes", SequenceUpload.AddGenesAsync)
                 .WithName("AddUploadGenes")

@@ -30,11 +30,12 @@ namespace SequencePlatform.Api
     /// -(x + y), equal to Hydropathy), "peak" (viruses: the most water-repelling window's -(x + y)) or "model" (eukaryotes: weights on
     /// the whole 27-number profile, membrane-like from 0).</param>
     /// <param name="NameSource">Where the layer comes from (<see cref="GeneNames"/>): "bvbrc", "ncbi" or "upload" for a provider's
-    /// annotation, "predicted" for genes read from the bases alone because no provider annotates any (<see cref="GenePrediction"/>), which
+    /// annotation, "predicted" for genes read from the bases alone because no provider annotates any (<see cref="GeneFinder"/>), which
     /// is a prediction and not an annotation. Absent for a record whose names aren't stored.</param>
+    /// <param name="Finder">The tool that read a predicted layer: "prodigal" or "orf-rule"; absent for an annotated one.</param>
     public sealed record GeneListResponse(long Id, int GeneCount, int WindowCount, IReadOnlyList<SignatureValueResponse> MeanWindow,
         IReadOnlyList<GeneResponse> Genes, IReadOnlyList<string> Sequences, double? MembraneLikeCut = null, string? MembraneRule = null,
-        string? NameSource = null);
+        string? NameSource = null, string? Finder = null);
 
     /// <summary>One gene's stored windows, from which its Z-curve over codon positions 1 and 2 can be redrawn without any bases.</summary>
     /// <param name="WindowPositions">Codon positions 1 and 2 per window.</param>

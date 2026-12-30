@@ -107,7 +107,7 @@ namespace SequencePlatform.Ingest
 
                 var usable = RecordGeneLayer.Usable((onRecord.GetValueOrDefault(recordId) ?? new List<BvBrcCds>()).Select(GeneBackfill.Placed), sequence.Length);
                 var coding = usable.Select(c => (0, c.Start, c.End, c.Reverse, ZCurveGeneProfile.CodingSequence(sequence, c.Start, c.End, c.Reverse))).ToList();
-                var (residues, difference) = InStoredOrder(codon.GetValueOrDefault(record.SequenceId) ?? [], coding, GeneBackfill.GeneticCodeOf(record.TaxOrder));
+                var (residues, difference) = InStoredOrder(codon.GetValueOrDefault(record.SequenceId) ?? [], coding, GeneFinder.GeneticCodeOf(record.TaxOrder));
                 results.Add(residues is null
                     ? new(record.SequenceId, GeneResiduePass.GenesDiffer, difference, null)
                     : new(record.SequenceId, GeneResiduePass.Done, null, residues));

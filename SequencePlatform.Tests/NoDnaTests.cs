@@ -214,6 +214,35 @@ namespace SequencePlatform.Tests
             AssertNoTempFiles();
         }
 
+        // 2026-12-30: a FASTA upload's genes are read by Prodigal, a program of its own. The genome is 121 kbp, so Prodigal trains on it,
+        // the mode that by itself would copy its input to a file.
+        [Test]
+        public async Task AMarkedUploadReadByProdigalLeavesNoTraceEither()
+        {
+            using var container = new ProdigalContainer();
+            using var withProdigal = ApiHost.Create(RecordStore.MethodVersion, logs, prodigal: container.Runner);
+            var (_, client) = await withProdigal.NewClientAsync("alice");
+            var marker = ProteinSearchTests.RandomGene(markerLength, seed: 4409);
+            var genome = Generator.GetRandomDNA(60_000, seed: 4410) + marker + Generator.GetRandomDNA(60_000, seed: 4411);
+
+            foreach (var kind in new[] { "bacterium", "virus" })
+            {
+                var upload = await client.PostAsync($"/api/sequences?kind={kind}&predict=true", Fasta($">marked\n{Wrap(genome, 60)}\n"));
+                Assert.That(upload.StatusCode, Is.EqualTo(HttpStatusCode.Created), await upload.Content.ReadAsStringAsync());
+                var predicted = (await upload.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0].GetProperty("predicted");
+                Assert.That(predicted.GetProperty("finder").GetString(), Is.EqualTo(GeneFinder.Prodigal));
+                Assert.That(predicted.GetProperty("genes").GetInt32(), Is.GreaterThan(0), $"Prodigal read the {kind}");
+            }
+
+            var pieces = Pieces(marker);
+            Assert.That(await ColumnsHoldingAsync(pieces), Is.Empty, "columns holding a piece of the marker");
+            Assert.That(logs.Entries.Where(e => Holds(e, pieces)), Is.Empty, "log entries holding a piece of the marker");
+            var files = container.FilesWritten();
+            Assert.That(files, Has.Count.EqualTo(1), "the trained model, and no copy of the input");
+            Assert.That(Holds(files[0].Text, pieces), Is.False, "the model holds a piece of the marker");
+            AssertNoTempFiles();
+        }
+
         [Test]
         public async Task AMarkedProteinLeavesNoTraceInTheDatabaseTheLogsOrTheTempDirectory()
         {

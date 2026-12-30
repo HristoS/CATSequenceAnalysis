@@ -1,9 +1,9 @@
-import { get, send } from "./api.js";
+import { forgetGenes, get, loadGenes, send } from "./api.js";
 import { genBankAccept, genBankType, genesSummary } from "./upload.js";
 import { ZCurvePath } from "./zcurve3d.js";
-import { GeneLayerSignature, GeneNeighbours, GeneView, GenesPanel, geneLabel } from "./genes.js";
+import { GeneLayerSignature, GeneNeighbours, GeneView, GenesPanel, geneLabel, isPredicted } from "./genes.js";
 import { compareHref } from "./compare.js";
-import { Help, Message, PageHeader, PanelBar, PlotCaption, PlotPair, Segmented, Workspace, usePlotSettings, formatBp, formatGc, helpText, html, useEffect, useState } from "./html.js";
+import { Help, HowTo, Message, PageHeader, PanelBar, PlotCaption, PlotPair, Segmented, Workspace, usePlotSettings, formatBp, formatGc, helpText, html, useEffect, useState } from "./html.js";
 
 const lineageRanks = ["superkingdom", "realm", "kingdom", "phylum", "class", "order", "family", "genus", "species"];
 
@@ -189,6 +189,17 @@ function AddGenes({ id, onAdded }) {
     </form>`;
 }
 
+// Predicted genes of an owned upload can still give way to an annotation; a layer that came from a file can't be replaced here.
+function ReplacePredictedGenes({ id, onAdded }) {
+  const [predicted, setPredicted] = useState(false);
+  useEffect(() => {
+    let live = true;
+    loadGenes(id).then(list => { if (live) setPredicted(isPredicted(list)); }).catch(() => {});
+    return () => { live = false; };
+  }, [id]);
+  return predicted && html`<${HowTo} title="Replace these with annotated genes"><${AddGenes} id=${id} onAdded=${onAdded} /><//>`;
+}
+
 export function RecordPage({ id }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState(null);
@@ -203,6 +214,7 @@ export function RecordPage({ id }) {
   const hostGuess = kind === "virus" ? findings.find(f => f.experiment === "e2b-phage-host") : null;
   const misplaced = kind === "bacterium" || kind === "archaeon" ? findings.find(f => f.experiment === "e1b-outliers-cvtree") : null;
 
+  const genesAdded = () => { forgetGenes(id); setGene(null); setLoaded(n => n + 1); };
   if (error) return html`<${Message} error>${error}<//>`;
   if (!detail) return html`<${Message}>Loading…<//>`;
   const s = detail.sequence;
@@ -232,7 +244,8 @@ export function RecordPage({ id }) {
     : html`<${PlotCaption} title="Gene" /><div class="zpath empty">Click a gene in the list to draw its Z-curve here and mark it on the path.</div>`;
   const genesList = html`<section class="panel"><${PanelBar} title="Genes"
       help="The genes stored for this record (50 aa and up), each as Z-curve windows over codon positions 1 and 2: 27 numbers per window." />
-    <${GenesPanel} id=${s.id} selected=${gene?.index ?? null} onSelect=${setGene} /></section>
+    <${GenesPanel} id=${s.id} selected=${gene?.index ?? null} onSelect=${setGene} />
+    ${detail.owned && detail.sequenceSha256 && html`<${ReplacePredictedGenes} id=${s.id} onAdded=${genesAdded} />`}</section>
     ${gene && html`<${GeneNeighbours} key=${`${s.id}-${gene.index}`} id=${s.id} index=${gene.index} predicted=${!!gene.predicted} />`}`;
 
   return html`<${PageHeader} title=${s.name || s.recordId} lede=${lede} actions=${actions} />
@@ -253,15 +266,15 @@ export function RecordPage({ id }) {
         <${MisplacedHint} finding=${misplaced} /></section>`}
     </div>
     ${hasGenes
-      ? html`<${Workspace} list=${genesList} views=${html`<${PlotPair} toolbar=${plots.toolbar} left=${pathSlot || geneSlot} right=${pathSlot ? geneSlot : null} />`} />`
+      ? html`<${Workspace} key=${`${s.id}-${loaded}`} list=${genesList} views=${html`<${PlotPair} toolbar=${plots.toolbar} left=${pathSlot || geneSlot} right=${pathSlot ? geneSlot : null} />`} />`
       : html`${pathSlot && html`<${PlotPair} title="Z-curve path" toolbar=${plots.toolbar} left=${pathSlot} />`}
         ${(eukaryote || detail.owned) && html`<section class="panel"><${PanelBar} title="Genes" />
-          ${detail.owned && detail.sequenceSha256 && html`<${AddGenes} id=${s.id} onAdded=${() => setLoaded(n => n + 1)} />`}
-          <${Message}>${detail.owned ? "No genes are stored for this upload: a FASTA file carries no gene annotation. So it has no gene list, " +
-              "protein-search hits or gene pairs, and its relatives come from the dinucleotide signature. Add them from a GenBank file above, or, " +
-              "for a virus, upload it again with \"Predict genes\" to have them read from the bases."
-            : "No genes are stored for this genome: NCBI publishes no gene annotation for this assembly. Genes are read from the bases only for " +
-              "eukaryote-infecting RNA viruses, the families the rule was measured on."}<//></section>`}`}
+          ${detail.owned && detail.sequenceSha256 && html`<${AddGenes} id=${s.id} onAdded=${genesAdded} />`}
+          <${Message}>${detail.owned ? "No genes are stored for this upload: none were predicted from its bases, or prediction was left out. So it has no gene list, " +
+              "protein-search hits or gene pairs, and its relatives come from the dinucleotide signature. Add them from a GenBank file above, or " +
+              "upload the FASTA again with genes predicted."
+            : "No genes are stored for this genome: NCBI publishes no gene annotation for this assembly. Genes are predicted from the bases " +
+              "only for viruses, bacteria, archaea and plasmids."}<//></section>`}`}
     <section class="panel"><${PanelBar} title="Stored profile levels" help=${"The Z-curve profiles kept for this record, one per window " +
           "size: what searches compare. The DNA itself isn't kept."} />
         ${eukaryote && !detail.owned && html`<p class="hint">${chromosomeLevels?.status === "stored"

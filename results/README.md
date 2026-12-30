@@ -185,6 +185,50 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     viruses). A logistic ORF classifier on the 27 window means (± position 3, ln length) finds 82–84% of stops (rule 95%) and puts the
     right gene first for 64%. PATRIC is itself a prediction, so a start that disagrees with it isn't proven wrong; but a query that comes
     from some annotation loses the hit either way.
+- **Prodigal can annotate the catalogue's unannotated viruses without the bases touching a disk, in meta mode** (2026-12-30, scratch script, no CSV).
+  20 viruses drawn from the 2,544 without a gene layer (18 of them marine phages of one study): each downloaded sequence matches the stored SHA-256,
+  and none has a CDS at BV-BRC (any annotation) or in its GenBank feature table. Prodigal 2.6.3 `-p meta -c` on stdin, read-only file system and no
+  network: 42–73 genes of 50 aa and more in 19, covering 80–96% of the genome, and 1 gene in the 7 kbp record, 0.5–2.9 s each. `-p single` fails
+  there ("can't copy stdin to file") and works with a tmpfs working directory.
+- **On phages Prodigal beats Vgas by a wide margin; on other viruses the two split** (2026-12-30, scratch script run by the author, no CSV, no
+  intervals). 100 RefSeq phages and 100 other RefSeq viruses drawn at random (the others from the first 9,999 records NCBI returned; 67
+  single-stranded), genes of 50 aa and more. Found and precision go by stop and strand, exact start is a share of all annotated genes. Prodigal
+  2.6.3 `-p meta`; Vgas (2020 conda build) with its default ATG starts, and with its BLAST step (`-b`) on 30 genomes a group.
+
+  | | Annotated genes | Tool | Found | Precision | Exact start | Found, mean per genome | Precision, mean per genome |
+  |---|---|---|---|---|---|---|---|
+  | Phages, 100 | 9,233 | Prodigal | **96.4%** | **96.0%** | **87.3%** | 96.3% | 96.0% |
+  | | | Vgas | 84.1% | 87.4% | 66.3% | 82.8% | 86.2% |
+  | Phages, 30 | 2,776 | Prodigal | 95.3% | 96.7% | 85.9% | 95.6% | 97.5% |
+  | | | Vgas | 80.9% | 86.1% | 63.4% | 78.8% | 84.5% |
+  | | | Vgas `-b` | 87.0% | 86.2% | 67.5% | 86.0% | 85.1% |
+  | Other viruses, 99 | 1,613 | Prodigal | 93.4% | 63.7% | 63.1% | 95.6% | 91.9% |
+  | | | Vgas | 94.9% | 53.0% | **79.6%** | 88.8% | 85.1% |
+  | Other viruses, 30 | 93 | Prodigal | 91.4% | 90.4% | 73.1% | 96.5% | 91.5% |
+  | | | Vgas | 82.8% | 80.2% | 69.9% | 85.0% | 83.4% |
+  | | | Vgas `-b` | 87.1% | 81.8% | 74.2% | 86.8% | 83.5% |
+
+  - **Other viruses:** the pooled rows lean on a few gene-rich genomes (precision 63.7% pooled against 91.9% per genome). Prodigal finds more and
+    invents less in the average genome; Vgas gets more starts right pooled. Exact start per genome was not printed, so which tool is better on
+    starts in a typical small virus is open.
+  - **Limits:** RefSeq phage genes are often software calls, which may favour Prodigal; Vgas ran without GTG and TTG starts, which can explain part
+    of its exact-start gap on phages; its `-b` database may hold these genomes' proteins. One genome failed in Vgas and is left out of its group.
+    Nothing here measures protein search. `-b` took 2,453 s for 60 genomes, four at a time, against 56 s for 200 without it.
+- **Prodigal's trained mode runs without its input reaching a file** (2026-12-30, scratch script, no CSV). `-p single` copies a piped input to a
+  file because it reads it twice; run instead as a training run (`-t`, which writes 558 kB of parameters and no sequence) and a predicting run
+  with that model, `-c` in both, it gives the same genes with the same scores as a normal run on *E. coli* K-12 (4,318 genes), *B. subtilis* 168
+  (4,227) and *D. radiodurans* (3,136), as a non-root user on a read-only file system, about 5 s a run. Without `-c` in the training run a few
+  genes differ. `ProdigalRunner` does this.
+- **An uploaded virus can't be recognised well enough from its nearest genomes to choose its gene finder** (2026-12-30,
+  `virus_recognition_check.cs`, 2,000 stored viruses, half of them from the ORF rule's RNA virus families, the nearest 5 by log ρ\* voting).
+  Right side for 80.5% of the rule's families and 90.0% of the others with the query's own species left out, 68.9% and 83.9% with its genus left
+  out. So `GeneFinder` goes by the taxid when the platform knows it, by the uploader's choice, and otherwise takes Prodigal.
+- **The catalogue's unannotated viruses now have predicted genes** (`backfill-genes-predicted`, 2026-12-30, local database, 34.5 min at 4 at a time).
+  2,540 genomes downloaded again, none mismatched or failed: Prodigal gave 2,322 records 141,495 genes; 218 records hold no complete gene of 50 aa
+  (207 under 1,000 bases, the longest 1,828). All 2,056 records of 10 kbp and more got genes, median 1.39 per kbp (5th to 95th percentile
+  1.01–1.79). The 21 under 0.5 per kbp are mostly RNA viruses of eukaryotes with one or a few very long genes (endornaviruses, an iflavirus, *Ebola*)
+  that Prodigal read because their family is unknown or outside `GenePrediction.Families`. No annotation exists for these records, so none of the
+  calls is scored.
 - **Our own start pickers for bacteria and phages: none reaches Prodigal** (2026-12-11 to 12-22, `gene_finding_check.cs` with `--starts`,
   `--l41`, `--residue-pattern`, `--homology-starts`, `--start-signals`, `--start-model` and `--unified-starts [--chase]`; no CSV kept). The
   share of PATRIC's starts picked on half B of the 40 genomes, and of 2,832 starts confirmed by N-terminal sequencing in five genomes
@@ -323,6 +367,76 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - **Extra predictions barely hurt retrieval:** every ORF, at 5.45 extra genes per real one, still gives the best right gene first
     (95.7%), because a spurious gene rarely outscores the real one. A permissive layer retrieves better and browses worse, so how strict to
     be is a product choice, not an accuracy one.
+- **Against a gene finder made for viruses, the RNA-virus rule is about level: a baseline, not a new method** (2026-12-30,
+  `gene_finding_check.cs --orf-finding --vgas`). Vgas (Zhang et al. 2019, a Z-curve finder; the 2020 conda build) on the same 200 genomes
+  and 505 genes, BLAST off because its bundled viral proteins may include the answers. Its option set was picked on the training half
+  (the default won). Test half, 100 genomes and 232 genes:
+
+  | | Found | Right start | Extra per gene | Right gene first |
+  |---|---|---|---|---|
+  | Our rule | 93.5% | 86.6% | 0.38 | 90.9% |
+  | Vgas | 91.8% | 85.3% | 0.21 | 89.2% |
+  | Prodigal | 90.5% | 72.4% | 0.17 | 85.8% |
+
+  - **Ours minus Vgas, right gene first** (paired bootstrap over genomes, 95%): +1.7 points (+0.4 to +3.5) on the test half, about 4 genes;
+    +0.6 (−0.4 to +1.7) on all 200 genomes, a tie. Right starts tie on both. Ours makes more extra calls on both (+0.17 and +0.13 per gene).
+  - **The two make nearly the same calls:** 548 of Vgas's 556 genes are also among our 622, all 548 with the same start.
+  - **The lead over Prodigal holds with intervals:** right starts +14.2 points (+9.5 to +19.3), right gene first +5.2 (+1.5 to +9.1), on the
+    test half. Prodigal was built for prokaryotes, so this is a tool outside its purpose.
+  - **Limits:** the test half had already been used to compare our own rules, and the annotated starts may themselves follow a first-ATG
+    convention (not checked). Four genomes whose only gene layer is now a predicted one are left out of the draw; the published rows above
+    then reproduce exactly. Vgas states no licence, so it stays a measurement and does not go into the platform.
+- **A nested-gene exception lifts the RNA-virus rule from 93.0% to 98.1% of genes found, at the same extra calls** (2026-12-30,
+  `gene_finding_check.cs --orf-finding --nested`, about 13 min; no CSV kept). The genes both Vgas and our rule missed in the 200 genomes
+  were mostly nested: an ORF in another frame inside a longer gene on the same strand (a paramyxovirus's C protein, the bunyavirus NSs,
+  P0 and the movement proteins of Solemoviridae and Tombusviridae, the triple gene block), which longest-first drops for lying more than
+  half inside it, and Vgas drops by default too (with `-o` it finds them at 3.9 extra calls per gene). The new rule
+  (`GenePrediction.Genes`): an ORF on the other strand of a kept gene may not overlap it at all; one a kept gene buries is kept as that
+  gene's first nested gene when it has ≥ 75 aa and starts within 200 nt of the host's start.
+  - **Design.** The idea came from reading those 200 genomes' misses, so they are fitting data. 1,000 genomes were drawn; the 200 plus a
+    third of the 233 more taxon ids fit (433 genomes, 1,087 genes), the rest confirm (466 genomes, 1,150 genes, 31 families; a taxon id is a
+    species or a strain, so a species can sit on both sides). A grid of 305 settings, the best found within the longest-first rule's
+    extra calls on the fitting genomes (0.279) chose: more than half buried, within 200 nt, ≥ 75 aa, one per host (98.2% found at 0.274
+    there). `GenePrediction.Genes` makes the same calls as those settings in all 1,000 genomes.
+  - **Result on the 466 confirming genomes:**
+
+    | | Found | Right start | Extra per gene | Right gene first |
+    |---|---|---|---|---|
+    | Longest first (before) | 93.0% | 87.6% | 0.326 | 90.6% |
+    | Strand rule only | 93.3% | 87.8% | 0.251 | 90.9% |
+    | **Strand rule + nested genes (shipped)** | **98.1%** | **92.2%** | 0.328 | **95.5%** |
+    | Vgas | 92.8% | 87.4% | 0.201 | 90.4% |
+
+  - **Paired intervals (95%, genomes resampled), shipped minus longest first:** found +5.0 points (+3.7 to +6.4), right start +4.6
+    (+3.3 to +6.0), right gene first +4.9 (+3.6 to +6.3), extra per gene +0.002 (−0.020 to +0.024), a tie. Minus Vgas: right gene first
+    +5.0 (+3.7 to +6.5), at +0.127 (+0.101 to +0.154) more extra calls per gene.
+  - **The strand rule alone is free:** extra calls −0.075 per gene (−0.092 to −0.058) with found, right start and right gene first tied
+    (+0.3 points, +0.0 to +0.6).
+  - **Stress checks, right gene first against longest first.** Genera absent from the fitting genomes (62 genomes, 179 genes): +2.8
+    (+0.6 to +5.0), extra calls tied. Without Solemoviridae, the family that gains most: +3.1 (+2.2 to +4.0). Every family judged by
+    settings fitted on the other 31 (899 genomes, 2,237 genes): +3.1 (+2.5 to +3.8), extra calls tied (+0.008, −0.008 to +0.023); 25 of
+    the 32 families picked the same settings as the shipped ones.
+  - **Not uniform.** Extra calls rise in some families under the leave-one-out settings: Spinareoviridae 2 → 10, Caliciviridae 5 → 11,
+    Coronaviridae 122 → 156, Paramyxoviridae 31 → 39, Partitiviridae 0 → 3; they fall in Tombusviridae (69 → 61), Flaviviridae (35 → 26),
+    Arenaviridae (8 → 2). Found rises most in Solemoviridae (56 → 73 of 92), Tombusviridae (97 → 113 of 114) and Peribunyaviridae (55 → 67 of 67).
+  - **The 58 genes gained on the confirming genomes are named proteins, not noise:** 53 are called something specific by BV-BRC (C protein,
+    "nonstructural protein short", P0, movement proteins, p19, triple gene block, ORF4a/8b/9b, NS7a) and 5 "hypothetical protein".
+  - **The ceiling is now the start:** 92.2% of the confirming genes have the annotated start, against a ceiling of 92.8% (annotated
+    genes whose start is the first in-frame ATG, over all 1,000 genomes), so what is left needs more than the ORF.
+  - **Limits:** the 0.33 extra calls per gene are ORFs the annotation lacks, not shown to be false; a gene the annotation misses counts
+    against us. The genus check has 62 genomes. Settings near the chosen one were looked at once, on the confirming genomes, in a scratch
+    run that was not kept: 300 or 400 nt found the same 98.1% (extra 0.336, 0.350), 100 aa 97.3%, 100 nt 96.7%, so 200 nt and 75 aa sit at
+    the start of a plateau.
+  - **On the 329 stored layers** (`backfill-genes-predicted --again --dry-run`, 2026-12-30, 2.9 min, nothing written; these are the records
+    BV-BRC annotates none on, so there is no truth to score): 947 genes stored, 921 predicted; 33 records get more genes, 51 fewer, 245 the
+    same number. A scratch comparison that was not kept (it reproduces the 947 with the earlier rule) shows why the total falls: the new
+    rule adds 58 genes (nested, median 89 aa) and drops 84, all of them ORFs that overlap a kept gene on the other strand (median 67 aa,
+    longest 202 aa; 31 in Flaviviridae, mostly short antisense ORFs inside the one polyprotein). On the annotated genomes that strand rule
+    lost no annotated gene in any family (found +0.3 points, +0.0 to +0.6) and cut extra calls by 0.075 per gene.
+  - **Rewritten** (`backfill-genes-predicted --again --limit 1000`, 2026-12-30, 4.6 min, no genome failed): the same 921 genes and the same
+    33 / 51 / 245 split. Afterwards: `verify-genes` 1,984,188 rows in both tables, 0 mismatches (5.3 min); codon and residue rows of these
+    records 872 → 860 each; their 4-mer rows (status `predicted`) hold 921 genes and their name rows 921 slots; `check` owes the one step it
+    owed before, `cluster-genes`, now 1,008 gene rows out of bucket order (904 before: the rewritten rows were appended).
 - **How far an ORF rule could reach in eukaryotes: a fifth of the genes in a fungus or a plant, a fourteenth in an animal** (2026-12-23,
   `eukaryote_intron_share.cs`, read-only over the stored gene layer, 9 s; no CSV kept). Stage 0 of the card asking whether the predicted
   gene layer's rule can be one rule for all DNA. `GenePrediction` reads a gene as one ORF from its first in-frame ATG, so on a eukaryote it
@@ -968,6 +1082,13 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     alignment puts the right gene first for 84.4 / 82.8% of queries (a random quarter of them), the profile for 41.6 / 39.5%; on the annotated genes the profile reaches 54.9 / 55.2%,
     where alignment is right by definition. So the calls would serve an alignment search; the profile doesn't forgive their errors: where the annotated gene
     is found and we have a call, exact calls keep 98.0 / 97.9% of the answers and the others 48.2 / 41.5%.
+- **AUGUSTUS passes the 80% rule where our corrected decoder fails it, and our own eukaryotic gene finder is closed on that** (2026-12-30,
+  `augustus_check.cs` and `augustus_search_check.cs`, the latter about 6.5 min, no CSV kept). AUGUSTUS 3.6.0, DNA only, no masking, on *P. oryzae* /
+  *A. fumigatus*: exact genes 51.5 / 51.3% with the species' own settings and 50.6 / 35.1% with *Neurospora crassa*'s, against 33.2 / 35.9% for our
+  decoder as then scored (36.7 / 39.9% after the codon fix). Protein search, of what the annotated genes answer: AUGUSTUS own settings **85.7 /
+  81.6%** (pass), *Neurospora* settings 85.3 / 66.0% (no rule: it needs settings from a close species), our decoder with the relatives step
+  72.7 / 68.0% (fail). AUGUSTUS's own settings were trained on genes of these species and both fungi had been used before, so none of this is a
+  held-out result.
   - *Another call scores higher* means our call lost score, not that a false gene won: the call scores under the annotated gene in 86 / 90% of these cases (median -2.15 to
     -3.11, the winner -2.53, on *P. oryzae*), and only 16 / 15% of the winners would have beaten the annotated gene. A 20% length band adds 2 to 3 points to both kinds of genes.
   - **Why annotated genes fail too** (same follow-up; *P. oryzae* / *A. fumigatus* as targets): right gene first 54.9 / 55.2%, in the first 50 72.1 / 73.4%, never compared because of its length

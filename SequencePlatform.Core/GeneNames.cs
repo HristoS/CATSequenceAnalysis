@@ -1,4 +1,5 @@
 using Npgsql;
+using NpgsqlTypes;
 using SequenceAnalyses;
 
 namespace SequencePlatform.Core
@@ -27,8 +28,9 @@ namespace SequencePlatform.Core
         /// added to gene_name_text in sorted order, so two writers adding the same names wait on each other rather than deadlock.
         /// </summary>
         /// <param name="unmatched">Stored genes the provider's list didn't have.</param>
+        /// <param name="finder">A predicted layer only: the <see cref="GeneFinder"/> tool that read it (migration 0034).</param>
         public static async Task WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, string source,
-            IReadOnlyList<string?> names, int unmatched = 0)
+            IReadOnlyList<string?> names, int unmatched = 0, string? finder = null)
         {
             var cleaned = names.Select(Clean).ToArray();
             var distinct = cleaned.OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -48,14 +50,15 @@ namespace SequencePlatform.Core
             }
 
             await using var write = new NpgsqlCommand(
-                "insert into gene_name (sequence_id, source, names, named, unmatched) values ($1, $2, $3, $4, $5) " +
+                "insert into gene_name (sequence_id, source, names, named, unmatched, finder) values ($1, $2, $3, $4, $5, $6) " +
                 "on conflict (sequence_id) do update set source = excluded.source, names = excluded.names, named = excluded.named, " +
-                "unmatched = excluded.unmatched, checked_at = now()", connection, transaction);
+                "unmatched = excluded.unmatched, finder = excluded.finder, checked_at = now()", connection, transaction);
             write.Parameters.AddWithValue(sequenceId);
             write.Parameters.AddWithValue(source);
             write.Parameters.AddWithValue(cleaned.Select(n => n is null ? 0 : ids[n]).ToArray());
             write.Parameters.AddWithValue(cleaned.Count(n => n is not null));
             write.Parameters.AddWithValue(unmatched);
+            write.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)finder ?? DBNull.Value });
             await write.ExecuteNonQueryAsync();
         }
 
@@ -70,7 +73,15 @@ namespace SequencePlatform.Core
             return await command.ExecuteScalarAsync(cancellationToken) as string;
         }
 
-        /// <summary>The same for several records; records without stored names are left out.</summary>
+        /// <summary>The <see cref="GeneFinder"/> tool that read the record's predicted layer; null for an annotated one or none.</summary>
+        public static async Task<string?> FinderAsync(NpgsqlDataSource dataSource, long sequenceId, CancellationToken cancellationToken = default)
+        {
+            await using var command = dataSource.CreateCommand("select finder from gene_name where sequence_id = $1");
+            command.Parameters.AddWithValue(sequenceId);
+            return await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+
+        /// <summary>The same as <see cref="SourceAsync"/> for several records; records without stored names are left out.</summary>
         public static async Task<Dictionary<long, string>> SourcesAsync(NpgsqlDataSource dataSource, IReadOnlyCollection<long> ids,
             CancellationToken cancellationToken = default)
         {
