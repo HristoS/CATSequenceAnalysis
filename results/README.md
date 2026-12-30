@@ -448,6 +448,161 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - *Provenance:* the author gave the result as a hint; this run verified it independently and reproduced all five numbers to the decimal. The
     first attempt was void (124â€“185 genes differed from the independent scorer) â€” the fault was in this check's scorer, which credited nothing
     for a run of one codon, not in the decoder, whose two forms are algebraically identical; the corrected run changed no call.
+- **The price of a gene survives pooled retuning, and the splice-site models turn out not to transfer across genera** (2026-12-30,
+  `splice_join_check.cs --retune`, 2 min a batch; no CSV kept). The author lifted the ≤ 2-point rule on extra calls for this line and asked for
+  the price to be retuned on more genomes. The coding weight, gene price and site bonus were tuned under the chain score on the three longest
+  chromosomes of *P. bellae-mahoneyi*, *P. pseudocomata* and *T. semiorbis* by mean exact-gene F1 (which is what now trades exact genes against
+  junk), then applied unchanged to the genomes nobody tuned on. Decoder matched its independent scorer on every gene of every arm.
+  - **The pick does not move: coding weight 0.5, gene price 10, site bonus 3**, identical to the single-genome pick, mean F1 0.5007 in 7 grid
+    points. So the price was not an artefact of one genome, and *V. effusa*'s 14.7% of calls on no annotated gene is the accepted cost of the recall.
+  - **Arm 7 again, the cap on any model of a gene's surroundings** — the genome's own annotated splice sites in place of the transferred ones:
+
+    | exact genes | *V. effusa* | *P. oryzae* | *A. fumigatus* |
+    |---|---|---|---|
+    | as now (sites trained on *P. bellae-mahoneyi*) | 47.1% | 36.7% | 39.9% |
+    | its own annotated splice sites | 47.4% (+0.3) | 39.4% (**+2.7**) | 42.6% (**+2.7**) |
+
+    The cap is small where the site models transfer (*Venturia*, and −0.1 / +1.4 / −0.7 in the 2026-12-29 arms, all within *Podospora*'s reach)
+    and **+2.7 points on the two fungi of other classes**, which were never measured this way before. So what is capped is a *better* site
+    model; what is not capped is a site model **of the genome being read**. The coding table is already bootstrapped per genome, the site
+    models still are not. That is the lever, not the branch point or the tract (both bootstrapped correctly and worth +0.1 to +0.2).
+  - *Arm 6, the genome's own annotated coding table, is far worse under the chain score* (−2.2 / −7.9 / −15.5 points): the bootstrapped table
+    beats the annotation's own. *Caveat:* the chain form's discount must be the marginal of the same model, and arm 6 pairs an annotated
+    hexamer table with the annotated codon table; if those two are not formed against the same background the arm is distorted and its size
+    means nothing. Arm 7 has no such confound, since it changes only which sites are kept.
+- **GC..AG introns make 1.1 to 1.9% of genes unrepresentable, and every one of them fails today** (2026-12-30, `gcag_size.cs`, 15 s, read-only;
+  no CSV kept). The decoder only ever considers GT..AG, so genes with a GC..AG intron cannot be formed at all — they are the "non-canonical
+  intron" genes the training set has always discarded. Counted from the annotated structures and the genome's bases:
+
+  | | *P. pseudocomata* | *T. semiorbis* | *V. effusa* | *P. oryzae* | *A. fumigatus* |
+  |---|---|---|---|---|---|
+  | GT..AG / GC..AG share of introns | 97.25 / 0.76% | 98.95 / 1.04% | 99.36 / 0.64% | 99.15 / 0.85% | 99.34 / 0.55% |
+  | Genes reachable only by adding GC..AG | 125 | 204 | 127 | 181 | 107 |
+  | ... as a share of all genes | 1.11% | 1.94% | 1.17% | 1.41% | 1.09% |
+  | ... of those, not exact today | 100% | 100% | 100% | 100% | 100% |
+
+  - Beyond GC..AG the remainder is 0.00–0.27%, except *P. pseudocomata*'s 3.48% (GA..AG, GT..GG, GT..AA at about 0.14% each, which look like
+    annotation noise), so GC..AG alone takes nearly all of what is available.
+  - **The risk, which decides whether it pays:** GC is about as common in the genome as GT, so admitting it roughly doubles the candidate
+    donors while real GC donors are under 1% of real ones — a hundredfold worse prior. Without a class-specific prior (about −4.6 beside
+    `SiteBonus`) and the donor PWM retrained over the +2 position it has never seen as C, the dynamic programme floods with false candidates.
+- **Introns cannot be bootstrapped from restored reading frames: the rule finds half of them and a thousand false ones for each** (2026-12-30,
+  `orf_introns.cs`, 3 min, read-only; no CSV kept). The first try at a per-genome splice-site model without the annotation and without the
+  decoder's own calls, so that it cannot amplify the decoder's mistakes. An ORF-restoring candidate is a GT..AG pair whose removal joins two
+  stop-free stretches of 150 nt that the genomic sequence does not join: stop-free up to the GT in one of the three phases, stop-free after the
+  AG in the spliced frame, and the unspliced continuation hitting a stop within the intron plus 150 nt.
+
+  | | *P. pseudocomata* | *T. semiorbis* | *V. effusa* | *P. oryzae* | *A. fumigatus* |
+  |---|---|---|---|---|---|
+  | Annotated introns | 17,291 | 19,666 | 20,734 | 21,624 | 20,291 |
+  | Candidates | 20.5 M | 15.0 M | 14.3 M | 20.2 M | 10.9 M |
+  | Right | 9,367 | 10,846 | 11,172 | 10,759 | 10,675 |
+  | **Precision / recall** | 0.05 / 54.2% | 0.07 / 55.2% | 0.08 / 53.9% | 0.05 / 49.8% | 0.10 / 52.6% |
+
+  - **The signal is real but has no specificity.** Half the annotated introns satisfy the rule, so it is not blind; but a stop-free run of
+    150 nt is common (a stop every 21 codons by chance), so joining two of them by removing some GT..AG happens 11 to 20 million times in a
+    40 Mbp genome. A training set that is 99.9% noise cannot fit a PWM.
+  - **Requiring the donor to have exactly one acceptor does not purify it:** precision 0.03–0.08%, recall 0.2–0.5%. Ambiguity is not the problem.
+  - *A first run scored 0.0% precision and 0.1% recall because of two defects of the check, both fixed here* (only phase-0 introns were allowed,
+    and the uniqueness filter was applied before counting). They cost recall, which rose to 50–55%; precision never moved, so the verdict is the
+    rule's and not the defects'.
+  - *Reading:* stop codons are 3 of 64, far too weak to select introns. The signal that does separate coding from non-coding is the
+    bootstrapped hexamer score, which is what the decoder already uses — so a per-genome site model has to be built on that, not on reading frames.
+- **UACUAAC is a budding-yeast rule, not a filamentous-fungus one: it is in 0.1 to 1.4% of these genomes' real introns, so it cannot select
+  them** (2026-12-30, `branch_select.cs`, 1 min, read-only; no CSV kept). The author asked whether the branch point was used, biology holding it
+  strict in fungi. It was, on 2026-12-23, but as features *added to the acceptor model*; this asks the untested question, whether it can
+  **select** candidate introns well enough to bootstrap a site model. For every GT..AG pair of 40–600 bp, a branch heptamer is sought 18–40 nt
+  upstream of the 3′ site, and the result judged against an annotation the rule never reads.
+
+  | | *P. pseudocomata* | *T. semiorbis* | *V. effusa* | *P. oryzae* | *A. fumigatus* |
+  |---|---|---|---|---|---|
+  | Candidate GT..AG pairs | 142 M | 160 M | 194 M | 156 M | 116 M |
+  | `TACTAAC` exact: share of real introns | 0.3% | 0.4% | **0.1%** | 1.4% | 0.2% |
+  | ... enrichment over chance | 7.5× | 3.5× | **0.2×** | 26.5× | 3.0× |
+  | ... precision | 0.091% | 0.043% | 0.003% | 0.368% | 0.053% |
+  | `TACTAAC` one mismatch: recall / precision | 4.5 / 0.046% | 5.7 / 0.029% | 2.1 / 0.005% | 12.7 / 0.114% | 3.5 / 0.033% |
+  | `TTCTGAC` (bootstrapped) exact: recall / precision | 0.4 / 0.033% | 0.3 / 0.034% | 0.2 / 0.022% | 0.6 / 0.073% | 0.4 / 0.041% |
+
+  - **The strictness is real in *Saccharomyces* and absent here.** All five are filamentous ascomycetes, where the branch point is degenerate;
+    this repo's own bootstrap found `TTCTGAC`, not `TACTAAC`, with the adenosine at index 5 and a median 27 nt from the 3′ site. Neither
+    spelling reaches 1.5% recall exactly, so no heptamer rule can gather a training set.
+  - **In *V. effusa* the yeast motif is *depleted*** (0.2× chance, precision 0.003%), and in *P. oryzae* it is enriched 26.5× — the widest
+    spread of any signal measured on these genomes, and unexplained.
+  - Together with the ORF-restoring failure above, both annotation-free ways of selecting introns are out: one has recall without specificity,
+    the other has neither.
+  - **The distance window alone excludes nothing** (2026-12-30, `distance.cs`, 35 s; the author asked, the branch adenosine having to sit
+    15–45 nt from the 3′ site because the chain cannot bend nearer). Both earlier tests imposed the window *together with* a motif; alone it is
+    not a filter. At least one A in −45..−15: **99.87 / 99.96 / 99.98 / 99.94 / 99.91% of real acceptors and 99.82 / 99.88 / 99.95 / 99.79 /
+    99.91% of candidates**, so it throws away 0.05–0.21% of candidates and loses 0.02–0.13% of real sites. The window holds 7.4 to 8.6
+    adenosines on average, as a 31 nt window at this A content must. The constraint is real and carries no information.
+    - Adding the least negotiable part of the core, a pyrimidine either side of the A, excludes 14.4–20.2% of candidates while losing
+      6.2–9.7% of real sites: about twice as many candidates as real sites, far short of a filter.
+    - So the branch point is settled on all three counts: the motif is too degenerate here (0.1–1.4%), the U-rich medium separates at AUC
+      0.59–0.64, and the distance window is satisfied by everything. The biology holds — our measured branch distances are q1/median/q3
+      21/27/34 nt, inside the 15–45 window — but none of it discriminates in these genomes.
+- **The hexamer score cannot select introns either, so per-genome splice-site models have no way in** (2026-12-30, `hexselect.cs`, 40 s,
+  read-only; no CSV kept). Step 4's last route, on the two genomes the card named. A candidate GT..AG pair is eligible if both flanks of 90 nt
+  are open frames, and is ranked by how much better they read as one coding stretch spliced than unspliced, under the genome's own
+  bootstrapped hexamer table — no annotation, no gene-level decision of the decoder's. The top N are taken, N being the number of real introns.
+
+  | | *P. oryzae* | *A. fumigatus* |
+  |---|---|---|
+  | Eligible candidates | 77.5 M | 44.8 M |
+  | Right in the top ~21,000 | 121 | 92 |
+  | Expected at random | 6.0 | 9.2 |
+  | **Precision / recall** | **0.56 / 0.56%** | **0.45 / 0.45%** |
+
+  - **Enriched 20× and 10× over chance, and still 99.5% noise.** The signal is genuine, which the two earlier routes could not claim, but a
+    PWM cannot be fitted to a set where 199 of every 200 members are false.
+  - *The base rate is what defeats it:* 45 to 78 million eligible pairs against about 20,000 real introns, roughly 1 in 3,000. Enrichment of
+    one or two orders of magnitude leaves precision under a percent, and selection here needs three or four.
+  - *A first run scored exactly at chance (1 right against 1 expected) because the upstream flank's term cancelled algebraically out of the
+    score, so nothing required it to be coding; fixed here, together with requiring both flanks to be open frames.*
+  - **With this, step 4 is closed.** Reading frames give recall without specificity (0.05–0.10%), the branch point gives neither (0.003–0.368%),
+    and the coding score gives real but insufficient enrichment (0.45–0.56%). The +2.7 points that the genome's *annotated* sites are worth
+    stay an oracle: there is no annotation-free way to reach them with any signal measured on these genomes.
+- **GC..AG introns cost about a point of exact genes on all five fungi, so the rule fails and the line stops** (2026-12-30,
+  `splice_join_check.cs --retune --gcag`, 2.5 min a batch; no CSV kept). Built as step 3 of the reopening card. `IsGt` is one chokepoint, so
+  the minor class entered the annotated donors, the candidates offered to the decoder and the gene filter together; `DecoderModel.AllowGcAg`
+  lets the independent scorer form them too. The prior was **learned, not set**: the donor window covers the dinucleotide, so with GC donors
+  among the positives the PWM's +2 column scores C about 4.6 below T. Rule, fixed before the run: ≥ +0.8 points of exact genes on four of the
+  five, a fall on none, and ≤ +2 points of calls on no annotated gene.
+
+  | GT..AG only / with GC..AG | *P. pseudocomata* | *T. semiorbis* | *V. effusa* | *P. oryzae* | *A. fumigatus* |
+  |---|---|---|---|---|---|
+  | **Exact genes** | 47.8 / **47.0%** | 55.7 / **54.7%** | 47.1 / **46.0%** | 36.7 / **35.7%** | 39.9 / **38.9%** |
+  | Change | −0.8 | −1.0 | −1.1 | −1.0 | −1.0 |
+  | Missed | 13.0 / 13.5% | 4.9 / 5.2% | 2.9 / 3.1% | 23.7 / 23.9% | 13.8 / 14.3% |
+  | Calls on no annotated gene | 8.2 / 8.1% | 14.8 / 14.6% | 14.7 / 14.4% | 13.0 / 12.8% | 2.6 / 2.5% |
+  | Split | 1.46 / 1.47% | 2.95 / 3.16% | 7.69 / 7.98% | 2.39 / 2.68% | 2.22 / 2.34% |
+
+  - **Fails on all five, not four.** Nothing to salvage by the rule as written.
+  - **The mechanism worked; the arithmetic did not.** Genes dropped from training for a non-canonical intron fall from 456 / 445 / 206 / 127 /
+    183 / 255 to 333 / 320 / 2 / 0 / 0 / 20, so GC..AG was indeed almost all of what was being discarded, and those genes are now trainable and
+    formable. They still do not become exact calls, while GC candidates take calls the GT-only decoder got right: missed and split both rise.
+  - **The predicted risk did not happen.** Calls on no annotated gene *fell* slightly on every genome, so the learned prior stopped the
+    flooding the hand-set −4.6 was meant to prevent. The failure is competition among donors, not junk: roughly twice the candidate donors, and
+    the ones that win wrongly cost more than the newly reachable genes pay.
+  - *Left untested:* a harsher prior than the data's own, which would trade back some of the 1.1–1.9% of genes that are now formable. The
+    stop rule did not provide for it, so it needs a new card.
+- **A U-rich medium at a measured distance marks the 3′ site only weakly here, as the 2026-12-23 reading implied** (2026-12-30, `urich.cs`,
+  1.5 min, read-only; no CSV kept). The author asked whether the plant approach — locating the branch point by distance and pyrimidine context
+  rather than by a strict heptamer — would carry. Real acceptors against candidate AGs that have a GT 40–600 bp upstream, each signal alone, so
+  this is separation and not a fitted model.
+
+  | AUC | *P. pseudocomata* | *T. semiorbis* | *V. effusa* | *P. oryzae* | *A. fumigatus* |
+  |---|---|---|---|---|---|
+  | Pyrimidine share −30..−3 | 0.598 | 0.612 | 0.587 | 0.631 | 0.607 |
+  | U share −30..−3 | 0.617 | 0.623 | **0.508** | 0.631 | 0.636 |
+  | Longest pyrimidine run | 0.508 | 0.527 | 0.488 | 0.557 | 0.517 |
+  | Branch A 18–40 nt up, in a pyrimidine context | 0.587 | 0.561 | 0.546 | 0.551 | 0.572 |
+
+  - **The signal is real and small.** Real acceptors run 51.9–53.9% pyrimidine against 47.8–48.7% for candidates, and 26.8–30.0% U against
+    22.9–26.9%. At AUC 0.59–0.64 it cannot select introns: against roughly 7,000 candidate AGs per real one, selection needs near-perfect
+    separation, which is why the 7-mer at 14 bits already failed and a 3-to-5-bit composition rule is weaker still.
+  - ***V. effusa* has no U signal at all** (0.508) while its pyrimidine share still separates at 0.587, so what it carries is C, not U.
+  - This is consistent with 2026-12-23, where the tract's purity, its longest pyrimidine run and the branch distance were all already features
+    of the acceptor model and together moved intron sensitivity by +0.1 and +0.2 points.
 - **More than half of the *Podospora* genes the decoder misses don't behave like coding sequence; protein search is too weak a judge to say so
   for every fungus** (2026-12-29, `podospora_codon_check.cs`, 20 s, and `fungal_gene_evidence_check.cs`, 70 s; no CSV kept). Queries are the
   decoder's exact genes, misses and calls on no annotated gene (â‰¥ 50 aa).
