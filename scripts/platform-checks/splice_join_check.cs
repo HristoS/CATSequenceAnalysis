@@ -1583,9 +1583,45 @@ if (genomeWide)
             // The caps: what the genome's own annotation would be worth, under the chain score, to the coding table and to the splice sites.
             var six = DecodeGenome(strands, Make((own.AnnotatedHexamerTable, own.CodonTable), true, true, p), null, true).Kept;
             Log($"      cap 6, its own annotated coding table   {Summary(genome, six, Classify(genome, six)).Text}");
-            var seven = DecodeGenome(KeptStrands(genome, own, CutsOf(own, 0.99)), Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, p), null, true).Kept;
+            var ownCuts = CutsOf(own, 0.99);
+            var seven = DecodeGenome(KeptStrands(genome, own, ownCuts), Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, p), null, true).Kept;
             Log($"      cap 7, its own annotated splice sites    {Summary(genome, seven, Classify(genome, seven)).Text}");
+            if (args.Contains("--sites")) SiteSplit(genome, own, p, outcomes, ownCuts);
         }
+    }
+    // --sites (2026-12-30, the author: which site carries arm 7's +2.7 points, the donor or the acceptor). Arm 7 swapped both site models and
+    // both 99%-recall cut-offs for the genome's own. Here the donor and the acceptor are taken one at a time, each with the source's cut-offs
+    // and again with the genome's own, because the filter decides how many candidates the decoder sees. Also one arm the card did not ask
+    // for, the source's models under the genome's own cut-offs, so that "the cut-offs" is a measured factor and not a leftover. Same pooled
+    // pick as every other arm (--price=0.5,10,3), nothing tuned. Rule fixed before the run: a site carries the gain if its arm alone reaches
+    // >= +1.3 points of exact genes on both P. oryzae and A. fumigatus; if neither does, the effect is an interaction or the cut-offs.
+    void SiteSplit(Genome genome, Trained own, (double Weight, double Cost, double Bonus) p, List<Outcome> noSwap, (double Donor, double Acceptor) ownCuts)
+    {
+        double Exact(List<Outcome> o) => o.Count(x => x.Class == "exact") / (double)o.Count;
+        void Report(string name, List<Strand> strands)
+        {
+            var kept = DecodeGenome(strands, Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, p), null, true).Kept;
+            var o = Classify(genome, kept);
+            double n = o.Count;
+            int Count(string c) => o.Count(x => x.Class == c);
+            Log($"      {name,-46} {Summary(genome, kept, o).Text}");
+            Log($"         exact {(Exact(o) - Exact(noSwap)) * 100:+0.0;-0.0;0.0} points against no swap; merged {Count("merged with a neighbour") / n:P2}, " +
+                $"split {Count("split") / n:P2}, start wrong {Count("start wrong") / n:P2}, inside wrong {Count("both ends right, inside wrong") / n:P2}");
+        }
+        List<Strand> Cut(List<Strand> raw, (double Donor, double Acceptor) c) => [.. raw.AsParallel().AsOrdered().Select(s => Keep(s, c.Donor, c.Acceptor))];
+        Trained Mixed(Trained donor, Trained acceptor) => new()
+        {
+            Label = $"{donor.Label} donor + {acceptor.Label} acceptor", Background = acceptor.Background, DonorPwm = donor.DonorPwm,
+            AcceptorPwm = acceptor.AcceptorPwm, Donor = donor.Donor, Acceptor = acceptor.Acceptor,
+        };
+        Log($"      site split: source cut-offs {looseCuts.Donor:F1} / {looseCuts.Acceptor:F1}, own cut-offs {ownCuts.Donor:F1} / {ownCuts.Acceptor:F1}");
+        Report("cut-offs only: source models, own cut-offs", Cut(ScoreStrands(genome, source), ownCuts));
+        var ownDonor = ScoreStrands(genome, Mixed(own, source));
+        Report("7a own donor, source acceptor, source cut-offs", Cut(ownDonor, looseCuts));
+        Report("7a own donor, source acceptor, own cut-offs", Cut(ownDonor, ownCuts));
+        var ownAcceptor = ScoreStrands(genome, Mixed(source, own));
+        Report("7b source donor, own acceptor, source cut-offs", Cut(ownAcceptor, looseCuts));
+        Report("7b source donor, own acceptor, own cut-offs", Cut(ownAcceptor, ownCuts));
     }
     if (args.Contains("--retune")) { Retune(); return; }
     if (coding) { CodingArms(); return; }
