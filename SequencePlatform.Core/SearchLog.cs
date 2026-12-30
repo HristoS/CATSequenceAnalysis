@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Npgsql;
 using NpgsqlTypes;
@@ -22,7 +22,7 @@ namespace SequencePlatform.Core
     /// <param name="WindowSize">Find-similar: the level every hit is scored at; localize: the coarse scan level. Null until done.</param>
     /// <param name="Lengths">Find-similar's candidate length band.</param>
     /// <param name="Candidates">Localize: the records scanned.</param>
-    /// <param name="QueryLengthBp">For a protein search, the coding length it implies: 3 Ã— <paramref name="QueryLengthAa"/>.</param>
+    /// <param name="QueryLengthBp">For a protein search, the coding length it implies: 3 × <paramref name="QueryLengthAa"/>.</param>
     /// <param name="Candidates">Localize: the records scanned; protein search: the genes scored.</param>
     /// <param name="WeakSignal">Find-similar's <see cref="SimilarityResult.FewWindows"/>, localize's <see cref="LocalizationResult.WeakSignal"/>
     /// or protein search's <see cref="ProteinSearchResult.WeakSignal"/>.</param>
@@ -45,9 +45,10 @@ namespace SequencePlatform.Core
     /// <summary>
     /// search_run and search_hit I/O (migrations 0002, 0009 and 0015, P4 S4.1): a search as an asynchronous job. A job keeps what
     /// <see cref="QueryProfile.FromFineProfiles"/> needs to rebuild the query, never the DNA, or a <see cref="ProteinQuery"/>. Since migration
-    /// 0033 a protein job also holds the query's letters, but only until it has run: <see cref="CompleteAsync"/> deletes them in the statement
-    /// that marks the run done, <see cref="RequeueStuckAsync"/> when it gives up on one, and <see cref="SweepProteinsAsync"/> clears any a
-    /// stopped worker left behind. The DNA rule is unchanged; for the protein the guarantee is that it is not retained.
+    /// 0033 a protein job on the residue layer also holds the query's letters, but only until it has run: every statement that ends a job
+    /// (<see cref="CompleteAsync"/>, <see cref="FailAsync"/>, <see cref="RequeueStuckAsync"/> giving up, <see cref="ExpireAsync"/>) deletes them,
+    /// and <see cref="SweepProteinsAsync"/> clears any left waiting for hours. The DNA rule is unchanged; for the protein the guarantee is
+    /// that it is not retained.
     /// Its result is the hit lists of a <see cref="SimilarityResult"/>, <see cref="LocalizationResult"/> or
     /// <see cref="ProteinSearchResult"/> plus their summary. D7: <see cref="ExpireDueAsync"/>
     /// drops profiles and hits after 30 days and keeps the hashes, length, parameters and summary; <see cref="ExpireAsync"/>
@@ -97,7 +98,7 @@ namespace SequencePlatform.Core
         }
 
         /// <param name="protein">The query's letters, kept only until the search has run (migration 0033), so the worker can recut the query's
-        /// windows for <see cref="ShiftedGeneScore"/>; null leaves the job to score as it did before, with no shifts.</param>
+        /// windows for <see cref="ShiftedGeneScore"/>; kept for the residue layer only. Null leaves the job to score with no shifts.</param>
         public static async Task<Guid> EnqueueAsync(NpgsqlDataSource dataSource, SearchRequest request, ProteinQuery query,
             string? protein = null, CancellationToken cancellationToken = default)
         {
@@ -121,8 +122,9 @@ namespace SequencePlatform.Core
             p.AddWithValue(request.Top);
             p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)request.Filter.ViewerId ?? DBNull.Value });
             p.AddWithValue(LayerName(query.Layer));
-            // Held only until this search has run (migration 0033): CompleteAsync deletes it with the same statement that marks the job done.
-            p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)protein ?? DBNull.Value });
+            // Only the residue layer's score uses the letters, so no other job holds them; the statement that ends the job deletes them.
+            var letters = protein is not null && query.Layer == GeneLayer.Residue ? ProteinQuery.Letters(protein) : null;
+            p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)letters ?? DBNull.Value });
             var id = (Guid)(await command.ExecuteScalarAsync(cancellationToken))!;
             await NotifyAsync(dataSource, id, cancellationToken);
             return id;
@@ -357,7 +359,8 @@ namespace SequencePlatform.Core
         public static async Task<bool> FailAsync(NpgsqlDataSource dataSource, Guid publicId, string error, CancellationToken cancellationToken = default)
         {
             await using var command = dataSource.CreateCommand(
-                "update search_run set status = 'failed', error = $2, completed_at = now() where public_id = $1 and status in ('queued','running')");
+                "update search_run set status = 'failed', error = $2, completed_at = now(), query_protein = null " +
+                "where public_id = $1 and status in ('queued','running')");
             command.Parameters.AddWithValue(publicId);
             command.Parameters.AddWithValue(error);
             return await command.ExecuteNonQueryAsync(cancellationToken) == 1;

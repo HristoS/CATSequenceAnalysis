@@ -197,8 +197,9 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   and prints top-1 measured within the pass and extrapolated to the catalogue. On the local catalogue, the S7.S pass took 299.7 min
   at 4 in parallel (0.41 s per genome): 58,141 records, 64.3M genes, 6.14 GB of gene profiles (`results/S7S_FullPass.csv`); the codon
   layer's pass (W3b, 2026-12-02) took 5.4 h for 43,727 genomes and holds 9.3 GB.
-- `build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S]` (P7, migration 0019; `--layer residue` since 0030 builds the
-  residue layer's null, method version 7, beside the codon one) builds p and E for protein hits: per query length bucket (the
+- `build-protein-null [--layer codon|residue [--shifted]] [--per-bucket N] [--seed S]` (P7, migration 0019; `--layer residue` since 0030
+  builds the residue layer's null, method version 7, beside the codon one; `--shifted` since 0033 its null of `ShiftedGeneScore` scores,
+  version 8, which searches on that layer report, every pair scored with shifts) builds p and E for protein hits: per query length bucket (the
   26 gene buckets), N real BV-BRC proteins with a protein family (default 30, at most 2 per bucket from each stored genome, in a
   seeded order), each scored as a protein search scores it against the genes of other families; the cumulative counts go to
   `protein_score_null` under method version 6 (the codon layer's score). The proteins are fetched for the build and never stored.

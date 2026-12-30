@@ -1,4 +1,9 @@
-﻿namespace SequenceAnalyses
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+
+namespace SequenceAnalyses
 {
     /// <summary>
     /// A protein query scored against a stored gene with each window free to slide along the query, at a cost per residue moved (2026-12-30,
@@ -30,13 +35,11 @@
         /// <summary>How many of today's best genes are scored again. A rescored gene can only rise, so the winner is always one of them.</summary>
         public const int RescoreTop = 200;
 
-        private const int stride = ZCurveResidueProfile.QueryStride, lane = ZCurveResidueProfile.ResidueLane;
-        private const int codonCount = ZCurveResidueProfile.CodonCount, residueCount = ZCurveResidueProfile.ResidueCount;
-        private const double codonWeight = ZCurveResidueProfile.CodonStep * ZCurveResidueProfile.CodonStep;
-        private const double residueWeight = ZCurveResidueProfile.ResidueStep * ZCurveResidueProfile.ResidueStep;
+        private const int stride = ZCurveResidueProfile.QueryStride;
 
-        private readonly int maxShift, shifts;
-        private readonly double[] distances, best, carry;
+        // Distances come in whole blocks of eight shifts, so a window's row is a little wider than its shifts.
+        private readonly int maxShift, shifts, row;
+        private readonly double[] distances, best, carry, back;
         private readonly int[] came;
         private int count;
 
@@ -44,9 +47,11 @@
         {
             this.maxShift = maxShift;
             shifts = 2 * maxShift + 1;
-            distances = new double[maxWindows * shifts];
+            row = (shifts + 7) / 8 * 8;
+            distances = new double[maxWindows * row];
             best = new double[shifts];
             carry = new double[shifts];
+            back = new double[shifts];
             came = new int[maxWindows * shifts];
         }
 
@@ -58,12 +63,12 @@
         /// layout; index <paramref name="maxShift"/> is the unshifted query, equal to what a search builds today. A shift that runs off either
         /// end reads X there, which counts in no group and contributes nothing to an axis, as an unknown residue does everywhere else.
         /// </summary>
-        public static sbyte[][] AtShifts(string protein, int maxShift, string geneticCode = ZCurveGeneProfile.standardCode)
+        public static ShiftedQuery AtShifts(string protein, int maxShift, string geneticCode = ZCurveGeneProfile.standardCode)
         {
             var levels = new sbyte[2 * maxShift + 1][];
             for (int i = 0; i < levels.Length; i++)
                 levels[i] = ZCurveResidueProfile.QueryFromProtein(Shifted(protein, i - maxShift), null, geneticCode);
-            return levels;
+            return new ShiftedQuery(levels);
         }
 
         /// <summary>
@@ -80,15 +85,15 @@
         });
 
         /// <summary>How many windows a query and a gene are compared over, as <see cref="ZCurveResidueProfile.ScoreRow"/> counts them.</summary>
-        public static int CommonWindows(sbyte[] query, sbyte[] gene) => Math.Min(query.Length, gene.Length) / stride;
+        public static int CommonWindows(sbyte[] query, ReadOnlySpan<sbyte> gene) => Math.Min(query.Length, gene.Length) / stride;
 
         /// <summary>Every window's distance at every shift, for one gene; read by <see cref="Score"/> until the next call.</summary>
         /// <param name="gene">The gene's stored levels in query layout (<see cref="ZCurveResidueProfile.QueryFromFeatures"/> of its windows).</param>
-        public void Measure(sbyte[][] atShifts, sbyte[] gene, int windows)
+        public void Measure(ShiftedQuery atShifts, ReadOnlySpan<sbyte> gene, int windows)
         {
+            if (atShifts.MaxShift != maxShift) throw new ArgumentException("The query was cut at other shifts than this scorer's.", nameof(atShifts));
             count = windows;
-            for (int w = 0; w < count; w++)
-                for (int s = 0; s < shifts; s++) distances[w * shifts + s] = Distance(atShifts[s], gene, w);
+            for (int w = 0; w < count; w++) atShifts.Distances(w, gene, distances.AsSpan(w * row, row));
         }
 
         /// <summary>
@@ -96,13 +101,43 @@
         /// <paramref name="range"/> residues of the unshifted query. <paramref name="chosen"/>, if given, takes each window's shift in residues.
         /// </summary>
         /// <param name="step">Shifts are multiples of this many residues (1: every shift). Measured: at 5 residues the gain keeps 93% of itself
-        /// on fungi and 67% across genera, and from 10 it is gone across genera, which is why the job holds the protein rather than finer windows.</param>
+        /// on fungi and half across genera, and at 10 it is gone across genera, which is why the job holds the protein rather than finer windows.</param>
         public double Score(double perResidue, double startCost, int range, int[]? chosen = null, int step = 1)
         {
             int reach = Math.Min(range, maxShift) / step * step;
             int from = maxShift - reach, width = 2 * (reach / step) + 1, middle = reach / step;
             double between = step * perResidue;
             for (int s = 0; s < width; s++) best[s] = distances[from + s * step] + startCost * step * Math.Abs(s - middle);
+            if (chosen is null)
+            {
+                // The same programme without the trace, which only a caller asking for the shifts needs: a null scores billions of pairs.
+                // References instead of indexing: the loops stay below `width`, which every one of these arrays holds.
+                ref double least0 = ref MemoryMarshal.GetArrayDataReference(best), above = ref MemoryMarshal.GetArrayDataReference(carry),
+                    below = ref MemoryMarshal.GetArrayDataReference(back);
+                for (int w = 1; w < count; w++)
+                {
+                    // Both directions in one loop: each step waits for the one before it, so two chains take the time of one.
+                    double up = double.PositiveInfinity, down = double.PositiveInfinity;
+                    for (nint s = 0, r = width - 1; r >= 0; s++, r--)
+                    {
+                        up = double.MinNative(Unsafe.Add(ref least0, s), up + between);
+                        down = double.MinNative(Unsafe.Add(ref least0, r), down + between);
+                        Unsafe.Add(ref above, s) = up;
+                        Unsafe.Add(ref below, r) = down;
+                    }
+                    ref double distance = ref distances[w * row + from];
+                    nint done = 0;
+                    if (step == 1)
+                        for (; done <= width - Vector256<double>.Count; done += Vector256<double>.Count)
+                            (Vector256.LoadUnsafe(ref distance, (nuint)done)
+                                + Vector256.MinNative(Vector256.LoadUnsafe(ref above, (nuint)done), Vector256.LoadUnsafe(ref below, (nuint)done))).StoreUnsafe(ref least0, (nuint)done);
+                    for (; done < width; done++)
+                        Unsafe.Add(ref least0, done) = Unsafe.Add(ref distance, done * step) + double.MinNative(Unsafe.Add(ref above, done), Unsafe.Add(ref below, done));
+                }
+                double least = best[0];
+                for (int s = 1; s < width; s++) least = Math.Min(least, best[s]);
+                return 1 - least / count;
+            }
             for (int w = 1; w < count; w++)
             {
                 Array.Copy(best, carry, width);
@@ -119,16 +154,15 @@
                         carry[s] = carry[s + 1] + between;
                         came[w * shifts + s] = came[w * shifts + s + 1];
                     }
-                for (int s = 0; s < width; s++) best[s] = distances[w * shifts + from + s * step] + carry[s];
+                for (int s = 0; s < width; s++) best[s] = distances[w * row + from + s * step] + carry[s];
             }
             int end = 0;
             for (int s = 1; s < width; s++) if (best[s] < best[end]) end = s;
-            if (chosen is not null)
-                for (int w = count - 1, s = end; w >= 0; w--)
-                {
-                    chosen[w] = (s - middle) * step;
-                    if (w > 0) s = came[w * shifts + s];
-                }
+            for (int w = count - 1, s = end; w >= 0; w--)
+            {
+                chosen[w] = (s - middle) * step;
+                if (w > 0) s = came[w * shifts + s];
+            }
             return 1 - best[end] / count;
         }
 
@@ -137,23 +171,96 @@
 
         /// <summary>Today's score of the measured gene: no freedom at all, which equals <see cref="ZCurveResidueProfile.Score"/> to the bit.</summary>
         public double Unshifted() => Score(0, 0, 0);
+    }
 
-        // Window `w` of both, as ZCurveResidueProfile.DistanceSum weighs it: two integer sums of squared level differences in one double
-        // expression, so this agrees with the library's AVX2 and scalar paths to the last bit.
-        private static double Distance(sbyte[] query, sbyte[] gene, int w)
+    /// <summary>
+    /// A protein query's windows at every shift from -MaxShift to +MaxShift residues, laid out for <see cref="ShiftedGeneScore.Measure"/>: each
+    /// window's numbers in pairs, eight shifts side by side, so one AVX2 pass gives eight shifts' distances. Built once per query, shared by threads.
+    /// </summary>
+    public sealed class ShiftedQuery
+    {
+        private const int stride = ZCurveResidueProfile.QueryStride, lane = ZCurveResidueProfile.ResidueLane;
+        // The 27 as 14 pairs (the last with the zero lane after it), then the 14 as 7. A pair of 16-bit differences is one multiply-add.
+        private const int codonPairs = (ZCurveResidueProfile.CodonCount + 1) / 2, pairs = codonPairs + ZCurveResidueProfile.ResidueCount / 2;
+        private const int together = 8;
+        private const double codonWeight = ZCurveResidueProfile.CodonStep * ZCurveResidueProfile.CodonStep;
+        private const double residueWeight = ZCurveResidueProfile.ResidueStep * ZCurveResidueProfile.ResidueStep;
+
+        private readonly sbyte[][] levels;
+        // [window][block of eight shifts][pair][shift in the block][first, second of the pair].
+        private readonly short[] packed;
+
+        /// <param name="levels">The query's levels in query layout at each shift, the unshifted query in the middle.</param>
+        public ShiftedQuery(sbyte[][] levels)
         {
-            int codonSquared = 0, residueSquared = 0;
-            for (int f = 0; f < codonCount; f++)
+            this.levels = levels;
+            WindowCount = levels[0].Length / stride;
+            Blocks = (levels.Length + together - 1) / together;
+            packed = new short[WindowCount * Blocks * pairs * 2 * together];
+            for (int w = 0; w < WindowCount; w++)
+                for (int s = 0; s < levels.Length; s++)
+                    for (int p = 0; p < pairs; p++)
+                    {
+                        int at = ((w * Blocks + s / together) * pairs + p) * 2 * together + 2 * (s % together), f = w * stride + First(p);
+                        (packed[at], packed[at + 1]) = (levels[s][f], levels[s][f + 1]);
+                    }
+        }
+
+        /// <summary>The query's levels at shift index - MaxShift.</summary>
+        public sbyte[] this[int index] => levels[index];
+
+        public int WindowCount { get; }
+        public int MaxShift => levels.Length / 2;
+        internal int Blocks { get; }
+
+        private static int First(int pair) => pair < codonPairs ? 2 * pair : lane + 2 * (pair - codonPairs);
+
+        // Window `w`'s distance from the gene's at every shift, a whole number of blocks: as ZCurveResidueProfile.DistanceSum weighs it, two
+        // integer sums of squared level differences in one double expression, so every path agrees with the library's to the last bit.
+        internal void Distances(int w, ReadOnlySpan<sbyte> gene, Span<double> into)
+        {
+            var window = gene.Slice(w * stride, stride);
+            if (!Avx2.IsSupported)
             {
-                int d = query[w * stride + f] - gene[w * stride + f];
-                codonSquared += d * d;
+                for (int s = 0; s < levels.Length; s++)
+                {
+                    int codonSquared = 0, residueSquared = 0;
+                    for (int p = 0; p < pairs; p++)
+                    {
+                        int first = levels[s][w * stride + First(p)] - window[First(p)], second = levels[s][w * stride + First(p) + 1] - window[First(p) + 1];
+                        if (p < codonPairs) codonSquared += first * first + second * second;
+                        else residueSquared += first * first + second * second;
+                    }
+                    into[s] = Math.Sqrt(codonWeight * codonSquared + residueWeight * residueSquared);
+                }
+                return;
             }
-            for (int i = 0; i < residueCount; i++)
+            Span<Vector256<short>> stored = stackalloc Vector256<short>[pairs];
+            for (int p = 0; p < pairs; p++) stored[p] = Vector256.Create((ushort)window[First(p)] | window[First(p) + 1] << 16).AsInt16();
+            var codonStep = Vector256.Create(codonWeight);
+            var residueStep = Vector256.Create(residueWeight);
+            const int block = pairs * 2 * together;
+            var rows = packed.AsSpan(w * Blocks * block, Blocks * block);
+            ref var number = ref MemoryMarshal.GetReference(stored);
+            for (int b = 0; b < Blocks; b++)
             {
-                int d = query[w * stride + lane + i] - gene[w * stride + lane + i];
-                residueSquared += d * d;
+                ref short row = ref MemoryMarshal.GetReference(rows.Slice(b * block, block));
+                Vector256<int> codon = default, residue = default;
+                for (int p = 0; p < codonPairs; p++)
+                {
+                    var d = Vector256.LoadUnsafe(ref row, (nuint)(p * 2 * together)) - Unsafe.Add(ref number, p);
+                    codon += Avx2.MultiplyAddAdjacent(d, d);
+                }
+                for (int p = codonPairs; p < pairs; p++)
+                {
+                    var d = Vector256.LoadUnsafe(ref row, (nuint)(p * 2 * together)) - Unsafe.Add(ref number, p);
+                    residue += Avx2.MultiplyAddAdjacent(d, d);
+                }
+                var low = Vector256.Sqrt(codonStep * Avx.ConvertToVector256Double(codon.GetLower()) + residueStep * Avx.ConvertToVector256Double(residue.GetLower()));
+                var high = Vector256.Sqrt(codonStep * Avx.ConvertToVector256Double(codon.GetUpper()) + residueStep * Avx.ConvertToVector256Double(residue.GetUpper()));
+                low.CopyTo(into.Slice(b * together, together / 2));
+                high.CopyTo(into.Slice(b * together + together / 2, together / 2));
             }
-            return Math.Sqrt(codonWeight * codonSquared + residueWeight * residueSquared);
         }
     }
 }

@@ -30,7 +30,7 @@ using SequencePlatform.Ingest;
 //   backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run] [--contact EMAIL]   a gene layer predicted from the bases (0031) for eukaryote-infecting RNA viruses BV-BRC annotates none on, by re-downloading
 //   backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]   each stored gene's name (0025): BV-BRC from feature metadata, NCBI from the CDS file's headers
 //   backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]   500 bp and 32 kbp levels per eukaryote chromosome (0022), by re-downloading; smallest genomes first
-//   build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 7 (the mixed layout)
+//   build-protein-null [--layer codon|residue [--shifted]] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 7 (the mixed layout), with --shifted version 8 (ShiftedGeneScore, what searches on that layer read)
 //   verify-genes                              every gene row against its stored SHA-256 (protein search doesn't hash rows); exit 2 on a mismatch
 //   cluster-genes                             gene_profile_codon rewritten in bucket order, so protein search reads less scattered rows; rerun after a large ingest
 //   profile --fasta X --out X.zcwp            the query-side profile of each record, both strands (X.zcwp and X.rc.zcwp); no database
@@ -57,7 +57,7 @@ const string usage =
     "       | backfill-genes-predicted [--limit N] [--sample SEED] [--dry-run] [--contact EMAIL]\n" +
     "       | backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]\n" +
     "       | backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]\n" +
-    "       | build-protein-null [--layer codon|residue] [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
+    "       | build-protein-null [--layer codon|residue [--shifted]] [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
     "       | profile --fasta X --out X.zcwp | search-similar --fasta X | --profile X.zcwp [list's filters] [--ratio R] [--top N]\n" +
     "       | localize --fasta X | --profile X.zcwp [--record ID] [list's filters] [--top N]\n" +
     "       | publish-experiments [--registry results/experiments.json] [--name N] [--explain-only] | seed-experiment-queries NAME [--contact EMAIL]\n" +
@@ -221,7 +221,7 @@ switch (args[0])
             n => Console.WriteLine($"  {watch.Elapsed.TotalSeconds,6:F0} s  {n:N0} records converted"));
         foreach (var (sequenceId, reason) in failed) Console.WriteLine($"  FAILED: record {sequenceId}: {reason}");
         Console.WriteLine($"{converted:N0} records' residue rows rewritten in the mixed layout, {failed.Count} failed, {watch.Elapsed.TotalSeconds:F0} s. " +
-            "Then cluster-genes, verify-genes and build-protein-null --layer residue.");
+            "Then cluster-genes, verify-genes and build-protein-null --layer residue, without and with --shifted.");
         return failed.Count == 0 ? 0 : 2;
     }
     case "backfill-genes-predicted":
@@ -268,7 +268,7 @@ switch (args[0])
                 null or "codon" => GeneLayer.Codon,
                 "residue" => GeneLayer.Residue,
                 var other => throw new ArgumentException($"--layer is codon or residue, not {other}."),
-            });
+            }, args.Contains("--shifted"));
 
     case "search-similar":
         return await SearchSimilarAsync(dataSource, Option("--fasta"), Option("--profile"), Filter(),
@@ -900,14 +900,15 @@ static async Task<int> BackfillPredictedGenesAsync(NpgsqlDataSource dataSource, 
 // weights, first 1,500 bp) among every gene of the pass with three windows: the trial's self-search check. Nothing is written for it.
 // p and E for protein hits (migration 0019): a seeded sample of real BV-BRC proteins with a family, per length bucket, scored as protein
 // search scores them against the genes of other families. The proteins aren't stored; only the score counts are.
-static async Task<int> BuildProteinNullAsync(NpgsqlDataSource dataSource, int perBucket, int seed, string? contact, GeneLayer layer)
+static async Task<int> BuildProteinNullAsync(NpgsqlDataSource dataSource, int perBucket, int seed, string? contact, GeneLayer layer, bool shifted)
 {
+    if (shifted && layer != GeneLayer.Residue) throw new ArgumentException("--shifted goes with --layer residue: only that layer's score uses shifts.");
     var watch = System.Diagnostics.Stopwatch.StartNew();
     using var client = new BvBrcClient(contact);
     var queries = await ProteinNullSample.CollectAsync(dataSource, client, perBucket, seed, layer);
     Console.WriteLine($"{queries.Count:N0} proteins in {watch.Elapsed.TotalMinutes:F1} min; scoring them against the {layer.ToString().ToLowerInvariant()} " +
-        $"gene layer (method version {ProteinScoreNull.MethodVersionOf(layer)}).");
-    var cells = await ProteinScoreNull.BuildAsync(dataSource, queries, Console.WriteLine);
+        $"gene layer{(shifted ? " with shifts" : "")} (method version {ProteinScoreNull.MethodVersionOf(layer, shifted)}).");
+    var cells = await ProteinScoreNull.BuildAsync(dataSource, queries, Console.WriteLine, shifted);
     Console.WriteLine($"{"bucket",6} {"proteins",8} {"pairs",14} {"score with 1 pair in 1,000",26}");
     foreach (var cell in cells)
     {

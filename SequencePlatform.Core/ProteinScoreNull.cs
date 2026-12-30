@@ -1,11 +1,13 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using Npgsql;
 using SequenceAnalyses;
 
 namespace SequencePlatform.Core
 {
     /// <summary>One protein of the null sample: its expected windows, its BV-BRC family, and its own stored gene, which is left out.</summary>
-    public sealed record ProteinNullQuery(ProteinQuery Query, int Family, long SequenceId, int GeneStart, int GeneEnd, bool Reverse);
+    /// <param name="Protein">Its letters, in memory for the build only; needed for the null of shifted scores.</param>
+    public sealed record ProteinNullQuery(ProteinQuery Query, int Family, long SequenceId, int GeneStart, int GeneEnd, bool Reverse,
+        string? Protein = null);
 
     /// <summary>
     /// p and E for protein hits (P7, migration 0019): per query length bucket (<see cref="GeneProfiles.BucketOf"/>), how often genes of
@@ -18,15 +20,17 @@ namespace SequencePlatform.Core
     public sealed class ProteinScoreNull
     {
         // "6" since 2026-12-21: the codon layer's score (ZCurveCodonProfile) on the grid from lowestScore. "3" (W3b, 2026-11-25) binned the
-        // same score on 0..1, where every pair fell in bin 0 (results/README.md Â§2, the protein null's real score range). "1" was the
+        // same score on 0..1, where every pair fell in bin 0 (results/README.md §2, the protein null's real score range). "1" was the
         // unweighted classic score, "2" the weighted one; migration 0027 deleted their rows. Until build-protein-null runs, hits carry no p or E.
         public const string MethodVersion = "6";
         // "7" since 2026-12-21: the residue layer's score (ZCurveResidueProfile, the mixed layout) on the same grid, built beside "6" by
         // build-protein-null --layer residue. "5" was the same score on 0..1, "4" the all-4-bit layout's (L41, migration 0030).
         public const string ResidueMethodVersion = "7";
         // "8" since 2026-12-30: the residue layer scored with ShiftedGeneScore, where each of the query's windows may slide along the protein at
-        // a cost per residue moved. Its own version because the shifts raise every score, so a hit's score is not on "7"'s scale and "7"'s p
-        // would understate it. Until build-protein-null has built "8", a shifted search reports no p or E rather than a wrong one.
+        // a cost per residue moved. Its own version because the shifts raise unrelated genes' scores too, so "7" would make a shifted hit look
+        // rarer than it is. Every pair is scored with shifts, though a search shifts only its best ShiftedGeneScore.RescoreTop genes: a search
+        // of few genes shifts nearly all it reads, and for the others p is an upper bound. Built by build-protein-null --layer residue
+        // --shifted; until then a shifted search reports no p or E.
         public const string ShiftedResidueMethodVersion = "8";
 
         /// <summary>The method version a layer's null is stored under; <paramref name="shifted"/> picks the one built for shifted scores.</summary>
@@ -88,14 +92,20 @@ namespace SequencePlatform.Core
         /// Scores every query against the genes a search would compare it with, in one pass over the gene rows of the queries' layer, and
         /// replaces that layer's stored cells: one per bucket that has queries. The queries must all be built for one layer, codon or residue.
         /// </summary>
+        /// <param name="shifted">Score every pair with <see cref="ShiftedGeneScore"/> (method version 8): residue queries with their letters.</param>
         public static async Task<IReadOnlyList<Cell>> BuildAsync(NpgsqlDataSource dataSource, IReadOnlyList<ProteinNullQuery> queries,
-            Action<string>? log = null, CancellationToken cancellationToken = default)
+            Action<string>? log = null, bool shifted = false, CancellationToken cancellationToken = default)
         {
             var layer = queries.Count == 0 ? GeneLayer.Codon : queries[0].Query.Layer;
             if (layer is not (GeneLayer.Codon or GeneLayer.Residue) || queries.Any(q => q.Query.Layer != layer))
                 throw new ArgumentException("The null is built from queries of one layer, codon or residue.", nameof(queries));
-            var methodVersion = MethodVersionOf(layer);
             bool residue = layer == GeneLayer.Residue;
+            var letters = shifted ? queries.Select(q => q.Protein is null ? "" : ProteinQuery.Letters(q.Protein)).ToArray() : [];
+            if (shifted && (!residue || queries.Where((q, i) => letters[i].Length != q.Query.LengthAa).Any()))
+                throw new ArgumentException("The null of shifted scores is built from residue queries with the letters they were built from.", nameof(queries));
+            var methodVersion = MethodVersionOf(layer, shifted);
+            var atShifts = new ShiftedQuery[letters.Length];
+            Parallel.For(0, letters.Length, q => atShifts[q] = ShiftedGeneScore.AtShifts(letters[q], ShiftedGeneScore.Range, ProteinSearch.CodeOf(queries[q].Query.GeneticCode)));
             var codonQueries = residue ? [] : queries.Select(q => ZCurveCodonProfile.QueryFromFeatures(q.Query.Axes)).ToArray();
             var residueQueries = residue ? queries.Select(q => ZCurveResidueProfile.QueryFromFeatures(q.Query.Axes)).ToArray() : [];
             var rules = queries.Select(q => ProteinSearch.CandidateRule(q.Query)).ToArray();
@@ -104,11 +114,26 @@ namespace SequencePlatform.Core
             var workers = Enumerable.Range(0, Environment.ProcessorCount).Select(_ => Task.Run(() =>
             {
                 var counts = queries.Select(_ => new long[Bins + 1]).ToArray();
+                var scorer = shifted ? new ShiftedGeneScore(ShiftedGeneScore.Range, queries.Max(q => q.Query.WindowCount)) : null;
+                var windows = Array.Empty<sbyte>();
                 foreach (var (id, bucket, payload) in rows.GetConsumingEnumerable(cancellationToken))
                 {
                     var codonProfile = residue ? null : ZCurveCodonProfile.FromBinary(payload);
                     var residueProfile = residue ? ZCurveResidueProfile.FromBinary(payload) : null;
                     var genes = codonProfile?.Genes ?? residueProfile!.Genes;
+                    if (shifted)
+                    {
+                        // The row's windows in query layout, once for all the queries; they are the end of the payload.
+                        int size = residueProfile!.WindowCount * ZCurveResidueProfile.QueryStride;
+                        if (windows.Length < size) windows = new sbyte[size];
+                        ZCurveResidueProfile.QueryFromStored(payload.AsSpan(payload.Length - residueProfile.WindowCount * ZCurveResidueProfile.WindowBytes), windows);
+                    }
+                    double Shifted(int q, int g)
+                    {
+                        var stored = windows.AsSpan(genes[g].FirstWindow * ZCurveResidueProfile.QueryStride, genes[g].WindowCount * ZCurveResidueProfile.QueryStride);
+                        scorer!.Measure(atShifts[q], stored, ShiftedGeneScore.CommonWindows(atShifts[q][ShiftedGeneScore.Range], stored));
+                        return scorer.Score();
+                    }
                     for (int q = 0; q < queries.Count; q++)
                     {
                         if (!buckets[q].Contains(bucket)) continue;
@@ -118,7 +143,7 @@ namespace SequencePlatform.Core
                             var gene = genes[g];
                             if (gene.Family == ZCurveGeneProfile.NoFamily || gene.Family == query.Family || !rules[q](gene)) continue;
                             if (id == query.SequenceId && gene.Start == query.GeneStart && gene.End == query.GeneEnd && gene.Reverse == query.Reverse) continue;
-                            counts[q][Bin(residue ? residueProfile!.Score(residueQueries[q], g) : codonProfile!.Score(codonQueries[q], g))]++;
+                            counts[q][Bin(shifted ? Shifted(q, g) : residue ? residueProfile!.Score(residueQueries[q], g) : codonProfile!.Score(codonQueries[q], g))]++;
                         }
                     }
                 }

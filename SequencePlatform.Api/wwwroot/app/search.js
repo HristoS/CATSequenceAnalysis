@@ -94,7 +94,7 @@ export function SearchPage({ params }) {
 // The guide beside the search form: what the chosen question returns, what it accepts, and what is kept.
 function SearchGuide({ mode }) {
   const kept = mode === "protein"
-    ? "The protein is turned into its expected Z-curve windows and discarded: the search keeps those windows and a hash for 30 days, never the letters."
+    ? "The protein itself is kept only until the search has run, then deleted. Its expected Z-curve windows and a hash stay for 30 days with the results."
     : "The query is profiled and discarded: the search keeps both strands' profile and a hash for 30 days, never the DNA.";
   return html`<section class="panel"><h2>What you get</h2>${guides[mode].get}</section>
     <section class="panel"><h2>What it accepts</h2><ul>${guides[mode].accepts.map(a => html`<li key=${a}>${a}</li>`)}</ul></section>
@@ -166,7 +166,8 @@ function GeneHits({ items, picked, setPicked }) {
   return html`<div class="tablewrap"><table>
     <thead><tr><th class="num">#</th><th>Record</th><th>Gene</th><th>Family</th>
       <th class="num">Score<${Help}>1 minus the mean distance, per window, between the protein's expected Z-curve and the gene's stored one,
-        over the windows they share. 1 is a perfect match.<//></th>
+        over the windows they share. 1 is a perfect match. For the best 200 genes each window may slide up to 50 residues along the protein, at
+        a cost, so an insertion or another start doesn't spoil the match.<//></th>
       <th class="num">E<${Help}>${geneEHelp}<//></th></tr></thead>
     <tbody>${items.map(h => html`<tr key=${h.position} class=${picked?.position === h.position ? "row picked" : "row"} tabIndex="0"
         onClick=${() => setPicked(h)} onKeyDown=${e => { if (e.key === "Enter") setPicked(h); }}>

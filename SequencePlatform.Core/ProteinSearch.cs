@@ -1,4 +1,4 @@
-﻿using System.Buffers;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,9 +10,8 @@ namespace SequencePlatform.Core
 {
     /// <summary>
     /// A protein query as a search job keeps it (migration 0015): the expected Z-curve windows of
-    /// <see cref="ZCurveCodonProfile.FeaturesFromProtein"/>, the length and the SHA-256 of the letters. Since migration 0033 it also holds the
-    /// letters, but only until that search has run: they are deleted in the statement that marks the run done or failed, so the result keeps
-    /// its 30 days (D7) without them. The guarantee is that they are not retained, not that they were never written.
+    /// <see cref="ZCurveCodonProfile.FeaturesFromProtein"/>, the length and the SHA-256 of the letters, never the letters themselves. A job on
+    /// the residue layer holds those beside it (search_run.query_protein, migration 0033) until the search has run; see <see cref="SearchLog"/>.
     /// </summary>
     /// <param name="Axes">The expected windows, <see cref="FeaturesPerWindow"/> of its layer per window, before whitening and rounding: 27
     /// for <see cref="GeneLayer.Codon"/>, 41 for <see cref="GeneLayer.Residue"/>; a job queued before migration 0027
@@ -49,7 +48,20 @@ namespace SequencePlatform.Core
         }
 
         /// <summary>
-        /// Upper-cases the letters, drops white space and one final stop (*), and checks them: letters only, no internal stop, not DNA,
+        /// The letters a query is built from: upper case, without white space or one final stop (*). Whoever recuts the query later
+        /// (<see cref="ShiftedGeneScore"/>) must start from these, since any other character would move every window after it.
+        /// </summary>
+        public static string Letters(string protein)
+        {
+            var letters = new StringBuilder(protein.Length);
+            foreach (char c in protein)
+                if (!char.IsWhiteSpace(c)) letters.Append(char.ToUpperInvariant(c));
+            if (letters.Length > 0 && letters[^1] == '*') letters.Length--;
+            return letters.ToString();
+        }
+
+        /// <summary>
+        /// Takes the protein's <see cref="Letters"/> and checks them: letters only, no internal stop, not DNA,
         /// and <see cref="ProteinSearch.MinLengthAa"/> to <see cref="ProteinSearch.MaxLengthAa"/> long. Codon weights are uniform.
         /// </summary>
         /// <param name="layer">The gene layer to build the windows for: codon (default) or residue.</param>
@@ -62,11 +74,7 @@ namespace SequencePlatform.Core
                 MycoplasmaCode => ZCurveGeneProfile.mycoplasmaCode,
                 _ => throw new ArgumentException($"The genetic code is {StandardCode} (standard) or {MycoplasmaCode} (Mycoplasma and relatives, TGA = Trp)."),
             };
-            var letters = new StringBuilder(protein.Length);
-            foreach (char c in protein)
-                if (!char.IsWhiteSpace(c)) letters.Append(char.ToUpperInvariant(c));
-            if (letters.Length > 0 && letters[^1] == '*') letters.Length--;
-            var text = letters.ToString();
+            var text = Letters(protein);
 
             for (int i = 0; i < text.Length; i++)
                 if (text[i] is < 'A' or > 'Z')
@@ -107,7 +115,7 @@ namespace SequencePlatform.Core
     /// <param name="Family">The BV-BRC PGfam number, or <see cref="ZCurveGeneProfile.NoFamily"/>.</param>
     /// <param name="P">How often a gene of another family scores this high against a protein of this length (<see cref="ProteinScoreNull"/>);
     /// null before the null is built.</param>
-    /// <param name="Log10E">log10 of the expected number of genes from other families scoring this high in this search: p Ã— genes scored.</param>
+    /// <param name="Log10E">log10 of the expected number of genes from other families scoring this high in this search: p × genes scored.</param>
     /// <param name="GeneSequence">Which of a whole-assembly record's sequences the gene lies on (<see cref="GeneProfiles.SequenceNamesAsync"/>);
     /// 0 for a record whose genes lie on itself.</param>
     public sealed record ProteinHit(long SequenceId, int GeneStart, int GeneEnd, bool Reverse, int Family, double Score, PValue? P = null,
@@ -153,8 +161,9 @@ namespace SequencePlatform.Core
 
         /// <param name="protein">The query's letters, which the job holds only until this search has run (migration 0033). Given them, the best
         /// <see cref="ShiftedGeneScore.RescoreTop"/> genes are scored again with each of the query's windows free to slide along the protein
-        /// (<see cref="ShiftedGeneScore"/>); a rescored gene can only rise, so the winner is always one of them. Without them â€” a job queued
-        /// before 0033, or one whose protein the sweep cleared â€” the search scores exactly as it did before.</param>
+        /// (<see cref="ShiftedGeneScore"/>); a rescored gene can only rise, so the winner is always one of them. Without them (a job queued
+        /// before 0033, or one whose protein the sweep cleared) and on the codon layer, the search scores as it did before.</param>
+        /// <exception cref="ArgumentException">The letters aren't the ones <paramref name="query"/> was built from.</exception>
         public static async Task<ProteinSearchResult> SearchAsync(NpgsqlDataSource dataSource, ProteinQuery query, CatalogueFilter? filter = null,
             int top = 50, string? protein = null, CancellationToken cancellationToken = default)
         {
@@ -165,6 +174,8 @@ namespace SequencePlatform.Core
             var scoreRow = RowScorerOf(query);
             // Shifts need the letters and the residue layer's windows; the shortlist is kept wider than the answer, since only a rescored gene can rise.
             bool shifting = protein is not null && query.Layer == GeneLayer.Residue;
+            var letters = shifting ? ProteinQuery.Letters(protein!) : "";
+            if (shifting && letters.Length != query.LengthAa) throw new ArgumentException("The letters aren't the ones this query was built from.", nameof(protein));
             int keep = shifting ? Math.Max(top, ShiftedGeneScore.RescoreTop) : top;
             int workerCount = Environment.ProcessorCount;
             // Few rows in flight, so the pool's buffers are reused rather than a new array allocated per row.
@@ -206,8 +217,11 @@ namespace SequencePlatform.Core
 
             var results = await Task.WhenAll(workers);
             long scored = results.Sum(r => r.Scored);
-            var shortlist = results.SelectMany(r => r.Best.UnorderedItems.Select(item => item.Element)).ToList();
-            if (shifting) Rescore(shortlist, protein!, query);
+            // Every worker kept its own best, so the shortlist is cut to the best of all of them first: which genes are scored again must not
+            // depend on how many cores there are or which worker read which row.
+            var shortlist = results.SelectMany(r => r.Best.UnorderedItems.Select(item => item.Element))
+                .OrderByDescending(k => k.Hit, worseFirst).Take(keep).ToList();
+            if (shifting) Rescore(shortlist, letters, query);
             // A shifted score is not on the unshifted null's scale, so it reads its own version; with none built yet, hits carry no p or E.
             var nullModel = await ProteinScoreNull.LoadAsync(dataSource, query.Layer, shifting, cancellationToken);
             var hits = shortlist.Select(k => k.Hit)
@@ -216,15 +230,15 @@ namespace SequencePlatform.Core
             return new ProteinSearchResult(hits, scored, WeakSignal: false);
         }
 
-        // The shortlist scored again with each of the query's windows free to slide along the protein. The query is recut once per shift for the
-        // whole shortlist, which is where most of the 28 ms a query goes; every gene then costs only its own window distances and one dynamic
-        // programme. Shift 0 is always allowed, so no score falls and the order of the genes left out of the shortlist still holds.
+        // The best RescoreTop genes, which lead the list, scored again with each of the query's windows free to slide along the protein. The
+        // query is recut once per shift for all of them, which is most of the time this takes. Shift 0 is always allowed, so no score falls,
+        // and none of the genes left as they were can pass one that was scored again.
         private static void Rescore(List<Kept> shortlist, string protein, ProteinQuery query)
         {
             var atShifts = ShiftedGeneScore.AtShifts(protein, ShiftedGeneScore.Range, CodeOf(query.GeneticCode));
             var scorer = new ShiftedGeneScore(ShiftedGeneScore.Range, query.WindowCount);
             var unshifted = atShifts[ShiftedGeneScore.Range];
-            for (int i = 0; i < shortlist.Count; i++)
+            for (int i = 0; i < Math.Min(shortlist.Count, ShiftedGeneScore.RescoreTop); i++)
             {
                 if (shortlist[i].Windows is not { } windows) continue;
                 int windowCount = ShiftedGeneScore.CommonWindows(unshifted, windows);
@@ -234,7 +248,7 @@ namespace SequencePlatform.Core
             }
         }
 
-        private static string CodeOf(int geneticCode) => geneticCode == ProteinQuery.MycoplasmaCode
+        internal static string CodeOf(int geneticCode) => geneticCode == ProteinQuery.MycoplasmaCode
             ? ZCurveGeneProfile.mycoplasmaCode
             : ZCurveGeneProfile.standardCode;
 

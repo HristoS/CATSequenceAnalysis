@@ -1,4 +1,4 @@
-﻿#:project ../../SequencePlatform.Core/SequencePlatform.Core.csproj
+#:project ../../SequencePlatform.Core/SequencePlatform.Core.csproj
 #:include shared/GeneStructures.cs
 #:include shared/ProteinRelatives.cs
 #:property PublishAot=false
@@ -171,7 +171,7 @@ if (output is not null) File.WriteAllLines(output, lines);
 Console.WriteLine($"done in {watch.Elapsed.TotalSeconds:F0} s");
 
 // Today's search of one layer, then the shifted score of the best `mostRescored` genes; the flags of every grid cell per arm.
-void Evaluate(Layer layer, Asked a, int arm, int truth, sbyte[][] atShifts)
+void Evaluate(Layer layer, Asked a, int arm, int truth, ShiftedQuery atShifts)
 {
     var query = ProteinQuery.FromProtein(a.Protein, ProteinQuery.StandardCode, GeneLayer.Residue);
     var packed = ZCurveResidueProfile.QueryFromFeatures(query.Axes);

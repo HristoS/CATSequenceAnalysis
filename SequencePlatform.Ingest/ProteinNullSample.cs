@@ -58,7 +58,7 @@ namespace SequencePlatform.Ingest
                     try { query = ProteinQuery.FromProtein(protein.TrimEnd('*'), code, layer); }
                     catch (ArgumentException) { continue; }   // an internal stop, letters that aren't amino acids, or too short once trimmed
                     if (GeneProfiles.BucketOf(query.LengthAa) != bucket) continue;
-                    queries.Add(new ProteinNullQuery(query, family, id, p.Start, p.End, p.Reverse));
+                    queries.Add(new ProteinNullQuery(query, family, id, p.Start, p.End, p.Reverse, protein));
                     filled[bucket]++;
                 }
                 Console.WriteLine($"  {genome}: {queries.Count:N0} proteins, buckets filled {filled.Count(f => f >= perBucket)} of {filled.Length}");

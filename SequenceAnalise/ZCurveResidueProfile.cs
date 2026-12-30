@@ -360,15 +360,22 @@ namespace SequenceAnalyses
         /// </summary>
         public static sbyte[] QueryFromStored(ReadOnlySpan<byte> windows)
         {
+            var levels = new sbyte[windows.Length / WindowBytes * QueryStride];
+            QueryFromStored(windows, levels);
+            return levels;
+        }
+
+        /// <summary>The same into a buffer of at least <see cref="QueryStride"/> per window; the lanes no number uses are zeroed.</summary>
+        public static void QueryFromStored(ReadOnlySpan<byte> windows, Span<sbyte> levels)
+        {
             int count = windows.Length / WindowBytes;
-            var levels = new sbyte[count * QueryStride];
+            levels[..(count * QueryStride)].Clear();
             for (int w = 0; w < count; w++)
             {
                 var window = windows.Slice(w * WindowBytes, WindowBytes);
                 for (int f = 0; f < CodonCount; f++) levels[w * QueryStride + f] = (sbyte)window[f];
                 for (int i = 0; i < ResidueCount; i++) levels[w * QueryStride + ResidueLane + i] = (sbyte)LevelAt(window, CodonCount + i);
             }
-            return levels;
         }
 
         /// <summary>1 - the mean over the common windows of the Euclidean distance, in whitened units, between a query and gene <paramref name="gene"/>.</summary>

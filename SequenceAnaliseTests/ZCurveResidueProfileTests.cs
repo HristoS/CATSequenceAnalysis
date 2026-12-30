@@ -41,6 +41,42 @@ namespace SequenceAnaliseTests
             }
         }
 
+        // The dynamic programme against every pair of neighbouring shifts tried in turn, at several costs and steps, with and without the trace.
+        [Test]
+        public void TheShiftedScoreIsTheLeastCostOverEveryWayToShift()
+        {
+            const int reach = 12, stride = ZCurveResidueProfile.QueryStride;
+            var protein = Translate(RandomGene(900, seed: 720));
+            var gene = ZCurveResidueProfile.QueryFromGene(RandomGene(860, seed: 721));
+            var atShifts = ShiftedGeneScore.AtShifts(protein, reach);
+            int windows = ShiftedGeneScore.CommonWindows(atShifts[reach], gene);
+            Assert.That(windows, Is.EqualTo(5));
+            var scorer = new ShiftedGeneScore(reach, windows);
+            // Counted number by number, where the library takes eight shifts at a time.
+            double Distance(int w, int shift)
+            {
+                double Squared(int from, int count) => Enumerable.Range(w * stride + from, count).Sum(f => Math.Pow(atShifts[reach + shift][f] - gene[f], 2));
+                return Math.Sqrt(ZCurveResidueProfile.CodonStep * ZCurveResidueProfile.CodonStep * Squared(0, codonFeatures)
+                    + ZCurveResidueProfile.ResidueStep * ZCurveResidueProfile.ResidueStep * Squared(ZCurveResidueProfile.ResidueLane, residueFeatures));
+            }
+
+            foreach (var (cost, start, step) in new[] { (0.2, 0.0, 1), (0.02, 0.02, 1), (0.05, 0.1, 3), (0.0, 0.0, 1) })
+            {
+                var shifts = Enumerable.Range(-reach / step, 2 * (reach / step) + 1).Select(i => i * step).ToArray();
+                var least = shifts.Select(s => Distance(0, s) + start * Math.Abs(s)).ToArray();
+                for (int w = 1; w < windows; w++)
+                    least = shifts.Select(s => Distance(w, s) + shifts.Select((from, i) => least[i] + cost * Math.Abs(s - from)).Min()).ToArray();
+
+                scorer.Measure(atShifts, gene, windows);
+                var chosen = new int[windows];
+                double score = scorer.Score(cost, start, reach, null, step);
+                Assert.That(score, Is.EqualTo(1 - least.Min() / windows).Within(1e-12), $"cost {cost}, start {start}, step {step}");
+                Assert.That(scorer.Score(cost, start, reach, chosen, step), Is.EqualTo(score), "the trace doesn't change the score");
+                double paid = Enumerable.Range(0, windows).Sum(w => Distance(w, chosen[w]) + (w == 0 ? start * Math.Abs(chosen[0]) : cost * Math.Abs(chosen[w] - chosen[w - 1])));
+                Assert.That(1 - paid / windows, Is.EqualTo(score).Within(1e-12), "the shifts reported are the ones paid for");
+            }
+        }
+
         // A start codon, `codons` random sense codons, and a stop: a gene in coding orientation.
         private static string RandomGene(int codons, int seed)
         {

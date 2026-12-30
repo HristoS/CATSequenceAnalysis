@@ -35,7 +35,7 @@ namespace SequencePlatform.Tests
         {
             var protein = ZCurveGeneProfile.Translate(Generator.GetRandomDNA(900, seed: 33)).Replace('*', 'A');
             var query = ProteinQuery.FromProtein(protein, ProteinQuery.StandardCode, GeneLayer.Residue);
-            var request = new SearchRequest(SearchKind.Protein, new CatalogueFilter(Provider: "log"), 20);
+            var request = new SearchRequest(SearchKind.Protein, new CatalogueFilter(Provider: "log"), 20, GeneticCode: ProteinQuery.StandardCode);
 
             var id = await SearchLog.EnqueueAsync(ThrowawayDatabase.DataSource, request, query, protein);
             var queued = await SearchLog.ProteinQueryWithLettersAsync(ThrowawayDatabase.DataSource, id);
@@ -51,10 +51,60 @@ namespace SequencePlatform.Tests
             var abandoned = await SearchLog.EnqueueAsync(ThrowawayDatabase.DataSource, request, query, protein);
             Assert.That(await SearchLog.SweepProteinsAsync(ThrowawayDatabase.DataSource, DateTimeOffset.UtcNow - TimeSpan.FromHours(1)), Is.Zero,
                 "a job queued a moment ago is not swept");
-            Assert.That(await SearchLog.SweepProteinsAsync(ThrowawayDatabase.DataSource, DateTimeOffset.UtcNow), Is.EqualTo(1));
+            // An hour ahead, so the database's clock and this machine's needn't agree; other fixtures may have left queued jobs too.
+            Assert.That(await SearchLog.SweepProteinsAsync(ThrowawayDatabase.DataSource, DateTimeOffset.UtcNow + TimeSpan.FromHours(1)), Is.GreaterThanOrEqualTo(1));
             Assert.That((await SearchLog.ProteinQueryWithLettersAsync(ThrowawayDatabase.DataSource, abandoned)).Protein, Is.Null);
             Assert.That((await SearchLog.GetAsync(ThrowawayDatabase.DataSource, abandoned))!.Status, Is.EqualTo(SearchStatus.Queued),
                 "the sweep takes the letters, not the search");
+        }
+
+        [Test]
+        public async Task EveryWayAProteinJobEndsDeletesItsLetters()
+        {
+            var protein = ZCurveGeneProfile.Translate(Generator.GetRandomDNA(900, seed: 34)).Replace('*', 'A');
+            var request = new SearchRequest(SearchKind.Protein, new CatalogueFilter(Provider: "log"), 20, GeneticCode: ProteinQuery.StandardCode);
+            var dataSource = ThrowawayDatabase.DataSource;
+            // Read from the column itself: ProteinQueryWithLettersAsync answers null for an expired run whatever the column holds.
+            async Task<string?> StoredAsync(Guid id)
+            {
+                await using var command = dataSource.CreateCommand("select query_protein from search_run where public_id = $1");
+                command.Parameters.AddWithValue(id);
+                return await command.ExecuteScalarAsync() as string;
+            }
+            async Task<Guid> QueueAsync(GeneLayer layer = GeneLayer.Residue, string? letters = null) =>
+                await SearchLog.EnqueueAsync(dataSource, request, ProteinQuery.FromProtein(protein, layer: layer), letters ?? protein);
+
+            var failed = await QueueAsync();
+            Assert.That(await StoredAsync(failed), Is.EqualTo(protein), "held while it waits");
+            Assert.That(await SearchLog.FailAsync(dataSource, failed, "no stored level"), Is.True);
+            Assert.That(await StoredAsync(failed), Is.Null, "failed");
+
+            var expired = await QueueAsync();
+            Assert.That(await SearchLog.ExpireAsync(dataSource, expired), Is.True);
+            Assert.That(await StoredAsync(expired), Is.Null, "expired or deleted by its owner");
+
+            var stuck = await QueueAsync();
+            await using (var command = dataSource.CreateCommand(
+                "update search_run set status = 'running', started_at = now() - interval '2 hours', attempts = 1 where public_id = $1"))
+            {
+                command.Parameters.AddWithValue(stuck);
+                await command.ExecuteNonQueryAsync();
+            }
+            await SearchLog.RequeueStuckAsync(dataSource, DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+            Assert.That(await StoredAsync(stuck), Is.EqualTo(protein), "a requeued job still needs them");
+            await using (var command = dataSource.CreateCommand(
+                "update search_run set status = 'running', started_at = now() - interval '2 hours', attempts = 3 where public_id = $1"))
+            {
+                command.Parameters.AddWithValue(stuck);
+                await command.ExecuteNonQueryAsync();
+            }
+            await SearchLog.RequeueStuckAsync(dataSource, DateTimeOffset.UtcNow - TimeSpan.FromHours(1));
+            Assert.That((await SearchLog.GetAsync(dataSource, stuck))!.Status, Is.EqualTo(SearchStatus.Failed));
+            Assert.That(await StoredAsync(stuck), Is.Null, "given up on");
+
+            Assert.That(await StoredAsync(await QueueAsync(GeneLayer.Codon)), Is.Null, "the codon layer's score doesn't use them, so its jobs hold none");
+            Assert.That(await StoredAsync(await QueueAsync(letters: protein.ToLowerInvariant().Insert(60, "\r\n") + "*\r\n")), Is.EqualTo(protein),
+                "stored as the windows were built from them");
         }
 
         [Test]

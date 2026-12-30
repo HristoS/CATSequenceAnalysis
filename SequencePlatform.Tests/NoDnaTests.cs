@@ -48,7 +48,8 @@ namespace SequencePlatform.Tests
             watcher.Renamed += (_, e) => { lock (tempFiles) tempFiles.Add(e.FullPath); };
             watcher.EnableRaisingEvents = true;
 
-            factory = ApiHost.Create(RecordStore.MethodVersion, logs);
+            // The residue layer: the one whose protein searches hold their letters while they wait (migration 0033).
+            factory = ApiHost.Create(RecordStore.MethodVersion, logs, proteinLayer: GeneLayer.Residue);
             factory.UseKestrel(0);
             factory.StartServer();
         }

@@ -1,4 +1,4 @@
-﻿using SequenceAnalyses;
+using SequenceAnalyses;
 
 namespace SequenceAnaliseTests
 {

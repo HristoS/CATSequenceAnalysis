@@ -6,7 +6,7 @@ It stores no DNA: uploads and queries are profiled and discarded, as in the Inge
 carrying a unique 1 kbp marker goes through upload, find-similar, localize and rejected bodies, and afterwards no column of any
 table (bytea included), no log entry at any level and no temp file holds any 24 bp piece of the marker or of its reverse
 complement; a body over 32 MiB gets 413 and stores nothing. A marked 1,000 aa protein goes through protein search the same way,
-and no 24-letter piece of it is stored or logged either.
+and once its search has run no 24-letter piece of it is stored or logged either.
 
 ## Run it
 
@@ -203,8 +203,12 @@ and 2 (synonymous codons weighted equally, genetic code 11 or 4) and compared wi
 the NCBI-annotated eukaryotes', the predicted layers' and, for their owner, GenBank uploads' (the layer `ProteinSearch:Layer` names,
 below). A protein of 500 aa or more has windows of 333 positions from the start codon and meets the genes of 500 aa and up. A protein of
 50–499 aa is split into 5 equal windows and meets only the genes within 10% of its length, so the search reads only those length
-buckets. Proteins under 50 aa are refused with 400. The job keeps the windows, the length and the SHA-256 of the letters, never the
-letters (migration 0015). A hit is one gene: its record, `geneStartBp` (0-based) and `geneEndBp` (exclusive, stop codon included) on the
+buckets. Proteins under 50 aa are refused with 400. The job keeps the windows, the length and the SHA-256 of the letters (migration
+0015). On the residue layer it also holds the letters, only until the search has run (migration 0033, `search_run.query_protein`): the
+worker needs them to score the best 200 genes again with each of the query's windows free to slide along the protein
+(`ShiftedGeneScore`), and the statement that marks the search done, failed or expired deletes them. The worker clears any still waiting
+after `SearchWorker:KeepProteinFor` (6 hours); such a search then runs without shifts. A `pg_dump` taken while a search waits holds its
+protein, and PostgreSQL's own files may until vacuum. A hit is one gene: its record, `geneStartBp` (0-based) and `geneEndBp` (exclusive, stop codon included) on the
 stored strand, its `strand`, its protein family (`familyId`, PGF_…) and that family's `product` where it has one, and the gene's own
 name. There is one list, Ranked. `weakSignal` stays false for proteins.
 

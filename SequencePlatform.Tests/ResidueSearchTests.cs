@@ -27,7 +27,7 @@ namespace SequencePlatform.Tests
         }
 
         // A record of `genes`, each its own family, written as the gene passes write it: both layers.
-        private static async Task<(long Id, string[] Genes)> StoreAsync(string accession, int count, int seed, int family)
+        private static async Task<(long Id, string[] Genes)> StoreAsync(string accession, int count, int seed, int family, string provider = provider)
         {
             var genes = Enumerable.Range(0, count).Select(i => RandomGene(i % 2 == 0 ? 640 : 180, seed + i)).ToArray();
             var flank = Generator.GetRandomDNA(200, seed);
@@ -67,6 +67,133 @@ namespace SequencePlatform.Tests
                     new CatalogueFilter(Provider: provider), top: 1);
                 Assert.That(codon.Hits.Single().Family, Is.EqualTo(9_100 + g), "the codon layer still searches as before");
             }
+        }
+
+        // The library's own shifted score of a stored gene, by a path the search doesn't take: from the profile, not from the row's bytes.
+        private static double ShiftedScore(string protein, ZCurveResidueProfile stored, int gene)
+        {
+            var atShifts = ShiftedGeneScore.AtShifts(protein, ShiftedGeneScore.Range);
+            var windows = ZCurveResidueProfile.QueryFromFeatures(stored.WindowsOf(gene));
+            int common = ShiftedGeneScore.CommonWindows(atShifts[ShiftedGeneScore.Range], windows);
+            var scorer = new ShiftedGeneScore(ShiftedGeneScore.Range, common);
+            scorer.Measure(atShifts, windows, common);
+            return scorer.Score();
+        }
+
+        [Test]
+        public async Task WithItsLettersAQueryForgivesAMovedStart()
+        {
+            const string own = "residue-shifted";
+            var (id, genes) = await StoreAsync("RS000010", 6, 440, 9_300, own);
+            var stored = (await GeneProfiles.ReadResidueAsync(ThrowawayDatabase.DataSource, id))!;
+            // Gene 0 (641 aa) as another annotation might call it, 20 residues further on.
+            var protein = ZCurveGeneProfile.Translate(genes[0])[20..];
+            var query = ProteinQuery.FromProtein(protein, layer: GeneLayer.Residue);
+            var filter = new CatalogueFilter(Provider: own);
+
+            var plain = await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, query, filter);
+            var shifted = await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, query, filter, protein: protein);
+            // As a request body may carry them: lower case, Windows line ends, a stop.
+            var asSent = await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, query, filter, protein: protein.ToLowerInvariant().Insert(60, "\r\n") + "*\r\n");
+
+            int gene = Enumerable.Range(0, stored.Genes.Count).Single(i => stored.Genes[i].Family == 9_300);
+            var before = plain.Hits.Single(h => h.Family == 9_300).Score;
+            Assert.That(shifted.Hits[0].Family, Is.EqualTo(9_300));
+            Assert.That(shifted.Hits[0].Score, Is.EqualTo(ShiftedScore(protein, stored, gene)), "the search's score is the library's");
+            Assert.That(shifted.Hits[0].Score, Is.GreaterThan(before + 0.5), "the start 20 residues on no longer costs it");
+            Assert.That(asSent.Hits, Is.EqualTo(shifted.Hits));
+            Assert.That(async () => await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, query, filter, protein: protein[1..]), Throws.ArgumentException);
+
+            var codon = ProteinQuery.FromProtein(protein);
+            Assert.That((await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, codon, filter, protein: protein)).Hits,
+                Is.EqualTo((await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, codon, filter)).Hits), "the codon layer has no shifts");
+        }
+
+        [Test]
+        public async Task OnlyTheBestTwoHundredOfTheWholeSearchAreScoredAgain()
+        {
+            // 320 genes of 181 aa over four records, so several workers each hold part of the best 200.
+            const string own = "residue-shortlist";
+            string? protein = null;
+            for (int r = 0; r < 4; r++)
+            {
+                var (_, genes) = await StoreAsync($"RS00002{r}", 160, 10_000 + 1_000 * r, 20_000 + 1_000 * r, own);
+                protein ??= ZCurveGeneProfile.Translate(genes[1]);
+            }
+            var query = ProteinQuery.FromProtein(protein!, layer: GeneLayer.Residue);
+            var filter = new CatalogueFilter(Provider: own);
+            var plain = (await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, query, filter, top: 1_000)).Hits;
+            var shifted = (await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, query, filter, top: 1_000, protein: protein)).Hits;
+            Assert.That((plain.Count, shifted.Count), Is.EqualTo((320, 320)));
+
+            var scoreOf = shifted.ToDictionary(h => h.Family, h => h.Score);
+            Assert.That(plain.Skip(ShiftedGeneScore.RescoreTop).All(h => scoreOf[h.Family] == h.Score), Is.True, "past the shortlist nothing moves");
+            Assert.That(plain.Take(ShiftedGeneScore.RescoreTop).All(h => scoreOf[h.Family] >= h.Score), Is.True, "a rescored gene can only rise");
+            Assert.That(plain.Take(ShiftedGeneScore.RescoreTop).Count(h => scoreOf[h.Family] > h.Score), Is.GreaterThan(150), "unrelated genes rise too, which is why the null is its own");
+            Assert.That(shifted.Select(h => h.Score), Is.Ordered.Descending);
+            var top = (await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, query, filter, top: 20, protein: protein)).Hits;
+            Assert.That(top.Select(h => h.Family), Is.EqualTo(shifted.Take(20).Select(h => h.Family)), "the answer doesn't depend on how many are asked for");
+        }
+
+        [Test]
+        public async Task TheNullOfShiftedScoresIsItsOwnVersionAndIsWhatAShiftedSearchReads()
+        {
+            const string own = "residue-shifted-null";
+            var (id, genes) = await StoreAsync("RS000030", 8, 460, 9_400, own);
+            var stored = (await GeneProfiles.ReadResidueAsync(ThrowawayDatabase.DataSource, id))!;
+            ProteinNullQuery Query(int g, GeneLayer layer = GeneLayer.Residue, bool letters = true)
+            {
+                var gene = stored.Genes.Single(x => x.Family == 9_400 + g);
+                var protein = ZCurveGeneProfile.Translate(genes[g]);
+                return new ProteinNullQuery(ProteinQuery.FromProtein(protein, layer: layer), 9_400 + g, id, gene.Start, gene.End, gene.Reverse, letters ? protein : null);
+            }
+            var dataSource = ThrowawayDatabase.DataSource;
+            var queries = new[] { Query(0), Query(1) };   // one long gene, one short: a bucket each
+            var plain = await ProteinScoreNull.BuildAsync(dataSource, queries);
+            var shifted = await ProteinScoreNull.BuildAsync(dataSource, queries, shifted: true);
+
+            Assert.That(shifted.Select(c => (c.Bucket, c.Pairs)), Is.EqualTo(plain.Select(c => (c.Bucket, c.Pairs))), "the same pairs");
+            foreach (var (before, after) in plain.Zip(shifted))
+            {
+                Assert.That(before.Exceed.Zip(after.Exceed).All(e => e.Second >= e.First), Is.True, "shifts only raise a score");
+                Assert.That(after.Exceed, Is.Not.EqualTo(before.Exceed));
+            }
+
+            // The short query's cell again, gene by gene from the profiles, over every public record the fixtures stored.
+            var ids = new List<long>();
+            await using (var command = dataSource.CreateCommand("select distinct g.sequence_id from gene_profile_residue g join sequence_record r on r.id = g.sequence_id " +
+                "join sequence_source s on s.id = r.source_id where s.owner_id is null"))
+            await using (var reader = await command.ExecuteReaderAsync())
+                while (await reader.ReadAsync()) ids.Add(reader.GetInt64(0));
+            var short1 = queries[1];
+            var rule = ProteinSearch.CandidateRule(short1.Query);
+            var buckets = GeneProfiles.BucketsFor(short1.Query.LengthAa, ProteinSearch.LengthBand).ToHashSet();
+            var scores = new List<double>();
+            foreach (var record in ids)
+            {
+                var profile = (await GeneProfiles.ReadResidueAsync(dataSource, record))!;
+                for (int g = 0; g < profile.Genes.Count; g++)
+                    if (profile.Genes[g].Family is var family && family != ZCurveGeneProfile.NoFamily && family != short1.Family
+                        && buckets.Contains(GeneProfiles.BucketOf(profile.Genes[g].Residues)) && rule(profile.Genes[g]))
+                        scores.Add(ShiftedScore(short1.Protein!, profile, g));
+            }
+            var cell = shifted.Single(c => c.Bucket == GeneProfiles.BucketOf(short1.Query.LengthAa));
+            Assert.That(cell.Pairs, Is.EqualTo(scores.Count));
+            double median = scores.Order().ElementAt(scores.Count / 2);
+            int bin = Enumerable.Range(0, ProteinScoreNull.Bins + 1).Last(b => ProteinScoreNull.LowerEdge(b) <= median);
+            Assert.That(cell.Exceed[bin], Is.EqualTo(scores.Count(s => s >= ProteinScoreNull.LowerEdge(bin))));
+
+            Assert.That(ProteinScoreNull.MethodVersionOf(GeneLayer.Residue, shifted: true), Is.EqualTo("8"));
+            var loaded = (await ProteinScoreNull.LoadAsync(dataSource, GeneLayer.Residue, shifted: true))!;
+            var filter = new CatalogueFilter(Provider: own);
+            var result = await ProteinSearch.SearchAsync(dataSource, short1.Query, filter, protein: short1.Protein);
+            Assert.That(result.Hits, Has.Count.GreaterThan(1));
+            foreach (var hit in result.Hits)
+                Assert.That((hit.P, hit.Log10E), Is.EqualTo(((PValue?)loaded.Assess(short1.Query.LengthAa, hit.Score, result.Candidates)!.Value.P,
+                    (double?)loaded.Assess(short1.Query.LengthAa, hit.Score, result.Candidates)!.Value.Log10E)));
+
+            Assert.That(async () => await ProteinScoreNull.BuildAsync(dataSource, [Query(0, letters: false)], shifted: true), Throws.ArgumentException, "no letters");
+            Assert.That(async () => await ProteinScoreNull.BuildAsync(dataSource, [Query(0, GeneLayer.Codon)], shifted: true), Throws.ArgumentException, "no shifts on the codon layer");
         }
 
         [Test]
