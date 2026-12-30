@@ -233,6 +233,8 @@ namespace SequencePlatform.Tests
                 Assert.That(rejected.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
                 Assert.That(Holds(await rejected.Content.ReadAsStringAsync(), pieces), Is.False, "the error repeats the body");
             }
+            // Since migration 0033 a protein job holds its query letters until it has run, so this asserts that they are not retained: both
+            // searches are done above, and search_run.query_protein went with the statement that marked each of them done.
             Assert.That(await ColumnsHoldingAsync(pieces), Is.Empty, "columns holding a piece of the marker");
             var entries = logs.Entries;
             Assert.That(entries.Where(e => Holds(e, pieces)), Is.Empty, "log entries holding a piece of the marker");

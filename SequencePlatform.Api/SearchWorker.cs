@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using SequencePlatform.Core;
@@ -28,6 +28,13 @@ namespace SequencePlatform.Api
 
         /// <summary>How often to apply D7's expiry and reload the score null and neighbour graphs (rebuilt by the Ingest).</summary>
         public TimeSpan MaintenanceInterval { get; set; } = TimeSpan.FromMinutes(10);
+
+        /// <summary>
+        /// How long a queued protein search may keep its query protein (migration 0033). A job that has run holds none — it goes with the
+        /// statement that marks the run done or failed — so this only clears what a worker that stopped mid-job left behind. Hours, not D7's
+        /// 30 days, because the letters are the search's input, not its result.
+        /// </summary>
+        public TimeSpan KeepProteinFor { get; set; } = TimeSpan.FromHours(6);
     }
 
     /// <summary>
@@ -95,10 +102,13 @@ namespace SequencePlatform.Api
         {
             var expired = await SearchLog.ExpireDueAsync(dataSource, cancellationToken);
             var (requeued, failed) = await SearchLog.RequeueStuckAsync(dataSource, DateTimeOffset.UtcNow - settings.StuckAfter, cancellationToken);
+            // A query protein outlives its own search only if a worker stopped mid-job; it goes in hours, not D7's 30 days (migration 0033).
+            int swept = await SearchLog.SweepProteinsAsync(dataSource, DateTimeOffset.UtcNow - settings.KeepProteinFor, cancellationToken);
             await similar.RefreshAsync(cancellationToken);
             await localization.RefreshAsync(cancellationToken);
-            if (expired + requeued + failed > 0)
-                logger.LogInformation("Maintenance: {Expired} search(es) expired (D7), {Requeued} stuck requeued, {Failed} failed", expired, requeued, failed);
+            if (expired + requeued + failed + swept > 0)
+                logger.LogInformation("Maintenance: {Expired} search(es) expired (D7), {Requeued} stuck requeued, {Failed} failed, " +
+                    "{Swept} query protein(s) cleared", expired, requeued, failed, swept);
         }
 
         private async Task RunAsync(Guid id, SimilaritySearch similar, Localization localization, CancellationToken cancellationToken)
@@ -113,8 +123,10 @@ namespace SequencePlatform.Api
                 bool saved;
                 if (request.Kind == SearchKind.Protein)
                 {
-                    if (await SearchLog.ProteinQueryAsync(dataSource, id, cancellationToken) is not { } protein) return;
-                    var result = await ProteinSearch.SearchAsync(dataSource, protein, request.Filter, request.Top, cancellationToken);
+                    // The letters come with the job while it is unfinished (migration 0033); without them the search scores as it did before 0033.
+                    var (asked, letters) = await SearchLog.ProteinQueryWithLettersAsync(dataSource, id, cancellationToken);
+                    if (asked is null) return;
+                    var result = await ProteinSearch.SearchAsync(dataSource, asked, request.Filter, request.Top, letters, cancellationToken);
                     saved = await SearchLog.SaveAsync(dataSource, id, result, cancellationToken);
                 }
                 else if (await SearchLog.QueryAsync(dataSource, id, cancellationToken) is not { } query)

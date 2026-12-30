@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using Npgsql;
 using SequenceAnalyses;
 
@@ -18,18 +18,22 @@ namespace SequencePlatform.Core
     public sealed class ProteinScoreNull
     {
         // "6" since 2026-12-21: the codon layer's score (ZCurveCodonProfile) on the grid from lowestScore. "3" (W3b, 2026-11-25) binned the
-        // same score on 0..1, where every pair fell in bin 0 (results/README.md §2, the protein null's real score range). "1" was the
+        // same score on 0..1, where every pair fell in bin 0 (results/README.md Â§2, the protein null's real score range). "1" was the
         // unweighted classic score, "2" the weighted one; migration 0027 deleted their rows. Until build-protein-null runs, hits carry no p or E.
         public const string MethodVersion = "6";
         // "7" since 2026-12-21: the residue layer's score (ZCurveResidueProfile, the mixed layout) on the same grid, built beside "6" by
         // build-protein-null --layer residue. "5" was the same score on 0..1, "4" the all-4-bit layout's (L41, migration 0030).
         public const string ResidueMethodVersion = "7";
+        // "8" since 2026-12-30: the residue layer scored with ShiftedGeneScore, where each of the query's windows may slide along the protein at
+        // a cost per residue moved. Its own version because the shifts raise every score, so a hit's score is not on "7"'s scale and "7"'s p
+        // would understate it. Until build-protein-null has built "8", a shifted search reports no p or E rather than a wrong one.
+        public const string ShiftedResidueMethodVersion = "8";
 
-        /// <summary>The method version a layer's null is stored under.</summary>
-        public static string MethodVersionOf(GeneLayer layer) => layer switch
+        /// <summary>The method version a layer's null is stored under; <paramref name="shifted"/> picks the one built for shifted scores.</summary>
+        public static string MethodVersionOf(GeneLayer layer, bool shifted = false) => layer switch
         {
             GeneLayer.Codon => MethodVersion,
-            GeneLayer.Residue => ResidueMethodVersion,
+            GeneLayer.Residue => shifted ? ShiftedResidueMethodVersion : ResidueMethodVersion,
             _ => throw new ArgumentException("Only the codon and residue layers have a protein null.", nameof(layer)),
         };
         public const int Bins = 2000;   // score grid of (1 - lowestScore) / Bins from lowestScore to 1
@@ -49,13 +53,14 @@ namespace SequencePlatform.Core
 
         /// <summary>The stored null of the codon layer; null when none is built.</summary>
         public static Task<ProteinScoreNull?> LoadAsync(NpgsqlDataSource dataSource, CancellationToken cancellationToken = default) =>
-            LoadAsync(dataSource, GeneLayer.Codon, cancellationToken);
+            LoadAsync(dataSource, GeneLayer.Codon, false, cancellationToken);
 
-        /// <summary>The stored null of a layer; null when none is built.</summary>
-        public static async Task<ProteinScoreNull?> LoadAsync(NpgsqlDataSource dataSource, GeneLayer layer, CancellationToken cancellationToken = default)
+        /// <summary>The stored null of a layer, for shifted scores when <paramref name="shifted"/>; null when none is built.</summary>
+        public static async Task<ProteinScoreNull?> LoadAsync(NpgsqlDataSource dataSource, GeneLayer layer, bool shifted = false,
+            CancellationToken cancellationToken = default)
         {
             await using var command = dataSource.CreateCommand("select bucket, queries, pairs, exceed from protein_score_null where method_version = $1");
-            command.Parameters.AddWithValue(MethodVersionOf(layer));
+            command.Parameters.AddWithValue(MethodVersionOf(layer, shifted));
             var cells = new Dictionary<int, Cell>();
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))

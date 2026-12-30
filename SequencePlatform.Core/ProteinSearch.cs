@@ -1,4 +1,4 @@
-using System.Buffers;
+﻿using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -10,7 +10,9 @@ namespace SequencePlatform.Core
 {
     /// <summary>
     /// A protein query as a search job keeps it (migration 0015): the expected Z-curve windows of
-    /// <see cref="ZCurveCodonProfile.FeaturesFromProtein"/>, the length and the SHA-256 of the letters, never the letters themselves.
+    /// <see cref="ZCurveCodonProfile.FeaturesFromProtein"/>, the length and the SHA-256 of the letters. Since migration 0033 it also holds the
+    /// letters, but only until that search has run: they are deleted in the statement that marks the run done or failed, so the result keeps
+    /// its 30 days (D7) without them. The guarantee is that they are not retained, not that they were never written.
     /// </summary>
     /// <param name="Axes">The expected windows, <see cref="FeaturesPerWindow"/> of its layer per window, before whitening and rounding: 27
     /// for <see cref="GeneLayer.Codon"/>, 41 for <see cref="GeneLayer.Residue"/>; a job queued before migration 0027
@@ -105,7 +107,7 @@ namespace SequencePlatform.Core
     /// <param name="Family">The BV-BRC PGfam number, or <see cref="ZCurveGeneProfile.NoFamily"/>.</param>
     /// <param name="P">How often a gene of another family scores this high against a protein of this length (<see cref="ProteinScoreNull"/>);
     /// null before the null is built.</param>
-    /// <param name="Log10E">log10 of the expected number of genes from other families scoring this high in this search: p × genes scored.</param>
+    /// <param name="Log10E">log10 of the expected number of genes from other families scoring this high in this search: p Ã— genes scored.</param>
     /// <param name="GeneSequence">Which of a whole-assembly record's sequences the gene lies on (<see cref="GeneProfiles.SequenceNamesAsync"/>);
     /// 0 for a record whose genes lie on itself.</param>
     public sealed record ProteinHit(long SequenceId, int GeneStart, int GeneEnd, bool Reverse, int Family, double Score, PValue? P = null,
@@ -149,14 +151,21 @@ namespace SequencePlatform.Core
             return bySequence != 0 ? bySequence : b.GeneStart.CompareTo(a.GeneStart);
         });
 
+        /// <param name="protein">The query's letters, which the job holds only until this search has run (migration 0033). Given them, the best
+        /// <see cref="ShiftedGeneScore.RescoreTop"/> genes are scored again with each of the query's windows free to slide along the protein
+        /// (<see cref="ShiftedGeneScore"/>); a rescored gene can only rise, so the winner is always one of them. Without them â€” a job queued
+        /// before 0033, or one whose protein the sweep cleared â€” the search scores exactly as it did before.</param>
         public static async Task<ProteinSearchResult> SearchAsync(NpgsqlDataSource dataSource, ProteinQuery query, CatalogueFilter? filter = null,
-            int top = 50, CancellationToken cancellationToken = default)
+            int top = 50, string? protein = null, CancellationToken cancellationToken = default)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(top, 1);
             var table = GeneProfiles.TableOf(query.Layer);
             var visible = await Catalogue.IdsAsync(dataSource, filter ?? new CatalogueFilter(), cancellationToken);
             var candidate = CandidateRule(query);
             var scoreRow = RowScorerOf(query);
+            // Shifts need the letters and the residue layer's windows; the shortlist is kept wider than the answer, since only a rescored gene can rise.
+            bool shifting = protein is not null && query.Layer == GeneLayer.Residue;
+            int keep = shifting ? Math.Max(top, ShiftedGeneScore.RescoreTop) : top;
             int workerCount = Environment.ProcessorCount;
             // Few rows in flight, so the pool's buffers are reused rather than a new array allocated per row.
             var rows = Channel.CreateBounded<(long Id, byte[] Payload, int Length)>(4 * workerCount);
@@ -164,7 +173,7 @@ namespace SequencePlatform.Core
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             var workers = Enumerable.Range(0, workerCount).Select(_ => Task.Run(async () =>
             {
-                try { return await ScoreAsync(rows.Reader, scoreRow, candidate, top, stop.Token); }
+                try { return await ScoreAsync(rows.Reader, scoreRow, candidate, keep, shifting, stop.Token); }
                 catch { stop.Cancel(); throw; }
             }, cancellationToken)).ToArray();
 
@@ -197,12 +206,37 @@ namespace SequencePlatform.Core
 
             var results = await Task.WhenAll(workers);
             long scored = results.Sum(r => r.Scored);
-            var nullModel = await ProteinScoreNull.LoadAsync(dataSource, query.Layer, cancellationToken);
-            var hits = results.SelectMany(r => r.Best.UnorderedItems.Select(item => item.Element))
+            var shortlist = results.SelectMany(r => r.Best.UnorderedItems.Select(item => item.Element)).ToList();
+            if (shifting) Rescore(shortlist, protein!, query);
+            // A shifted score is not on the unshifted null's scale, so it reads its own version; with none built yet, hits carry no p or E.
+            var nullModel = await ProteinScoreNull.LoadAsync(dataSource, query.Layer, shifting, cancellationToken);
+            var hits = shortlist.Select(k => k.Hit)
                 .OrderByDescending(h => h, worseFirst).Take(top)
                 .Select(h => nullModel?.Assess(query.LengthAa, h.Score, scored) is { } e ? h with { P = e.P, Log10E = e.Log10E } : h).ToList();
             return new ProteinSearchResult(hits, scored, WeakSignal: false);
         }
+
+        // The shortlist scored again with each of the query's windows free to slide along the protein. The query is recut once per shift for the
+        // whole shortlist, which is where most of the 28 ms a query goes; every gene then costs only its own window distances and one dynamic
+        // programme. Shift 0 is always allowed, so no score falls and the order of the genes left out of the shortlist still holds.
+        private static void Rescore(List<Kept> shortlist, string protein, ProteinQuery query)
+        {
+            var atShifts = ShiftedGeneScore.AtShifts(protein, ShiftedGeneScore.Range, CodeOf(query.GeneticCode));
+            var scorer = new ShiftedGeneScore(ShiftedGeneScore.Range, query.WindowCount);
+            var unshifted = atShifts[ShiftedGeneScore.Range];
+            for (int i = 0; i < shortlist.Count; i++)
+            {
+                if (shortlist[i].Windows is not { } windows) continue;
+                int windowCount = ShiftedGeneScore.CommonWindows(unshifted, windows);
+                if (windowCount == 0) continue;
+                scorer.Measure(atShifts, windows, windowCount);
+                shortlist[i] = shortlist[i] with { Hit = shortlist[i].Hit with { Score = scorer.Score() } };
+            }
+        }
+
+        private static string CodeOf(int geneticCode) => geneticCode == ProteinQuery.MycoplasmaCode
+            ? ZCurveGeneProfile.mycoplasmaCode
+            : ZCurveGeneProfile.standardCode;
 
         /// <summary>Which genes a query is compared with: from 500 aa the long genes, below that the genes within <see cref="LengthBand"/> of its length.</summary>
         public static Func<ZCurveGeneProfile.Gene, bool> CandidateRule(ProteinQuery query) => query.LengthAa >= ZCurveGeneProfile.LongResidues
@@ -224,21 +258,32 @@ namespace SequencePlatform.Core
             return (row, genes, candidate, hit) => ZCurveCodonProfile.ScoreRow(row, codon, genes, candidate, hit);
         }
 
-        private static async Task<(PriorityQueue<ProteinHit, ProteinHit> Best, long Scored)> ScoreAsync(
+        // A kept hit, with the gene's own windows when the search will score it again with shifts; the windows are copied out of the row
+        // before its pooled buffer goes back, which is the only moment they are in reach.
+        private readonly record struct Kept(ProteinHit Hit, sbyte[]? Windows);
+
+        private static async Task<(PriorityQueue<Kept, ProteinHit> Best, long Scored)> ScoreAsync(
             ChannelReader<(long Id, byte[] Payload, int Length)> rows, RowScorer scoreRow, Func<ZCurveGeneProfile.Gene, bool> candidate, int top,
-            CancellationToken cancellationToken)
+            bool keepWindows, CancellationToken cancellationToken)
         {
-            var best = new PriorityQueue<ProteinHit, ProteinHit>(top + 1, worseFirst);
+            var best = new PriorityQueue<Kept, ProteinHit>(top + 1, worseFirst);
             long scored = 0;
             var genes = Array.Empty<ZCurveGeneProfile.Gene>();
             long id = 0;
-            // One delegate for the worker's lifetime; it reads the current row's id.
+            byte[] row = [];
+            int payloadAt = 0;
+            // One delegate for the worker's lifetime; it reads the current row's id, bytes and where its windows begin.
             Action<ZCurveGeneProfile.Gene, double> keep = (gene, score) =>
             {
                 scored++;
                 var hit = new ProteinHit(id, gene.Start, gene.End, gene.Reverse, gene.Family, score, GeneSequence: gene.Chromosome);
-                if (best.Count < top) best.Enqueue(hit, hit);
-                else if (worseFirst.Compare(hit, best.Peek()) > 0) best.EnqueueDequeue(hit, hit);
+                if (best.Count >= top && best.TryPeek(out _, out var worst) && worseFirst.Compare(hit, worst) <= 0) return;
+                var windows = keepWindows
+                    ? ZCurveResidueProfile.QueryFromStored(row.AsSpan(payloadAt + gene.FirstWindow * ZCurveResidueProfile.WindowBytes,
+                        gene.WindowCount * ZCurveResidueProfile.WindowBytes))
+                    : null;
+                if (best.Count < top) best.Enqueue(new Kept(hit, windows), hit);
+                else best.EnqueueDequeue(new Kept(hit, windows), hit);
             };
             await foreach (var (rowId, payload, length) in rows.ReadAllAsync(cancellationToken))
             {
@@ -247,7 +292,8 @@ namespace SequencePlatform.Core
                     var bytes = payload.AsSpan(0, length);
                     int geneCount = ZCurveGeneProfile.GeneCountOf(bytes);
                     if (genes.Length < geneCount) genes = new ZCurveGeneProfile.Gene[geneCount];
-                    id = rowId;
+                    (id, row) = (rowId, payload);
+                    if (keepWindows) payloadAt = ZCurveResidueProfile.PayloadOffsetOf(bytes, genes.AsSpan(0, geneCount));
                     scoreRow(bytes, genes, candidate, keep);
                 }
                 finally

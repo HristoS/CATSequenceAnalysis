@@ -123,9 +123,12 @@ namespace SequencePlatform.Api
             var search = new SearchRequest(SearchKind.Protein, filter, CheckTop(top, MaxTop), GeneticCode: code);
             if (RequestBody.Format(request) != BodyFormat.Fasta) return RequestBody.Unsupported();
             // Built for the configured layer (ProteinSearchOptions); the job keeps it, so the worker scores it against that layer.
-            var query = ProteinQuery.FromProtein(await RequestBody.ReadProteinAsync(request, cancellationToken), code, proteinSearch.Value.Layer);
+            var letters = await RequestBody.ReadProteinAsync(request, cancellationToken);
+            var query = ProteinQuery.FromProtein(letters, code, proteinSearch.Value.Layer);
 
-            var id = await SearchLog.EnqueueAsync(dataSource, search, query, cancellationToken);
+            // The letters go with the job only until it has run (migration 0033), so the worker — a different process — can recut the query's
+            // windows for ShiftedGeneScore. SearchLog deletes them in the statement that marks the run done or failed.
+            var id = await SearchLog.EnqueueAsync(dataSource, search, query, letters, cancellationToken);
             // Hash and length only: the protein never reaches a log.
             loggers.CreateLogger(typeof(SearchEndpoints).FullName!).LogInformation(
                 "User {UserId} queued {Kind} search {SearchId}: {Residues} aa, code {Code}, sha256 {Sha256}",

@@ -348,6 +348,29 @@ namespace SequenceAnalyses
         /// <summary>The whitened step of number <paramref name="f"/>: <see cref="CodonStep"/> for the 27, <see cref="ResidueStep"/> for the 14.</summary>
         public static double StepOf(int f) => f < CodonCount ? CodonStep : ResidueStep;
 
+        /// <summary>
+        /// Where a stored row's windows begin, with <paramref name="genes"/> filled as <see cref="ScoreRow"/> fills it. A search that scores a
+        /// row and then wants one gene's windows back (<see cref="ShiftedGeneScore"/>) reads this once per row instead of per gene.
+        /// </summary>
+        public static int PayloadOffsetOf(ReadOnlySpan<byte> bytes, Span<ZCurveGeneProfile.Gene> genes) => ReadGenes(bytes, genes).Offset;
+
+        /// <summary>
+        /// Stored windows (<see cref="WindowBytes"/> each, as a row holds them) as query-layout levels (<see cref="QueryStride"/> each): the
+        /// same numbers, moved into the lanes a query uses, so a gene can be compared with a query by the same arithmetic either way.
+        /// </summary>
+        public static sbyte[] QueryFromStored(ReadOnlySpan<byte> windows)
+        {
+            int count = windows.Length / WindowBytes;
+            var levels = new sbyte[count * QueryStride];
+            for (int w = 0; w < count; w++)
+            {
+                var window = windows.Slice(w * WindowBytes, WindowBytes);
+                for (int f = 0; f < CodonCount; f++) levels[w * QueryStride + f] = (sbyte)window[f];
+                for (int i = 0; i < ResidueCount; i++) levels[w * QueryStride + ResidueLane + i] = (sbyte)LevelAt(window, CodonCount + i);
+            }
+            return levels;
+        }
+
         /// <summary>1 - the mean over the common windows of the Euclidean distance, in whitened units, between a query and gene <paramref name="gene"/>.</summary>
         public double Score(sbyte[] query, int gene)
         {

@@ -13,6 +13,34 @@ namespace SequenceAnaliseTests
         private const string hydropathyOrder = "ARNDCQEGHILKMFPSTWYV";
         private static readonly double[] kyteDoolittle = [1.8, -4.5, -3.5, -3.5, 2.5, -3.5, -3.5, -0.4, -3.2, 4.5, 3.8, -3.9, 1.9, 2.8, -1.6, -0.8, -0.7, -0.9, -1.3, 4.2];
 
+        // What a search does when it scores a shortlisted gene again with shifts (ShiftedGeneScore, 2026-12-30): it takes the gene's windows
+        // out of the stored row rather than rebuilding a profile, and with no shift the answer must be the stored row's own score, to the bit.
+        [Test]
+        public void StoredWindowsReadAsAQueryGiveTheSameScoreAsTheRow()
+        {
+            var genes = Enumerable.Range(0, 6).Select(i => RandomGene(120 + 40 * i, seed: 700 + i)).ToList();
+            var profile = ZCurveResidueProfile.FromCodingSequences(genes.Select((g, i) => (0, 1000 * i, 1000 * i + g.Length, false, i, g)));
+            var row = profile.ToBinary();
+            var scratch = new ZCurveGeneProfile.Gene[ZCurveGeneProfile.GeneCountOf(row)];
+            int payloadAt = ZCurveResidueProfile.PayloadOffsetOf(row, scratch);
+            var query = ZCurveResidueProfile.QueryFromProtein(Translate(genes[2]).TrimEnd('*'));
+
+            for (int g = 0; g < scratch.Length; g++)
+            {
+                var gene = scratch[g];
+                var fromRow = ZCurveResidueProfile.QueryFromStored(row.AsSpan(payloadAt + gene.FirstWindow * ZCurveResidueProfile.WindowBytes,
+                    gene.WindowCount * ZCurveResidueProfile.WindowBytes));
+                Assert.That(fromRow, Is.EqualTo(ZCurveResidueProfile.QueryFromFeatures(profile.WindowsOf(g))), $"gene {g}'s windows as a query");
+
+                int windows = ShiftedGeneScore.CommonWindows(query, fromRow);
+                if (windows == 0) continue;
+                var scorer = new ShiftedGeneScore(ShiftedGeneScore.Range, query.Length / ZCurveResidueProfile.QueryStride);
+                scorer.Measure(ShiftedGeneScore.AtShifts(Translate(genes[2]).TrimEnd('*'), ShiftedGeneScore.Range), fromRow, windows);
+                Assert.That(scorer.Unshifted(), Is.EqualTo(profile.Score(query, g)), $"gene {g} unshifted against the stored row");
+                Assert.That(scorer.Score(), Is.GreaterThanOrEqualTo(profile.Score(query, g)), $"gene {g}: a shift can only raise the score");
+            }
+        }
+
         // A start codon, `codons` random sense codons, and a stop: a gene in coding orientation.
         private static string RandomGene(int codons, int seed)
         {

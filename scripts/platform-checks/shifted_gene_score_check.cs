@@ -1,7 +1,6 @@
 ﻿#:project ../../SequencePlatform.Core/SequencePlatform.Core.csproj
 #:include shared/GeneStructures.cs
 #:include shared/ProteinRelatives.cs
-#:include shared/ShiftedWindowScore.cs
 #:property PublishAot=false
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -11,7 +10,7 @@ using SequencePlatform.Core;
 
 // Shifted gene score check (2026-12-29, the card "a gene score that forgives insertions and moved starts", step 1; step 0's ceiling was
 // 67.9 / 68.8%, results/README.md section 2). Stored genes don't change; the query's windows may each slide along the protein, at a cost per
-// residue moved (shared/ShiftedWindowScore.cs), and only the best few genes of today's search are scored again.
+// residue moved (shared/ShiftedGeneScore.cs), and only the best few genes of today's search are scored again.
 //   dotnet run -c Release scripts/platform-checks/shifted_gene_score_check.cs <genes.tsv,...> <changes.tsv,...> --tune [output.csv]
 //   dotnet run -c Release scripts/platform-checks/shifted_gene_score_check.cs <genes.tsv,...> <changes.tsv,...> --cost <c> --start <s> --range <r> --top <n> [--calls] [--time] [output.csv]
 // from the repo root, no database, no download. genes.tsv is what splice_join_check.cs --genome --again [--unseen] writes, changes.tsv what
@@ -131,7 +130,7 @@ foreach (var target in onlyTimed ? Enumerable.Empty<Fungus>() : fungi.Select(f =
         var truths = asked.Select(a => new[] { a.Truth, withCalls ? standsFor![a.Truth] : -1 }).ToArray();
         Parallel.For(0, asked.Length, workers, i =>
         {
-            var atShifts = ShiftedWindowScore.AtShifts(asked[i].Protein, maxShift);
+            var atShifts = ShiftedGeneScore.AtShifts(asked[i].Protein, maxShift);
             for (int arm = 0; arm < layers.Length; arm++)
                 if (layers[arm] is { } layer) Evaluate(layer, asked[i], arm, truths[i][arm], atShifts);
         });
@@ -190,14 +189,14 @@ void Evaluate(Layer layer, Asked a, int arm, int truth, sbyte[][] atShifts)
     a.Today[arm] = first == truth;
 
     var order = scored.Select((x, i) => (x.Gene, x.Score, i)).OrderByDescending(x => x.Score).ThenBy(x => x.i).ToArray();
-    var scorer = new ShiftedWindowScore(maxShift, query.WindowCount);
+    var scorer = new ShiftedGeneScore(maxShift, query.WindowCount);
     int rescored = Math.Min(mostRescored, order.Length);
     var shifted = new double[rescored, settings.Length];
     var chosen = new int[query.WindowCount];
     for (int n = 0; n < rescored; n++)
     {
         var levels = layer.Levels[layer.Stored[order[n].Gene]];
-        scorer.Measure(atShifts, levels, ShiftedWindowScore.CommonWindows(packed, levels));
+        scorer.Measure(atShifts, levels, ShiftedGeneScore.CommonWindows(packed, levels));
         if (scorer.Unshifted() != order[n].Score) a.Mismatched = true;
         for (int s = 0; s < settings.Length; s++) shifted[n, s] = scorer.Score(settings[s].PerResidue, settings[s].StartCost, settings[s].Range, null, settings[s].Step);
         if (settings.Length == 1 && order[n].Gene == truth)
@@ -272,13 +271,13 @@ void Time()
                         (gene, score) => scored.Add((gene.Family, score)));
             double today = clock.Elapsed.TotalMilliseconds;
             var order = scored.OrderByDescending(x => x.Score).Take(mostRescored).ToArray();
-            var atShifts = ShiftedWindowScore.AtShifts(protein!, maxShift);
+            var atShifts = ShiftedGeneScore.AtShifts(protein!, maxShift);
             double cut = clock.Elapsed.TotalMilliseconds;
-            var scorer = new ShiftedWindowScore(maxShift, query.WindowCount);
+            var scorer = new ShiftedGeneScore(maxShift, query.WindowCount);
             foreach (var (gene, _) in order)
             {
                 var levels = layer.Levels[layer.Stored[gene]];
-                scorer.Measure(atShifts, levels, ShiftedWindowScore.CommonWindows(packed, levels));
+                scorer.Measure(atShifts, levels, ShiftedGeneScore.CommonWindows(packed, levels));
                 scorer.Score(settings[0].PerResidue, settings[0].StartCost, settings[0].Range);
             }
             if (round == 0) continue;

@@ -27,6 +27,36 @@ namespace SequencePlatform.Tests
                 Assert.That(actual!.Level(factor).Windows, Is.EqualTo(expected.Level(factor).Windows), $"level x{factor}");
         }
 
+        // Migration 0033, the author's decision of 2026-12-30: the query protein is the search's input, not its result, so it lives only until
+        // the search has run. The claim is "not retained", so the test proves both halves — that it is there while the job is unfinished (the
+        // worker is a different process and needs it for ShiftedGeneScore) and that nothing keeps it afterwards.
+        [Test]
+        public async Task AProteinJobHoldsItsQueryLettersOnlyUntilItHasRun()
+        {
+            var protein = ZCurveGeneProfile.Translate(Generator.GetRandomDNA(900, seed: 33)).Replace('*', 'A');
+            var query = ProteinQuery.FromProtein(protein, ProteinQuery.StandardCode, GeneLayer.Residue);
+            var request = new SearchRequest(SearchKind.Protein, new CatalogueFilter(Provider: "log"), 20);
+
+            var id = await SearchLog.EnqueueAsync(ThrowawayDatabase.DataSource, request, query, protein);
+            var queued = await SearchLog.ProteinQueryWithLettersAsync(ThrowawayDatabase.DataSource, id);
+            Assert.That(queued.Protein, Is.EqualTo(protein), "the worker gets the letters while the job is unfinished");
+            Assert.That(queued.Query!.Axes, Is.EqualTo(query.Axes), "and the same windows as before");
+
+            Assert.That(await SearchLog.SaveAsync(ThrowawayDatabase.DataSource, id, new ProteinSearchResult([], 7, false)), Is.True);
+            var after = await SearchLog.ProteinQueryWithLettersAsync(ThrowawayDatabase.DataSource, id);
+            Assert.That(after.Protein, Is.Null, "the letters go with the statement that marks the run done");
+            Assert.That(after.Query, Is.Not.Null, "the windows and the result stay for their 30 days");
+
+            // A job whose worker stopped between claiming it and finishing it keeps its letters until the sweep, not until D7.
+            var abandoned = await SearchLog.EnqueueAsync(ThrowawayDatabase.DataSource, request, query, protein);
+            Assert.That(await SearchLog.SweepProteinsAsync(ThrowawayDatabase.DataSource, DateTimeOffset.UtcNow - TimeSpan.FromHours(1)), Is.Zero,
+                "a job queued a moment ago is not swept");
+            Assert.That(await SearchLog.SweepProteinsAsync(ThrowawayDatabase.DataSource, DateTimeOffset.UtcNow), Is.EqualTo(1));
+            Assert.That((await SearchLog.ProteinQueryWithLettersAsync(ThrowawayDatabase.DataSource, abandoned)).Protein, Is.Null);
+            Assert.That((await SearchLog.GetAsync(ThrowawayDatabase.DataSource, abandoned))!.Status, Is.EqualTo(SearchStatus.Queued),
+                "the sweep takes the letters, not the search");
+        }
+
         [Test]
         public async Task JobRebuildsTheQueryExactlyWithoutTheDna()
         {

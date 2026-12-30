@@ -4,7 +4,7 @@ namespace SequenceAnaliseTests
 {
     // The shifted gene score across genera (2026-12-29, the card "a gene score that forgives insertions and moved starts", step 1; the
     // fungal half is scripts/platform-checks/shifted_gene_score_check.cs). Stored genes don't change: the query's windows may each slide
-    // along the protein at a cost per residue moved (ShiftedWindowScore, shared with that script), and only the best `top` genes of today's
+    // along the protein at a cost per residue moved (ShiftedGeneScore, shared with that script), and only the best `top` genes of today's
     // search are scored again, so a rescored gene can only rise.
     // Arms: L41 int8, the stored residue layer exactly as MixedLevelScore reads it today; then one arm per grid cell of (cost per residue,
     // cost of the first window's own shift, how far a window may move, how many genes are rescored).
@@ -133,10 +133,10 @@ namespace SequenceAnaliseTests
             {
                 int index = queries[n];
                 var query = pool[index];
-                var atShifts = ShiftedWindowScore.AtShifts(query.Protein, maxShift, codeOf[query.Genome]);
+                var atShifts = ShiftedGeneScore.AtShifts(query.Protein, maxShift, codeOf[query.Genome]);
                 var today = atShifts[maxShift];
                 int windows = today.Length / ZCurveResidueProfile.QueryStride;
-                var scorer = new ShiftedWindowScore(maxShift, windows);
+                var scorer = new ShiftedGeneScore(maxShift, windows);
                 var chosen = new int[windows];
 
                 int[] Best(List<int> candidates)
@@ -150,7 +150,7 @@ namespace SequenceAnaliseTests
                     var shifted = new double[rescored, settings.Length];
                     for (int r = 0; r < rescored; r++)
                     {
-                        scorer.Measure(atShifts, rows[scored[r].Gene], ShiftedWindowScore.CommonWindows(today, rows[scored[r].Gene]));
+                        scorer.Measure(atShifts, rows[scored[r].Gene], ShiftedGeneScore.CommonWindows(today, rows[scored[r].Gene]));
                         if (scorer.Unshifted() != scored[r].Score) mismatched[n] = true;
                         for (int s = 0; s < settings.Length; s++)
                             shifted[r, s] = scorer.Score(settings[s].PerResidue, settings[s].StartCost, settings[s].Range, null, settings[s].Step);
@@ -171,7 +171,7 @@ namespace SequenceAnaliseTests
                 var exactBest = Best(SameLengthRule(pool, query).ToList());
                 if (cells == 1 && homologBest[1] >= 0)
                 {
-                    scorer.Measure(atShifts, rows[homologBest[1]], ShiftedWindowScore.CommonWindows(today, rows[homologBest[1]]));
+                    scorer.Measure(atShifts, rows[homologBest[1]], ShiftedGeneScore.CommonWindows(today, rows[homologBest[1]]));
                     scorer.Score(settings[0].PerResidue, settings[0].StartCost, settings[0].Range, chosen, settings[0].Step);
                     moved[n] = chosen.Take(scorer.Windows).Any(v => v != 0);
                 }

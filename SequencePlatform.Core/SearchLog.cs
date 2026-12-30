@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 using Npgsql;
 using NpgsqlTypes;
@@ -22,7 +22,7 @@ namespace SequencePlatform.Core
     /// <param name="WindowSize">Find-similar: the level every hit is scored at; localize: the coarse scan level. Null until done.</param>
     /// <param name="Lengths">Find-similar's candidate length band.</param>
     /// <param name="Candidates">Localize: the records scanned.</param>
-    /// <param name="QueryLengthBp">For a protein search, the coding length it implies: 3 × <paramref name="QueryLengthAa"/>.</param>
+    /// <param name="QueryLengthBp">For a protein search, the coding length it implies: 3 Ã— <paramref name="QueryLengthAa"/>.</param>
     /// <param name="Candidates">Localize: the records scanned; protein search: the genes scored.</param>
     /// <param name="WeakSignal">Find-similar's <see cref="SimilarityResult.FewWindows"/>, localize's <see cref="LocalizationResult.WeakSignal"/>
     /// or protein search's <see cref="ProteinSearchResult.WeakSignal"/>.</param>
@@ -44,8 +44,11 @@ namespace SequencePlatform.Core
 
     /// <summary>
     /// search_run and search_hit I/O (migrations 0002, 0009 and 0015, P4 S4.1): a search as an asynchronous job. A job keeps what
-    /// <see cref="QueryProfile.FromFineProfiles"/> needs to rebuild the query, never the DNA, or a <see cref="ProteinQuery"/>, never the
-    /// protein; its result is the hit lists of a <see cref="SimilarityResult"/>, <see cref="LocalizationResult"/> or
+    /// <see cref="QueryProfile.FromFineProfiles"/> needs to rebuild the query, never the DNA, or a <see cref="ProteinQuery"/>. Since migration
+    /// 0033 a protein job also holds the query's letters, but only until it has run: <see cref="CompleteAsync"/> deletes them in the statement
+    /// that marks the run done, <see cref="RequeueStuckAsync"/> when it gives up on one, and <see cref="SweepProteinsAsync"/> clears any a
+    /// stopped worker left behind. The DNA rule is unchanged; for the protein the guarantee is that it is not retained.
+    /// Its result is the hit lists of a <see cref="SimilarityResult"/>, <see cref="LocalizationResult"/> or
     /// <see cref="ProteinSearchResult"/> plus their summary. D7: <see cref="ExpireDueAsync"/>
     /// drops profiles and hits after 30 days and keeps the hashes, length, parameters and summary; <see cref="ExpireAsync"/>
     /// does the same early for one run.
@@ -93,8 +96,10 @@ namespace SequencePlatform.Core
             return id;
         }
 
+        /// <param name="protein">The query's letters, kept only until the search has run (migration 0033), so the worker can recut the query's
+        /// windows for <see cref="ShiftedGeneScore"/>; null leaves the job to score as it did before, with no shifts.</param>
         public static async Task<Guid> EnqueueAsync(NpgsqlDataSource dataSource, SearchRequest request, ProteinQuery query,
-            CancellationToken cancellationToken = default)
+            string? protein = null, CancellationToken cancellationToken = default)
         {
             if (request.Top < 1) throw new ArgumentOutOfRangeException(nameof(request), "Top must be at least 1.");
             if (request.Kind != SearchKind.Protein || request.LengthRatio is not null || request.WithinSequenceId is not null)
@@ -104,7 +109,7 @@ namespace SequencePlatform.Core
 
             await using var command = dataSource.CreateCommand(
                 "insert into search_run (search_kind, query_sha256, query_length_bp, query_length_aa, genetic_code, query_profile, filters, top_k, owner_id, " +
-                "gene_layer) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning public_id");
+                "gene_layer, query_protein) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning public_id");
             var p = command.Parameters;
             p.AddWithValue(KindName(request.Kind));
             p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bytea, Value = (object?)query.Sha256 ?? DBNull.Value });
@@ -116,6 +121,8 @@ namespace SequencePlatform.Core
             p.AddWithValue(request.Top);
             p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = (object?)request.Filter.ViewerId ?? DBNull.Value });
             p.AddWithValue(LayerName(query.Layer));
+            // Held only until this search has run (migration 0033): CompleteAsync deletes it with the same statement that marks the job done.
+            p.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)protein ?? DBNull.Value });
             var id = (Guid)(await command.ExecuteScalarAsync(cancellationToken))!;
             await NotifyAsync(dataSource, id, cancellationToken);
             return id;
@@ -164,7 +171,7 @@ namespace SequencePlatform.Core
         {
             await using var command = dataSource.CreateCommand(
                 "with stuck as (select id, attempts from search_run where status = 'running' and started_at < $1 for update skip locked), " +
-                "failed as (update search_run r set status = 'failed', completed_at = now(), " +
+                "failed as (update search_run r set status = 'failed', completed_at = now(), query_protein = null, " +
                 "error = 'The search stopped its worker ' || s.attempts || ' times; it was not retried.' " +
                 "from stuck s where r.id = s.id and s.attempts >= $2 returning r.id), " +
                 "requeued as (update search_run r set status = 'queued', started_at = null from stuck s where r.id = s.id and s.attempts < $2 returning r.id) " +
@@ -215,17 +222,42 @@ namespace SequencePlatform.Core
         }
 
         /// <returns>A protein job's query; null when no protein run has this id or it has expired.</returns>
-        public static async Task<ProteinQuery?> ProteinQueryAsync(NpgsqlDataSource dataSource, Guid publicId, CancellationToken cancellationToken = default)
+        public static async Task<ProteinQuery?> ProteinQueryAsync(NpgsqlDataSource dataSource, Guid publicId, CancellationToken cancellationToken = default) =>
+            (await ProteinQueryWithLettersAsync(dataSource, publicId, cancellationToken)).Query;
+
+        /// <summary>
+        /// A protein job's query and, while the job has not finished, the letters it was built from (migration 0033), which
+        /// <see cref="ShiftedGeneScore"/> needs to recut the query's windows. The letters are null once the run is done, failed or expired, or
+        /// for a job queued before 0033; the search then scores as it did before, with no shifts.
+        /// </summary>
+        public static async Task<(ProteinQuery? Query, string? Protein)> ProteinQueryWithLettersAsync(NpgsqlDataSource dataSource, Guid publicId,
+            CancellationToken cancellationToken = default)
         {
             await using var command = dataSource.CreateCommand(
-                "select query_profile, query_length_aa, query_sha256, genetic_code, gene_layer from search_run " +
+                "select query_profile, query_length_aa, query_sha256, genetic_code, gene_layer, query_protein from search_run " +
                 "where public_id = $1 and query_profile is not null and search_kind = 'protein'");
             command.Parameters.AddWithValue(publicId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken)) return null;
+            if (!await reader.ReadAsync(cancellationToken)) return (null, null);
             var layer = LayerOf(reader.IsDBNull(4) ? null : reader.GetString(4));
-            return new ProteinQuery(ProteinQuery.AxesFromBinary(reader.GetFieldValue<byte[]>(0), layer), reader.GetInt32(1),
+            var query = new ProteinQuery(ProteinQuery.AxesFromBinary(reader.GetFieldValue<byte[]>(0), layer), reader.GetInt32(1),
                 reader.IsDBNull(2) ? null : reader.GetFieldValue<byte[]>(2), reader.GetInt16(3), layer);
+            return (query, reader.IsDBNull(5) ? null : reader.GetString(5));
+        }
+
+        /// <summary>
+        /// Clears the query protein of protein jobs queued before <paramref name="queuedBefore"/> that have not finished (migration 0033): a
+        /// worker that stopped between claiming a job and finishing it would otherwise leave one behind until D7's 30 days. Those jobs lose
+        /// their shifts, not their search: <see cref="RequeueStuckAsync"/> still requeues them and they score as before.
+        /// </summary>
+        /// <returns>How many proteins were cleared.</returns>
+        public static async Task<int> SweepProteinsAsync(NpgsqlDataSource dataSource, DateTimeOffset queuedBefore,
+            CancellationToken cancellationToken = default)
+        {
+            await using var command = dataSource.CreateCommand(
+                "update search_run set query_protein = null where query_protein is not null and created_at < $1");
+            command.Parameters.AddWithValue(queuedBefore);
+            return await command.ExecuteNonQueryAsync(cancellationToken);
         }
 
         /// <returns>false when the run is no longer queued or running (expired or deleted meanwhile): nothing is written.</returns>
@@ -270,7 +302,9 @@ namespace SequencePlatform.Core
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             long runId;
             await using (var update = new NpgsqlCommand(
-                "update search_run set status = 'done', completed_at = now(), level_window_size = $2, band_min_bp = $3, band_max_bp = $4, " +
+                // query_protein goes in the same statement that marks the job done: the input never outlives its own processing (0033).
+                "update search_run set status = 'done', completed_at = now(), query_protein = null, " +
+                "level_window_size = $2, band_min_bp = $3, band_max_bp = $4, " +
                 "ranked_total = $5, candidates = $6, weak_signal = $7, neighbour_ranked = $8 " +
                 "where public_id = $1 and status in ('queued','running') returning id", connection, transaction))
             {
@@ -370,7 +404,7 @@ namespace SequencePlatform.Core
             CancellationToken cancellationToken)
         {
             await using var command = dataSource.CreateCommand(
-                "with expired as (update search_run set status = 'expired', query_profile = null, query_reverse_profile = null " +
+                "with expired as (update search_run set status = 'expired', query_profile = null, query_reverse_profile = null, query_protein = null " +
                 $"where {condition} and status <> 'expired' returning id), " +
                 "hits as (delete from search_hit h using expired e where h.search_run_id = e.id) " +
                 "select count(*)::integer from expired");
