@@ -1,4 +1,4 @@
-// A whole strand read as genes with nothing given: the chain of ATG..stop genes, each a chain of exons in one frame, with the highest total
+﻿// A whole strand read as genes with nothing given: the chain of ATG..stop genes, each a chain of exons in one frame, with the highest total
 // score. Exon interiors are scored by in-frame hexamers, the codon a join splits by a codon table, joins by the site scores, and every gene
 // pays GeneCost. An intron pays IntronCost per base, so a chain can't bridge the space between genes for free. Since a hexamer sum is a
 // difference of two prefix sums, the best way into each of the three frames is one running maximum, and a strand takes linear time.
@@ -17,6 +17,10 @@ internal sealed class DecoderModel
     // and a constant, the ATG's own score, which keeps GeneCost on the same scale.
     public double[,,]? StartChain;
     public double StartConstant;
+    // 0: every in-frame hexamer summed at stride 3, so each interior codon's own marginal is counted twice (as built, to 2026-12-29).
+    // 1: the same, less each interior codon's log-odds, which is the first-order chain over codons: log P(c0) + sum log P(ck|ck-1).
+    // The codons an exon's run begins and ends with are not interior, and a codon split by a join keeps Junction's score as before.
+    public int Coding;
 
     public int Window => IntronLengths?.Length ?? MinIntron;
     public double Tail => IntronLengths is { } l ? l[^1] + IntronCost * (l.Length - 1) : 0;
@@ -37,8 +41,11 @@ internal static class GeneDecoder
         int from = 0, int to = int.MaxValue)
     {
         int n = Math.Min(to, s.Length);
-        var hexamers = HexamerSums(s, model.Hexamer, from, n);
+        var hexamers = HexamerSums(s, model, from, n);
         double Sum(int at) => hexamers[at - from];
+        // Each pair pays back the codon it shares with the one before it, so a run's first codon keeps its own log-odds: log P(c0) is the
+        // chain's first term and only the strict interior cancels. Added wherever a run opens: at an ATG and after a join.
+        double First(int at) => model.Coding != 0 && CodonAt(s, at) is int c && c >= 0 ? model.Junction[c] : 0;
         var nodes = new List<Node>();
         double[] entry = [impossible, impossible, impossible], intron = new double[21];
         int[] entryNode = [-1, -1, -1], intronNode = new int[21];
@@ -105,7 +112,7 @@ internal static class GeneDecoder
                     }
                     if (source < 0) continue;
                     nodes.Add(new Node(bestNode[source], p, 0, Join: true));
-                    waitingEntries.Add((first, top + site - Sum(first), nodes.Count - 1));
+                    waitingEntries.Add((first, top + site - Sum(first) + First(first), nodes.Count - 1));
                 }
             }
             if (di < donors.Length && donors[di] == p)
@@ -123,7 +130,7 @@ internal static class GeneDecoder
             if (IsAtg(s, p))
             {
                 nodes.Add(new Node(doneNode, p, done));
-                waitingEntries.Add((p, done - model.GeneCost + StartScore(s, p, model) - Sum(p), nodes.Count - 1));
+                waitingEntries.Add((p, done - model.GeneCost + StartScore(s, p, model) - Sum(p) + First(p), nodes.Count - 1));
             }
         }
         return Trace(nodes, doneNode);
@@ -164,6 +171,13 @@ internal static class GeneDecoder
             if (end - from < 3) return No("exon without a whole codon");
             for (int i = from; i < end; i += 3) if (IsStop(CodonAt(s, i))) return No("stop codon split by an intron, or in frame");
             for (int i = from; i + 6 <= end; i += 3) if (HexamerAt(s, i) is int h and >= 0) coding += model.Hexamer[h];
+            // The chain form: this exon's run keeps its first codon's own log-odds and every pair pays back the codon it shares with the
+            // one before it, so only the strict interior cancels. A run of one codon is then scored by that codon alone.
+            if (model.Coding != 0)
+            {
+                if (CodonAt(s, from) is int c0 and >= 0) coding += model.Junction[c0];
+                for (int i = from; i + 6 <= end; i += 3) if (CodonAt(s, i) is int c and >= 0) coding -= model.Junction[c];
+            }
             if (!last && (state = Pending(s, end, to)) < 0) return No("unknown base at a join");
         }
         double start = StartScore(s, exons[0].Start, model);
@@ -190,10 +204,17 @@ internal static class GeneDecoder
         return genes;
     }
 
-    private static double[] HexamerSums(byte[] s, double[] hexamer, int from, int to)
+    // Per frame, the running sum of the hexamer at each position; in the chain form each pair also pays back the codon it shares with the
+    // next one, so a difference of two sums counts every codon but the run's first once, and the last is added back where the run closes.
+    private static double[] HexamerSums(byte[] s, DecoderModel model, int from, int to)
     {
         var sums = new double[to - from + 4];
-        for (int i = from; i < to; i++) sums[i - from + 3] = sums[i - from] + (HexamerAt(s, i) is int h and >= 0 ? hexamer[h] : 0);
+        for (int i = from; i < to; i++)
+        {
+            double step = HexamerAt(s, i) is int h and >= 0 ? model.Hexamer[h] : 0;
+            if (model.Coding != 0 && CodonAt(s, i) is int c and >= 0) step -= model.Junction[c];
+            sums[i - from + 3] = sums[i - from] + step;
+        }
         return sums;
     }
 

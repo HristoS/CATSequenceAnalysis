@@ -1,4 +1,4 @@
-#:project ../../SequenceAnalise/SequenceAnalise.csproj
+﻿#:project ../../SequenceAnalise/SequenceAnalise.csproj
 #:include shared/GeneDecoder.cs
 #:include shared/GeneStructures.cs
 #:include shared/ProteinRelatives.cs
@@ -98,8 +98,11 @@ using SequenceAnalyses;
 // the run (--sample: every tenth call only, to try the code out): exact genes rise by >= 2.0 points in two of the three other genomes and fall in none, and for every gene broken four are fixed.
 // --relatives --unseen (step 2, the same day): the settings step 1 chose (shared score, one relative, w 160), nothing tuned, on two fungi of
 // orders not used before. Rule fixed before the run: exact genes rise by >= 2.0 points on both, or the decoder line closes.
-bool unseen = args.Contains("--unseen"), relatives = args.Contains("--relatives"), improve = args.Contains("--improve"), again = args.Contains("--again"), genomeWide = relatives || improve || args.Contains("--genome");
+bool unseen = args.Contains("--unseen"), relatives = args.Contains("--relatives"), improve = args.Contains("--improve"), again = args.Contains("--again");
+bool genomeWide = relatives || improve || args.Contains("--genome");
+bool coding = args.Contains("--coding");
 bool branch = args.Contains("--branch"), distant = args.Contains("--distant"), unannotated = distant || args.Contains("--unannotated");
+genomeWide |= coding || args.Contains("--retune");
 var positional = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
 var folder = positional.Length > 0 ? positional[0] : "data/genomes/eukaryotes";
 var output = positional.Length > 1 ? positional[1] : "results/SpliceJoin_Check.csv";
@@ -1039,8 +1042,10 @@ if (genomeWide)
     for (int i = 0; i < intronLengths.Length; i++) intronLengths[i] = Math.Log((intronLengths[i] + 0.1) / commonest);
     Log($"{home.Label}: start model from {startWindows.Count:N0} starts; mean intron {gaps.Average():F0} bp, cost {intronCost:F4} a base; cut-offs {sourceCuts.Donor:F1} / {sourceCuts.Acceptor:F1}");
 
+    int codingMode = 0;
     DecoderModel Make((double[] Hexamer, double[] Codon) tables, bool starts, bool lengths, (double Weight, double Cost, double Bonus) p) => new()
     {
+        Coding = codingMode,
         Hexamer = [.. tables.Hexamer.Select(h => h * p.Weight)], Junction = [.. tables.Codon.Select(c => c * p.Weight)], GeneCost = p.Cost, SiteBonus = p.Bonus,
         IntronCost = intronCost, MinIntron = source.MinIntron, StartPwm = starts ? startPwm : null, StartBefore = startBefore, IntronLengths = lengths ? intronLengths : null,
     };
@@ -1478,6 +1483,106 @@ if (genomeWide)
     var homeTables = (source.SelfHexamerTable, source.SelfCodonTable);
     var looseCuts = CutsOf(source, 0.99);
     var homeLoose = KeptStrands(home, source, looseCuts);
+
+    // --coding: the same arm 5 + A, scored two ways. Mode 0 is as built, every in-frame hexamer summed at stride 3, so each interior codon's
+    // own marginal is counted twice; mode 1 is the first-order chain over codons, the same hexamers less each interior codon's log-odds.
+    // The coding weight is re-tuned per mode on the training genome alone, since the chain form's scale is about half the other's, and the
+    // decoder is checked against the independent scorer in every arm. Mode 0 must reproduce arm A's exact genes or the run is void.
+    void CodingArms()
+    {
+        foreach (int mode in (int[])[0, 1])
+        {
+            codingMode = mode;
+            grid[0] = mode == 0 ? [0.15, 0.25, 0.35, 0.5, 0.7, 1, 1.4] : [0.25, 0.35, 0.5, 0.7, 1, 1.4, 2];
+            var p = TuneArm($"coding mode {mode}", homeLoose, homeTables, true, true, true, [3, 4, 3]);
+            foreach (var (genome, own) in ready[1..])
+            {
+                var strands = KeptStrands(genome, source, looseCuts);
+                var calls = DecodeGenome(strands, Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, p), genome.All, true).Kept;
+                var outcomes = Classify(genome, calls);
+                double n = outcomes.Count;
+                int Count(string c) => outcomes.Count(o => o.Class == c);
+                Log($"   mode {mode} {genome.Label,-24} {Summary(genome, calls, outcomes).Text}");
+                Log($"      merged {Count("merged with a neighbour") / n:P2}, split {Count("split") / n:P2}, start wrong {Count("start wrong") / n:P2}, inside wrong {Count("both ends right, inside wrong") / n:P2}");
+            }
+        }
+    }
+    // --retune (2026-12-30, the author: the extra-call rule is not binding, retune the price on more genomes): the coding weight, the price of
+    // a gene and the site bonus are tuned under the chain score on the three longest chromosomes of each of three Sordariomycetes -- the
+    // training genome, its pair and Trichoderma -- by mean exact-gene F1, which is what trades exact genes against junk now that the rule is
+    // lifted. Judged on the genomes nobody tuned on. Fixed before the run; --price applies a pick from the other batch instead of tuning.
+    // Each judge also gets arms 6 and 7 (the genome's own annotated coding table, its own annotated splice sites), which re-measure under the
+    // chain score the cap on what any better model of a gene's surroundings could buy.
+    string[] tuningLabels = ["Podospora bellae-mahoneyi", "Podospora pseudocomata", "Trichoderma semiorbis"];
+    void Retune()
+    {
+        codingMode = 1;
+        grid[0] = [0.25, 0.35, 0.5, 0.7, 1, 1.4, 2];
+        var tuning = ready.Where(r => tuningLabels.Contains(r.Genome.Label)).ToArray();
+        var judges = ready.Where(r => !tuningLabels.Contains(r.Genome.Label)).ToArray();
+        (double Weight, double Cost, double Bonus) p;
+        if (args.FirstOrDefault(a => a.StartsWith("--price=", StringComparison.Ordinal)) is { } given)
+        {
+            var f = given["--price=".Length..].Split(',').Select(x => double.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+            p = (f[0], f[1], f[2]);
+            Log($"price given, nothing tuned here: coding weight {p.Weight}, gene cost {p.Cost}, site bonus {p.Bonus}");
+        }
+        else
+        {
+            var sets = tuning.Select(t =>
+            {
+                var ids = t.Genome.Sequences.OrderByDescending(s => s.Value.Length).Take(3).Select(s => s.Key).ToHashSet();
+                return (Part: KeptStrands(t.Genome, source, looseCuts).Where(s => ids.Contains(s.Id)).ToList(),
+                    Sub: new Genome { Label = t.Genome.Label, All = [.. t.Genome.All.Where(x => ids.Contains(x.SeqId))] },
+                    Tables: (t.Model.SelfHexamerTable, t.Model.SelfCodonTable));
+            }).ToList();
+            Log($"tuning on {string.Join(", ", sets.Select(s => $"{s.Sub.Label} ({s.Sub.All.Count:N0} genes)"))}");
+            var seen = new Dictionary<(int, int, int), double>();
+            double Try(int[] i)
+            {
+                if (seen.TryGetValue((i[0], i[1], i[2]), out double known)) return known;
+                double total = 0;
+                foreach (var s in sets)
+                {
+                    var calls = DecodeGenome(s.Part, Make(s.Tables, true, true, (grid[0][i[0]], grid[1][i[1]], grid[2][i[2]]))).Kept;
+                    total += calls.Count == 0 ? 0 : Summary(s.Sub, calls, Classify(s.Sub, calls)).F;
+                }
+                return seen[(i[0], i[1], i[2])] = total / sets.Count;
+            }
+            int[] at = [2, 3, 3];
+            for (int round = 0; round < 2; round++)
+                foreach (int axis in new[] { 2, 1, 0 })
+                    foreach (int direction in new[] { 1, -1 })
+                        while (at[axis] + direction >= 0 && at[axis] + direction < grid[axis].Length)
+                        {
+                            int[] next = [.. at]; next[axis] += direction;
+                            if (Try(next) <= Try(at)) break;
+                            at = next;
+                        }
+            p = (grid[0][at[0]], grid[1][at[1]], grid[2][at[2]]);
+            Log($"POOLED PICK: coding weight {p.Weight}, gene cost {p.Cost}, site bonus {p.Bonus} ({seen.Count} tried, mean F1 {Try(at):F4})");
+        }
+        foreach (var (genome, own) in ready[1..])
+        {
+            bool tunedOn = tuningLabels.Contains(genome.Label);
+            var strands = KeptStrands(genome, source, looseCuts);
+            var calls = DecodeGenome(strands, Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, p), genome.All, true).Kept;
+            var outcomes = Classify(genome, calls);
+            double n = outcomes.Count;
+            int Count(string c) => outcomes.Count(o => o.Class == c);
+            Log($"   {(tunedOn ? "tuned-on" : "JUDGE  ")} {genome.Label,-24} {Summary(genome, calls, outcomes).Text}");
+            Log($"      merged {Count("merged with a neighbour") / n:P2}, split {Count("split") / n:P2}, start wrong {Count("start wrong") / n:P2}, inside wrong {Count("both ends right, inside wrong") / n:P2}");
+            if (tunedOn) continue;
+            // The caps: what the genome's own annotation would be worth, under the chain score, to the coding table and to the splice sites.
+            var six = DecodeGenome(strands, Make((own.AnnotatedHexamerTable, own.CodonTable), true, true, p), null, true).Kept;
+            Log($"      cap 6, its own annotated coding table   {Summary(genome, six, Classify(genome, six)).Text}");
+            var seven = DecodeGenome(KeptStrands(genome, own, CutsOf(own, 0.99)), Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, p), null, true).Kept;
+            Log($"      cap 7, its own annotated splice sites    {Summary(genome, seven, Classify(genome, seven)).Text}");
+        }
+    }
+    if (args.Contains("--retune")) { Retune(); return; }
+    if (coding) { CodingArms(); return; }
+
     var p1 = again ? default : TuneArm("1 as in the joiner", homeStrands, homeTables, false, false, false, [3, 3, 0]);
     var p2 = again ? default : TuneArm("2 + site bonus", homeStrands, homeTables, false, false, true, [3, 3, 2]);
     var p3 = again ? default : TuneArm("3 + start model", homeStrands, homeTables, true, false, true, [3, 4, 2]);
