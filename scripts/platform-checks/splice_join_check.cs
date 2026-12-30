@@ -1,4 +1,4 @@
-﻿#:project ../../SequenceAnalise/SequenceAnalise.csproj
+#:project ../../SequenceAnalise/SequenceAnalise.csproj
 #:include shared/GeneDecoder.cs
 #:include shared/GeneStructures.cs
 #:include shared/ProteinRelatives.cs
@@ -89,7 +89,9 @@ using SequenceAnalyses;
 //      the training genome or against those inside its genes, whichever tunes better there. Kept if exact genes rise by >= 1.0 point in two
 //      of three genomes and fall by <= 0.5 in the third.
 //   C  a bonus per codon. Kept under B's rule, if calls on no annotated gene also rise by <= 2 points.
-// --genome --again: arm 5 alone with A's fix, and the same account of every gene.
+// --genome --again: arm 5 alone with A's fix, and the same account of every gene. Since 2026-12-30 it counts each codon once (--coding's chain
+// score) and tunes its settings with that; the "coding score a codon" of the account is still the plain hexamer sum, so its bins compare with
+// older runs. --as-built gives the runs before that day.
 //
 // --relatives (2026-12-29, card "relatives' proteins choose between readings, introns and stops only", step 1): the calls of --genome --again,
 // then for each call with a relative over its whole length (shared/ProteinRelatives.cs, its own genus left out) one intron added, dropped,
@@ -98,9 +100,10 @@ using SequenceAnalyses;
 // the run (--sample: every tenth call only, to try the code out): exact genes rise by >= 2.0 points in two of the three other genomes and fall in none, and for every gene broken four are fixed.
 // --relatives --unseen (step 2, the same day): the settings step 1 chose (shared score, one relative, w 160), nothing tuned, on two fungi of
 // orders not used before. Rule fixed before the run: exact genes rise by >= 2.0 points on both, or the decoder line closes.
+// Since 2026-12-30 --relatives scores each codon once, at --coding's settings (gene cost 10, site bonus 3); --as-built gives the runs above.
 bool unseen = args.Contains("--unseen"), relatives = args.Contains("--relatives"), improve = args.Contains("--improve"), again = args.Contains("--again");
 bool genomeWide = relatives || improve || args.Contains("--genome");
-bool coding = args.Contains("--coding");
+bool coding = args.Contains("--coding"), once = !args.Contains("--as-built");
 bool branch = args.Contains("--branch"), distant = args.Contains("--distant"), unannotated = distant || args.Contains("--unannotated");
 genomeWide |= coding || args.Contains("--retune");
 var positional = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
@@ -1089,6 +1092,7 @@ if (genomeWide)
         Log($"{library.Proteins.Length:N0} reference proteins of {genera.Length} genera");
         var residueOf = Enumerable.Range(0, 64).Select(c => ProteinRelatives.Encode(GeneStructures.Translate($"{"ACGT"[c >> 4]}{"ACGT"[c >> 2 & 3]}{"ACGT"[c & 3]}"))[0]).ToArray();
         var cuts = CutsOf(source, 0.99);
+        codingMode = once ? 1 : 0;
         const int farther = 3000, longestIntron = 600, kept = 64;
         const double margin = 25;
         var workers = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) };
@@ -1098,8 +1102,8 @@ if (genomeWide)
         {
             var (genome, own) = r;
             var strands = KeptStrands(genome, source, cuts);
-            // The settings --genome --again tunes on the training genome.
-            var model = Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, (0.5, 15, 2));
+            // The settings --genome --again tunes on the training genome, counting codons once or as built.
+            var model = Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, once ? (0.5, 10, 3) : (0.5, 15, 2));
             Called[] calls = [.. DecodeGenome(strands, model, settle: true).Kept.OrderBy(c => c.SeqId, StringComparer.Ordinal).ThenBy(c => c.Exons[0].Start)];
             var byStrand = strands.ToDictionary(s => (s.Id, s.Reverse));
             int genus = Array.IndexOf(genera, genome.Label.Split(' ')[0]);
@@ -1159,7 +1163,8 @@ if (genomeWide)
                 // score of each stretch in each frame, the next stop in frame, and the score of the call up to any of its bases.
                 int origin = exons[0].Start, size = Math.Max(limit, exons[^1].End) - origin;
                 var sums = new double[size + 4]; var stops = new int[size + 4];
-                for (int i = 0; i < size; i++) sums[i + 3] = sums[i] + (KmerAt(s.Bases, origin + i, 6) is >= 0 and int h ? model.Hexamer[h] : 0);
+                double Own(int at) => once && CodonAt(s.Bases, at) is >= 0 and int c ? model.Junction[c] : 0;
+                for (int i = 0; i < size; i++) sums[i + 3] = sums[i] + (KmerAt(s.Bases, origin + i, 6) is >= 0 and int h ? model.Hexamer[h] : 0) - Own(origin + i);
                 Array.Fill(stops, none);
                 for (int i = size - 3; i >= 0; i--) stops[i] = CodonAt(s.Bases, origin + i) is >= 0 and int c && IsStopCodon(c) ? origin + i : stops[i + 3];
                 var begins = new (double Coding, int Phase)[exons.Length + 1];
@@ -1169,9 +1174,11 @@ if (genomeWide)
                     int whole = exons[exon].Start + (3 - phase) % 3;
                     return (coding + Stretch(whole, at), (phase + at - exons[exon].Start) % 3);
                 }
-                // The coding score from a codon's first base to the last whole codon before a position.
-                double Stretch(int whole, int to) => to - whole < 3 ? 0 : sums[whole - origin + (to - whole) / 3 * 3] - sums[whole - origin];
-                for (int k = 0; k < exons.Length; k++) begins[k + 1] = Upto(k, exons[k].End);
+                // The coding score from a codon's first base to the last whole codon before a position. As built it also takes the pair that codon
+                // forms with whatever follows; counting codons once, it is GeneDecoder's own score of the run, the call's stop codon left out.
+                double Stretch(int whole, int to) => to - whole < 3 ? 0
+                    : once ? Own(whole) + sums[whole - origin + (to - whole) / 3 * 3 - 3] - sums[whole - origin] : sums[whole - origin + (to - whole) / 3 * 3] - sums[whole - origin];
+                for (int k = 0; k < exons.Length; k++) begins[k + 1] = Upto(k, exons[k].End - (once && k == exons.Length - 1 ? 3 : 0));
                 double[] siteScores = [.. introns.Select(x => s.DonorScores[Array.BinarySearch(s.Donors, x.From)] + s.AcceptorScores[Array.BinarySearch(s.Acceptors, x.To)] + 2 * model.SiteBonus + model.LengthScore(x.To - x.From))];
                 double Estimate(int from, int to, int over, double sites)
                 {
@@ -1582,6 +1589,7 @@ if (genomeWide)
     }
     if (args.Contains("--retune")) { Retune(); return; }
     if (coding) { CodingArms(); return; }
+    if (again && once) codingMode = 1;
 
     var p1 = again ? default : TuneArm("1 as in the joiner", homeStrands, homeTables, false, false, false, [3, 3, 0]);
     var p2 = again ? default : TuneArm("2 + site bonus", homeStrands, homeTables, false, false, true, [3, 3, 2]);
