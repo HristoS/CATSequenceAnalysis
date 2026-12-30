@@ -25,24 +25,27 @@ namespace SequenceAnaliseTests
             bool seenOnly = Environment.GetEnvironmentVariable("SHIFT_SEEN_ONLY") == "1";
             var forced = Environment.GetEnvironmentVariable("SHIFT_PICK")?.Split('/')
                 .Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-            (double PerResidue, double StartCost, int Range)[] settings = fine
+            var quantize = Environment.GetEnvironmentVariable("SHIFT_QUANTIZE")?.Split(',').Select(int.Parse).ToArray();
+            (double PerResidue, double StartCost, int Range, int Step)[] settings = quantize is not null && forced is not null
+                ? [.. quantize.Select(q => (forced[0], forced[1], (int)forced[2], q))]
+                : fine
                 ?
                 [
                     .. from cost in new[] { 0.03, 0.05, 0.07, 0.1 }
                        from share in new[] { 0.5, 1.0, 1.5 }
                        from range in new[] { 15, 20, 25, 30, 35, 40, 50 }
-                       select (cost, share * cost, range),
+                       select (cost, share * cost, range, 1),
                 ]
                 :
                 [
                     .. from cost in new[] { 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5 }
                        from start in new[] { 0.0, 1.0 }
                        from range in new[] { 15, 50 }
-                       select (cost, start * cost, range),
+                       select (cost, start * cost, range, 1),
                 ];
             int[] tops = fine ? [200] : [50, 100, 200];
-            string Name((double PerResidue, double StartCost, int Range) s, int top) =>
-                $"cost {s.PerResidue:0.###} start {s.StartCost:0.###} range {s.Range} top {top}";
+            string Name((double PerResidue, double StartCost, int Range, int Step) s, int top) =>
+                $"cost {s.PerResidue:0.###} start {s.StartCost:0.###} range {s.Range} top {top}" + (s.Step > 1 ? $" shifts every {s.Step} aa" : "");
 
             // Searching for one setting runs on both sets L41 was chosen on, pooled as JointDrop pools them: 64 test genomes instead of 32,
             // because the bootstrap resamples genomes and 32 of them cannot certify a gain of 2 to 3 points. confirm64c is never touched here.
@@ -64,15 +67,15 @@ namespace SequenceAnaliseTests
             double Share(List<CodonOutcome> set, Func<CodonOutcome, bool[]> hits, int arm) => set.Count(o => hits(o)[arm]) / (double)set.Count;
 
             var lines = new List<string>();
-            var chosen = forced is not null ? (PerResidue: forced[0], StartCost: forced[1], Range: (int)forced[2]) : default;
+            var chosen = forced is not null ? (PerResidue: forced[0], StartCost: forced[1], Range: (int)forced[2], Step: 1) : default;
             int chosenTop = forced is not null ? (int)forced[3] : 0;
             if (reachable.Count > 0)
             {
                 lines.Add($"{string.Join(" + ", seenSets)} grid: L41 int8 homolog top-1 {Format(Share(reachable, o => o.Homolog, 0))} over " +
                     $"{reachable.Count} reachable queries of {seenOutcomes.Count} in {seenGenomes.Count} genomes; {seenMismatched} unshifted scores off today's");
-                lines.Add("Cost per residue,Start cost,Range,Rescored,Homolog top-1,vs today,Exact top-1");
+                lines.Add("Cost per residue,Start cost,Range,Shift step,Rescored,Homolog top-1,vs today,Exact top-1");
                 foreach (var (c, cell) in cells.Select((cell, c) => (c, cell)).OrderByDescending(x => Share(reachable, o => o.Homolog, 1 + x.c)))
-                    lines.Add(string.Join(",", Format(settings[cell.Setting].PerResidue), Format(settings[cell.Setting].StartCost), settings[cell.Setting].Range,
+                    lines.Add(string.Join(",", Format(settings[cell.Setting].PerResidue), Format(settings[cell.Setting].StartCost), settings[cell.Setting].Range, settings[cell.Setting].Step,
                         tops[cell.Top], Format(Share(reachable, o => o.Homolog, 1 + c)), Points(PairedAgainst(reachable, o => o.Homolog, 1 + c, 0)),
                         Format(Share(seenOutcomes, o => o.Exact, 1 + c))));
                 int pick = Enumerable.Range(0, cells.Length).OrderByDescending(c => Share(reachable, o => o.Homolog, 1 + c))
@@ -114,7 +117,7 @@ namespace SequenceAnaliseTests
         // rescored gene can only rise, so the winner is the best rescored score when it beats the best score left outside the shortlist,
         // and otherwise the best gene outside it.
         private static (List<CodonOutcome> Outcomes, List<(string File, string Kind, string Genus, string Code)> Genomes, int Mismatched, int Moved) Measure(
-            string directory, (double PerResidue, double StartCost, int Range)[] settings, int[] tops)
+            string directory, (double PerResidue, double StartCost, int Range, int Step)[] settings, int[] tops)
         {
             var (genomes, pool, codeOf, _, queries, corpus, _, stored) = LoadConfirmation((dna, protein) =>
                 Concatenated(ZCurveCodonProfile.FeaturesFromGene(dna), codonFeatures, ZCurveResidueProfile.ResidueFeatures(protein),
@@ -150,7 +153,7 @@ namespace SequenceAnaliseTests
                         scorer.Measure(atShifts, rows[scored[r].Gene], ShiftedWindowScore.CommonWindows(today, rows[scored[r].Gene]));
                         if (scorer.Unshifted() != scored[r].Score) mismatched[n] = true;
                         for (int s = 0; s < settings.Length; s++)
-                            shifted[r, s] = scorer.Score(settings[s].PerResidue, settings[s].StartCost, settings[s].Range);
+                            shifted[r, s] = scorer.Score(settings[s].PerResidue, settings[s].StartCost, settings[s].Range, null, settings[s].Step);
                     }
                     for (int cell = 0; cell < cells; cell++)
                     {
@@ -169,7 +172,7 @@ namespace SequenceAnaliseTests
                 if (cells == 1 && homologBest[1] >= 0)
                 {
                     scorer.Measure(atShifts, rows[homologBest[1]], ShiftedWindowScore.CommonWindows(today, rows[homologBest[1]]));
-                    scorer.Score(settings[0].PerResidue, settings[0].StartCost, settings[0].Range, chosen);
+                    scorer.Score(settings[0].PerResidue, settings[0].StartCost, settings[0].Range, chosen, settings[0].Step);
                     moved[n] = chosen.Take(scorer.Windows).Any(v => v != 0);
                 }
                 var key = corpus.Key(query, corpus.Prefiltered(query, homologCandidates).Concat(homologBest).Where(g => g >= 0));

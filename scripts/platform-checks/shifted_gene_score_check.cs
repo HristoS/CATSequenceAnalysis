@@ -1,4 +1,4 @@
-#:project ../../SequencePlatform.Core/SequencePlatform.Core.csproj
+﻿#:project ../../SequencePlatform.Core/SequencePlatform.Core.csproj
 #:include shared/GeneStructures.cs
 #:include shared/ProteinRelatives.cs
 #:include shared/ShiftedWindowScore.cs
@@ -43,7 +43,14 @@ double Argument(string name, double fallback) => Array.IndexOf(args, name) is in
 var fungi = tuning ? tuningFungi : judgedFungi;
 // The coarse grid walks the whole range; --fine refines around cost 0.05 with a charged start, where the first run left both corpora
 // closest, and makes the range the lever between them (+-15 favoured confirm64, +-50 the fungi).
-Setting[] settings = tuning
+// --quantize asks what a job that carries the query as finer windows instead of the protein could recut: the settled setting with its shifts
+// restricted to multiples of q residues (step 2's card, the check before any migration). q = 1 is the control and must reproduce the setting.
+var quantize = Array.IndexOf(args, "--quantize") is int at && at >= 0
+    ? args[at + 1].Split(',').Select(int.Parse).ToArray()
+    : null;
+Setting[] settings = quantize is not null
+    ? [.. quantize.Select(q => new Setting(Argument("--cost", 0.2), Argument("--start", 0), (int)Argument("--range", 50), q))]
+    : tuning
     ? args.Contains("--fine")
         ? (from cost in new[] { 0.03, 0.05, 0.07, 0.1 }
            from share in new[] { 0.5, 1.0, 1.5 }
@@ -54,7 +61,7 @@ Setting[] settings = tuning
            from range in new[] { 15, 50 }
            select new Setting(cost, start * cost, range)).ToArray()
     : [new Setting(Argument("--cost", 0.05), Argument("--start", 0), (int)Argument("--range", 50))];
-int[] tops = tuning ? (args.Contains("--fine") ? [200] : [50, 100, 200]) : [(int)Argument("--top", 100)];
+int[] tops = tuning && quantize is null ? (args.Contains("--fine") ? [200] : [50, 100, 200]) : [(int)Argument("--top", quantize is null ? 100 : 200)];
 int maxShift = settings.Max(s => s.Range), mostRescored = tops.Max(), cells = settings.Length * tops.Length;
 Cell CellAt(int c) => new(settings[c / tops.Length], tops[c % tops.Length]);
 var output = args.LastOrDefault(a => a.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
@@ -192,10 +199,10 @@ void Evaluate(Layer layer, Asked a, int arm, int truth, sbyte[][] atShifts)
         var levels = layer.Levels[layer.Stored[order[n].Gene]];
         scorer.Measure(atShifts, levels, ShiftedWindowScore.CommonWindows(packed, levels));
         if (scorer.Unshifted() != order[n].Score) a.Mismatched = true;
-        for (int s = 0; s < settings.Length; s++) shifted[n, s] = scorer.Score(settings[s].PerResidue, settings[s].StartCost, settings[s].Range);
+        for (int s = 0; s < settings.Length; s++) shifted[n, s] = scorer.Score(settings[s].PerResidue, settings[s].StartCost, settings[s].Range, null, settings[s].Step);
         if (settings.Length == 1 && order[n].Gene == truth)
         {
-            scorer.Score(settings[0].PerResidue, settings[0].StartCost, settings[0].Range, chosen);
+            scorer.Score(settings[0].PerResidue, settings[0].StartCost, settings[0].Range, chosen, settings[0].Step);
             a.Moved = chosen.Take(scorer.Windows).Count(v => v != 0);
             a.Widest = chosen.Take(scorer.Windows).Select(Math.Abs).DefaultIfEmpty(0).Max();
         }
@@ -312,11 +319,11 @@ static string? ProteinOf(Fungus f, GeneStructure g)
     return protein.Length < ZCurveGeneProfile.MinResidues || protein.Contains('*') ? null : protein;
 }
 
-internal sealed record Setting(double PerResidue, double StartCost, int Range);
+internal sealed record Setting(double PerResidue, double StartCost, int Range, int Step = 1);
 
 internal sealed record Cell(Setting Setting, int Top)
 {
-    public override string ToString() => $"cost {Setting.PerResidue:0.###}, start {Setting.StartCost:0.###}, range {Setting.Range}, top {Top}";
+    public override string ToString() => $"cost {Setting.PerResidue:0.###}, start {Setting.StartCost:0.###}, range {Setting.Range}, top {Top}" + (Setting.Step > 1 ? $", shifts every {Setting.Step} aa" : "");
 }
 
 internal sealed record Fungus(string Name, Dictionary<string, string> Genome, GeneStructure[] Annotated, GeneStructure[] Calls);

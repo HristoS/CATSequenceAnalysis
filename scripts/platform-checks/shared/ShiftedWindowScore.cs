@@ -79,35 +79,38 @@ internal sealed class ShiftedWindowScore
     /// 1 - the least (the windows' distances plus the cost of their shifts) per window, each window's shift free within
     /// <paramref name="range"/> residues of the unshifted query. <paramref name="chosen"/>, if given, takes each window's shift in residues.
     /// </summary>
-    public double Score(double perResidue, double startCost, int range, int[]? chosen = null)
+    /// <param name="step">Shifts are multiples of this many residues (1: every shift). What a job carrying the query as windows of `step`
+    /// residues instead of the protein could recut, since Legendre moments recompose exactly from finer windows but only at their boundaries.</param>
+    public double Score(double perResidue, double startCost, int range, int[]? chosen = null, int step = 1)
     {
-        int reach = Math.Min(range, maxShift);
-        int from = maxShift - reach, to = maxShift + reach, width = to - from + 1;
-        for (int s = 0; s < width; s++) best[s] = distances[from + s] + startCost * Math.Abs(s - reach);
+        int reach = Math.Min(range, maxShift) / step * step;
+        int from = maxShift - reach, width = 2 * (reach / step) + 1, middle = reach / step;
+        double between = step * perResidue;
+        for (int s = 0; s < width; s++) best[s] = distances[from + s * step] + startCost * step * Math.Abs(s - middle);
         for (int w = 1; w < count; w++)
         {
             Array.Copy(best, carry, width);
             for (int s = 0; s < width; s++) came[w * shifts + s] = s;
             for (int s = 1; s < width; s++)
-                if (carry[s - 1] + perResidue < carry[s])
+                if (carry[s - 1] + between < carry[s])
                 {
-                    carry[s] = carry[s - 1] + perResidue;
+                    carry[s] = carry[s - 1] + between;
                     came[w * shifts + s] = came[w * shifts + s - 1];
                 }
             for (int s = width - 2; s >= 0; s--)
-                if (carry[s + 1] + perResidue < carry[s])
+                if (carry[s + 1] + between < carry[s])
                 {
-                    carry[s] = carry[s + 1] + perResidue;
+                    carry[s] = carry[s + 1] + between;
                     came[w * shifts + s] = came[w * shifts + s + 1];
                 }
-            for (int s = 0; s < width; s++) best[s] = distances[w * shifts + from + s] + carry[s];
+            for (int s = 0; s < width; s++) best[s] = distances[w * shifts + from + s * step] + carry[s];
         }
         int end = 0;
         for (int s = 1; s < width; s++) if (best[s] < best[end]) end = s;
         if (chosen is not null)
             for (int w = count - 1, s = end; w >= 0; w--)
             {
-                chosen[w] = s - reach;
+                chosen[w] = (s - middle) * step;
                 if (w > 0) s = came[w * shifts + s];
             }
         return 1 - best[end] / count;

@@ -683,6 +683,26 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     no rescored gene anywhere had an unshifted score differing from the score it was shortlisted by — the fungal harness checks every one
     against the library's own `ScoreRow`, the benchmark against `MixedLevelScore`. The right gene's windows moved for 92–93% of the compared fungal
     queries and 80% of confirm64c's, and the widest shift sat at the ±50 edge for only 2.4–4.0%, so the range binds rarely.
+  - **Step 2's check: the query must be stored at 5-residue granularity, and even then a third of the cross-genus gain goes** (2026-12-30, both
+    harnesses with the shifts restricted to multiples of q residues, on the seen corpora only; 27 + 7 min). A search job holds the query's windows
+    and never the protein, and the worker is a different process from the API, so a built score must recut the query from what the job carries.
+    Legendre moments recompose exactly from finer windows, so the only loss is that shifts become multiples of the fine window. At the settled
+    setting, with q = 1 reproducing it as a control:
+
+    | Shifts every | Fungal trio (31,112 queries, today 56.34%) | confirm64 + confirm64b pooled (808 queries, today 72.90%) |
+    |---|---|---|
+    | 1 residue (control) | +5.4 | +2.1 (CI +0.2 to +4.1) |
+    | 5 residues | **+5.0** (93% kept) | **+1.4** (67% kept, CI −0.5 to +3.3) |
+    | 10 residues | +4.5 (83%) | +0.1 (5%) |
+    | 20 residues | +3.3 (61%) | +0.9 (43%) |
+    | 41 residues | +1.7 (31%) | −0.4 |
+
+    - **q = 5 is the only granularity keeping half the gain on both**, so a stored query would be windows of 5 residues: about 33× more windows,
+      33 kB for a 500 aa protein against 1 kB today, which is small in itself. From 10 residues the cross-genus gain is gone.
+    - The cross-genus column is read off a small signal — the whole effect is +2.1 at best and every CI from q = 5 on straddles 0, which is also
+      why it isn't monotone in q (20 beats 10). The fungal column, 31,112 queries on one genome's genes each, is the steadier of the two.
+    - So the build on offer is not the +4.4 headline: it is the fungal gain nearly whole and roughly two thirds of the cross-genus gain, for a
+      33× query and a new stored format. Keeping all of it needs the query protein in the job, which contradicts what the platform advertises.
   - *Limits:* a query much longer than a gene would need a shift far beyond ±50 to reach the matching stretch, which this mechanism can't do;
     archaea lost 1.6 points on 62 queries; and nothing is built — a search job keeps the query's windows, not the protein, so step 2 would have
     to keep finer windows and rebuild the protein null.
