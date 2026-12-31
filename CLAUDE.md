@@ -30,7 +30,7 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest check    # a
 ## Hard rules
 
 - **The platform never stores DNA**, in the database, logs or left-over files. `NoDnaTests` checks it. A protein query's letters are held only until its search has run.
-- **Migrations** (`SequencePlatform.Core/Migrations/*.sql`) are append-only once applied. An Ingest command migrates the database it points at, so a run from this tree applies your unfinished migration to the local catalogue.
+- **Migrations** (`SequencePlatform.Core/Migrations/*.sql`) are append-only once applied. Only `Ingest migrate` applies them, and the local stack's `up` runs it, so an image built from this tree applies your unfinished migration to the local catalogue.
 - **`SequenceAnalise` has no NuGet dependencies.** The platform projects use Npgsql.
 - **`Generator`'s base order (A, T, C, G) is fixed:** changing it changes every seeded sequence and every committed result.
 - Exactly one search worker and one experiment worker. PostgreSQL is the queue; no broker.

@@ -29,7 +29,7 @@ The connection string comes from `SEQUENCE_PLATFORM_DB`, else from the git-ignor
 { "ConnectionStrings": { "SequencePlatform": "Host=localhost;Port=5433;Username=...;Password=...;Database=sequence_platform" } }
 ```
 
-Every command but `profile` first creates the database if it's missing and applies pending migrations, **so any run from a working tree migrates the database it points at**.
+Only `migrate` creates the database and applies migrations. Every other command but `profile` stops with exit 1 while a migration is pending and says to run `migrate` first.
 
 ## After any ingest or deploy: `check`, then `catch-up`
 
@@ -41,7 +41,7 @@ Every command but `profile` first creates the database if it's missing and appli
 
 ## Fetching genomes
 
-- `migrate` applies `SequencePlatform.Core/Migrations/*.sql` in order, recorded in `schema_migration`.
+- `migrate` creates the database if it's missing and applies `SequencePlatform.Core/Migrations/*.sql` in order, recorded in `schema_migration`; one run at a time.
 - `ingest-bvbrc --group viruses|bacteria|archaea [--limit N] [--offset N] [--retry-failed]` takes the group's complete Reference (and, for cellular genomes, Representative) genomes.
   - `--per-species` widens the catalogue instead: one genome for each species not yet stored, Reference or Representative first, in a fixed random order. Viruses can't be listed whole, so each missing species is one request.
     Names with an apostrophe or brackets are asked for as a wildcard pattern and matched exactly (`BvBrcClient.SpeciesPattern`). Most names still "missing" belong to genomes already handled under a changed name.

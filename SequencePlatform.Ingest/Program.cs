@@ -8,7 +8,8 @@ using SequencePlatform.Ingest;
 // Small test app: populate the platform DB from BV-BRC. The connection string comes from the
 // SEQUENCE_PLATFORM_DB environment variable, or else the git-ignored appsettings.json (never committed).
 //
-//   migrate                                   create the database if missing, apply migrations; with SEQUENCE_APP_PASSWORD set, let sequence_app log in with it
+//   migrate                                   create the database if missing, apply migrations; with SEQUENCE_APP_PASSWORD set, let sequence_app log in with it.
+//                                             The only command that changes the schema: the others that open the database stop while a migration is pending
 //   ingest-bvbrc --group bacteria|archaea|viruses --limit N [--offset K] [--contact you@example.org] [--retry-failed] [--per-species]
 //   ingest-ncbi --taxon fungi|plants|animals --limit N [--max-bp B] [--parallel P] [--retry-failed] [--registered-only] [--contact you@example.org]   the eukaryote pilot: reference genomes, dinucleotide counts only; --registered-only takes only the taxon's pending and failed crawl items, drawing nothing new
 //   load-taxonomy [--refresh] [--skip-gtdb]   NCBI's current lineage per referenced taxid, GTDB's per assembly (S2.4)
@@ -95,9 +96,27 @@ CatalogueFilter Filter() => new(
     Option("--provider"), Option("--name"));
 
 var settings = Database.ConnectionSettings(ConnectionString.Resolve());
-await Database.EnsureDatabaseAsync(settings);
+// Only migrate changes the schema, so that a run from a tree with an unfinished migration can't apply it in passing.
+bool migrating = args[0] == "migrate";
+if (migrating) await Database.EnsureDatabaseAsync(settings);
 await using var dataSource = NpgsqlDataSource.Create(settings.ConnectionString);
-await Database.MigrateAsync(dataSource);
+if (migrating) await Database.MigrateAsync(dataSource);
+else
+{
+    try
+    {
+        if (await Database.PendingMigrationsAsync(dataSource) is { Count: > 0 } pending)
+        {
+            Console.Error.WriteLine($"Database {settings.Database} is behind this build ({string.Join(", ", pending)}): run migrate first.");
+            return 1;
+        }
+    }
+    catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InvalidCatalogName)
+    {
+        Console.Error.WriteLine($"Database {settings.Database} doesn't exist: run migrate first.");
+        return 1;
+    }
+}
 
 switch (args[0])
 {

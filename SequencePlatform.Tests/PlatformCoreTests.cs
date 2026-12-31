@@ -33,6 +33,56 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
+        public async Task PendingMigrationsNamesWhatIsMissingAndCreatesNothing()
+        {
+            await using var database = await ThrowawayDatabase.Separate.CreateAsync(migrate: false);
+            var scripts = typeof(Database).Assembly.GetManifestResourceNames().Count(n => n.Contains(".Migrations.") && n.EndsWith(".sql"));
+
+            var empty = await Database.PendingMigrationsAsync(database.DataSource);
+            await using (var tables = database.DataSource.CreateCommand("select count(*) from pg_tables where schemaname = 'public'"))
+                Assert.That((long)(await tables.ExecuteScalarAsync())!, Is.Zero);
+            Assert.That(empty, Has.Count.EqualTo(scripts).And.Ordered.Using((IComparer<string>)StringComparer.Ordinal));
+
+            await Database.MigrateAsync(database.DataSource);
+            Assert.That(await Database.PendingMigrationsAsync(database.DataSource), Is.Empty);
+
+            await using (var forget = database.DataSource.CreateCommand("delete from schema_migration where version = $1"))
+            {
+                forget.Parameters.AddWithValue(empty[3]);
+                await forget.ExecuteNonQueryAsync();
+            }
+            Assert.That(await Database.PendingMigrationsAsync(database.DataSource), Is.EqualTo(new[] { empty[3] }));
+        }
+
+        // The Ingest's own entry point, on a database nobody migrated and on one that doesn't exist.
+        [Test]
+        public async Task AnIngestCommandOtherThanMigrateChangesNoSchema()
+        {
+            await using var database = await ThrowawayDatabase.Separate.CreateAsync(migrate: false);
+            var missing = new Npgsql.NpgsqlConnectionStringBuilder(database.ConnectionString);
+            missing.Database += "_none";
+            var configured = Environment.GetEnvironmentVariable(ConnectionString.ConnectionVariable);
+            int Run(string connectionString, string command)
+            {
+                Environment.SetEnvironmentVariable(ConnectionString.ConnectionVariable, connectionString);
+                return (int)typeof(Ingest.CatchUp).Assembly.EntryPoint!.Invoke(null, [new[] { command }])!;
+            }
+            try
+            {
+                Assert.That(Run(database.ConnectionString, "stats"), Is.EqualTo(1), "pending");
+                Assert.That(Run(missing.ConnectionString, "stats"), Is.EqualTo(1), "no database");
+                await using (var tables = database.DataSource.CreateCommand("select count(*) from pg_tables where schemaname = 'public'"))
+                    Assert.That((long)(await tables.ExecuteScalarAsync())!, Is.Zero);
+                Assert.That(Run(database.ConnectionString, "migrate"), Is.Zero);
+                Assert.That(Run(database.ConnectionString, "stats"), Is.Zero);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(ConnectionString.ConnectionVariable, configured);
+            }
+        }
+
+        [Test]
         public async Task ProfileLevelsRoundTripBitExact()
         {
             var dna = Generator.GetRandomDNA(300_000, 20261015);

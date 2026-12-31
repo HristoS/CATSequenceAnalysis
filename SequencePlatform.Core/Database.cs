@@ -66,6 +66,34 @@ namespace SequencePlatform.Core
             }
         }
 
+        /// <summary>
+        /// The embedded migrations <c>schema_migration</c> doesn't record, in name order: all of them where the table doesn't exist. It only reads.
+        /// Versions the database has and this build doesn't know are no concern of it.
+        /// </summary>
+        public static async Task<IReadOnlyList<string>> PendingMigrationsAsync(NpgsqlDataSource dataSource)
+        {
+            var applied = new HashSet<string>(StringComparer.Ordinal);
+            await using (var exists = dataSource.CreateCommand("select to_regclass('schema_migration') is not null"))
+            {
+                if ((bool)(await exists.ExecuteScalarAsync())!)
+                {
+                    await using var command = dataSource.CreateCommand("select version from schema_migration");
+                    await using var reader = await command.ExecuteReaderAsync();
+                    while (await reader.ReadAsync()) applied.Add(reader.GetString(0));
+                }
+            }
+            return Scripts().Select(s => s.Version).Where(v => !applied.Contains(v)).ToList();
+        }
+
+        private static IEnumerable<(string Version, string Resource)> Scripts()
+        {
+            const string folder = ".Migrations.";
+            return Assembly.GetExecutingAssembly().GetManifestResourceNames()
+                .Where(n => n.EndsWith(".sql", StringComparison.Ordinal) && n.Contains(folder))
+                .OrderBy(n => n, StringComparer.Ordinal)
+                .Select(n => (n.Substring(n.IndexOf(folder, StringComparison.Ordinal) + folder.Length), n));
+        }
+
         private static async Task ApplyPendingAsync(NpgsqlConnection connection)
         {
             await using (var init = new NpgsqlCommand(
@@ -74,14 +102,8 @@ namespace SequencePlatform.Core
                 await init.ExecuteNonQueryAsync();
 
             var assembly = Assembly.GetExecutingAssembly();
-            var scripts = assembly.GetManifestResourceNames()
-                .Where(n => n.EndsWith(".sql", StringComparison.Ordinal) && n.Contains(".Migrations."))
-                .OrderBy(n => n, StringComparer.Ordinal);
-
-            foreach (var resource in scripts)
+            foreach (var (version, resource) in Scripts())
             {
-                var version = resource.Substring(resource.IndexOf(".Migrations.", StringComparison.Ordinal) + ".Migrations.".Length);
-
                 await using (var check = new NpgsqlCommand("select 1 from schema_migration where version = $1", connection))
                 {
                     check.Parameters.AddWithValue(version);
