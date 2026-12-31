@@ -680,3 +680,6 @@ data/genomes/confirm64*/*
 # Local Docker stack (hosting/local/): its .env holds the containers' database password; out/ is what Ingest commands write
 hosting/local/.env
 hosting/local/out/
+
+# E. coli, F. johnsoniae and H. volcanii with their annotations, downloaded once by scripts/platform-checks/start_angle_check.cs
+data/genomes/starts/
