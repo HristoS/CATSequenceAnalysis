@@ -257,6 +257,9 @@ namespace SequencePlatform.Ingest
         }
     }
 
+    /// <summary>The human genome was asked for. It stops the run, where any other problem of one assembly fails that assembly alone.</summary>
+    internal sealed class HumanGenomeException(string message) : Exception(message);
+
     /// <summary>
     /// The eukaryote pilot: a genome becomes one record holding its nuclear dinucleotide counts and no profile levels, which is enough for
     /// relatives, the map and trees; whether the signature organizes eukaryotes at all is what the pilot is for. Since migration 0022 each
@@ -350,7 +353,7 @@ namespace SequencePlatform.Ingest
             return (counts, sha256.Hash!);
         }
 
-        /// <summary>Never throws for a per-genome problem: it's recorded in crawl_item, and the batch goes on.</summary>
+        /// <summary>Never throws for a per-genome problem: it's recorded in crawl_item, and the batch goes on. A human genome stops the run.</summary>
         public async Task<string> IngestAsync(NcbiAssembly assembly, Lineage lineage)
         {
             try
@@ -362,7 +365,7 @@ namespace SequencePlatform.Ingest
                 await StoreAsync(assembly, lineage, url, sha256, response.Content.Headers.ContentLength ?? 0, counts);
                 return $"{counts.Records,6:N0} nuclear records {counts.LengthBp,15:N0} bp, {counts.OrganellesLeftOut} organelle(s) left out";
             }
-            catch (Exception e) when (e is not ArgumentException)
+            catch (Exception e) when (e is not HumanGenomeException)
             {
                 await CrawlState.MarkAsync(dataSource, Provider, assembly.Accession, CrawlState.Failed, $"{e.GetType().Name}: {e.Message}");
                 return $"FAILED: {e.Message}";
@@ -371,7 +374,7 @@ namespace SequencePlatform.Ingest
 
         internal async Task StoreAsync(NcbiAssembly assembly, Lineage lineage, string url, byte[] sha256, long byteSize, NuclearCounts counts)
         {
-            if (IsHuman(assembly, lineage)) throw new ArgumentException("The human genome is out of the pilot until the consent and GDPR decision.");
+            if (IsHuman(assembly, lineage)) throw new HumanGenomeException("The human genome is out of the pilot until the consent and GDPR decision.");
             if (counts.Records == 0) throw new InvalidOperationException($"{assembly.Accession} has no nuclear records.");
 
             double pairs = counts.Counts.Sum();

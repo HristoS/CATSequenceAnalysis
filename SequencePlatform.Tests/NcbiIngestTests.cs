@@ -63,6 +63,11 @@ namespace SequencePlatform.Tests
                 "GCA/000/001/405/GCA_000001405.29_GRCh38_p14_x/GCA_000001405.29_GRCh38_p14_x_genomic.fna.gz"));
         }
 
+        // Only the human refusal ends a batch. Too short an accession for its folder's name is an ArgumentException before any request.
+        [Test]
+        public async Task ABrokenAssemblyFailsAloneRatherThanEndingTheBatch() =>
+            Assert.That(await new NcbiIngestor(ThrowawayDatabase.DataSource, null).IngestAsync(Assembly("GCF_h.3"), fungus), Does.StartWith("FAILED"));
+
         [Test]
         public void PicksOneAssemblyPerFamilyWithinTheSizeLimitAndNeverHuman()
         {
@@ -93,8 +98,8 @@ namespace SequencePlatform.Tests
             var ingestor = new NcbiIngestor(ThrowawayDatabase.DataSource, null);
             var human = new NuclearCounts(new long[16], 100, 1, 0);
 
-            Assert.ThrowsAsync<ArgumentException>(() => ingestor.StoreAsync(Assembly("GCF_h.1", 9606), fungus, "test://h", new byte[32], 1, human));
-            Assert.ThrowsAsync<ArgumentException>(() => ingestor.StoreAsync(Assembly("GCF_h.2", 1), fungus with { Species = "Homo sapiens" }, "test://h", new byte[32], 1, human));
+            Assert.ThrowsAsync<HumanGenomeException>(() => ingestor.StoreAsync(Assembly("GCF_h.1", 9606), fungus, "test://h", new byte[32], 1, human));
+            Assert.ThrowsAsync<HumanGenomeException>(() => ingestor.StoreAsync(Assembly("GCF_h.2", 1), fungus with { Species = "Homo sapiens" }, "test://h", new byte[32], 1, human));
         }
 
         [Test]
