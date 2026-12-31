@@ -270,13 +270,19 @@ namespace SequencePlatform.Ingest
         {
             var url = $"{apiBase}genome_sequence/?eq(genome_id,{genomeId})&limit(10000)";
             using var response = await SendAsync(url, "application/dna+fasta", HttpCompletionOption.ResponseHeadersRead);
+            await using var source = await response.Content.ReadAsStreamAsync();
+            return await SaveFastaAsync(source, genomeId, url);
+        }
 
+        // A caller only gets the path, and so can only delete the file, when the whole download arrived: a failed one deletes it here.
+        internal static async Task<DownloadedFile> SaveFastaAsync(Stream source, string genomeId, string url)
+        {
             var path = Path.Combine(Path.GetTempPath(), $"bvbrc_{genomeId}_{Guid.NewGuid():N}.fna");
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long size = 0;
-            await using (var source = await response.Content.ReadAsStreamAsync())
-            await using (var target = File.Create(path))
+            try
             {
+                await using var target = File.Create(path);
                 var buffer = new byte[81920];
                 int read;
                 while ((read = await source.ReadAsync(buffer)) > 0)
@@ -286,7 +292,26 @@ namespace SequencePlatform.Ingest
                     size += read;
                 }
             }
+            catch
+            {
+                File.Delete(path);
+                throw;
+            }
             return new DownloadedFile(path, url, sha.GetHashAndReset(), size);
+        }
+
+        // A run killed mid-genome (Ctrl+C, reboot) skips the finally that deletes its download. The no-sequence rule says nothing
+        // downloaded outlives ingestion, so every command that downloads sweeps what an earlier run left. Only files over an hour
+        // old, so a second run started alongside keeps its in-flight download.
+        public static void SweepLeftoverDownloads(string? directory = null)
+        {
+            var cutoff = DateTime.UtcNow.AddHours(-1);
+            foreach (var leftover in Directory.EnumerateFiles(directory ?? Path.GetTempPath(), "bvbrc_*.fna"))
+                if (File.GetLastWriteTimeUtc(leftover) < cutoff)
+                {
+                    File.Delete(leftover);
+                    Console.WriteLine($"  deleted leftover download {Path.GetFileName(leftover)}");
+                }
         }
 
         private Task<HttpResponseMessage> SendAsync(string url, string accept, HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead) =>

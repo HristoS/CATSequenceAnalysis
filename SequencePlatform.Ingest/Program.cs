@@ -336,20 +336,10 @@ switch (args[0])
 static async Task<int> IngestBvBrcAsync(NpgsqlDataSource dataSource, string? group, int limit, int offset, string? contact, bool retryFailed,
     bool perSpecies, bool dryRun = false)
 {
+    BvBrcClient.SweepLeftoverDownloads();
     using var client = new BvBrcClient(contact);
     var ingestor = new GenomeIngestor(dataSource, client);
     var runStarted = DateTime.UtcNow;
-
-    // A run killed mid-genome (Ctrl+C, reboot) skips the finally that deletes its download. The no-sequence rule says
-    // nothing downloaded outlives ingestion, so sweep what an earlier run left. Only files over an hour old, so a
-    // second run started alongside keeps its in-flight download.
-    foreach (var leftover in Directory.EnumerateFiles(Path.GetTempPath(), "bvbrc_*.fna"))
-        if (File.GetLastWriteTimeUtc(leftover) < runStarted.AddHours(-1))
-        {
-            File.Delete(leftover);
-            Console.WriteLine($"  deleted leftover download {Path.GetFileName(leftover)}");
-        }
-
     var counts = new Dictionary<string, int>();
     int alreadyFinal = 0, failedSkipped = 0;
 
@@ -884,6 +874,7 @@ static async Task<int> BackfillGenesRelativesAsync(NpgsqlDataSource dataSource, 
 
 static async Task<int> BackfillKmersAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact)
 {
+    BvBrcClient.SweepLeftoverDownloads();
     using var client = new BvBrcClient(contact);
     var backfill = new KmerBackfill(dataSource, client);
     var genomes = await backfill.PendingGenomesAsync(limit, seed);
@@ -916,6 +907,7 @@ static async Task<int> BackfillKmersAsync(NpgsqlDataSource dataSource, int limit
 // the stored genes compare with the newly predicted ones.
 static async Task<int> BackfillPredictedGenesAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, bool dryRun, bool again, int parallel)
 {
+    BvBrcClient.SweepLeftoverDownloads();
     using var client = new BvBrcClient(contact);
     var finders = GeneFinders.FromEnvironment();
     var backfill = new PredictedGeneBackfill(dataSource, client, finders, again);
@@ -1006,6 +998,7 @@ static async Task<int> BuildProteinNullAsync(NpgsqlDataSource dataSource, int pe
 static async Task<int> BackfillResidueAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, int parallel, bool retry)
 {
     const int chunk = 10;
+    BvBrcClient.SweepLeftoverDownloads();
     using var client = new BvBrcClient(contact);
     var backfill = new ResidueBackfill(dataSource, client, retry);
     var genomes = await backfill.PendingGenomesAsync(limit, seed);
@@ -1092,6 +1085,7 @@ static async Task<int> BackfillGenesAsync(NpgsqlDataSource dataSource, int limit
     }
 
     const int chunk = 10;
+    BvBrcClient.SweepLeftoverDownloads();
     using var client = new BvBrcClient(contact);
     var backfill = new GeneBackfill(dataSource, client);
     var genomes = await backfill.PendingGenomesAsync(limit, seed);
