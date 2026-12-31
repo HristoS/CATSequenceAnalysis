@@ -21,6 +21,18 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
+        public async Task TwoMigrationsAtOnceApplyEachScriptOnce()
+        {
+            await using var database = await ThrowawayDatabase.Separate.CreateAsync(migrate: false);
+
+            await Task.WhenAll(Task.Run(() => Database.MigrateAsync(database.DataSource)), Task.Run(() => Database.MigrateAsync(database.DataSource)));
+
+            var scripts = typeof(Database).Assembly.GetManifestResourceNames().Count(n => n.Contains(".Migrations.") && n.EndsWith(".sql"));
+            await using var command = database.DataSource.CreateCommand("select count(*) from schema_migration");
+            Assert.That((long)(await command.ExecuteScalarAsync())!, Is.EqualTo(scripts));
+        }
+
+        [Test]
         public async Task ProfileLevelsRoundTripBitExact()
         {
             var dna = Generator.GetRandomDNA(300_000, 20261015);

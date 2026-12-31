@@ -41,13 +41,13 @@ namespace SequencePlatform.Tests
 
             public string ConnectionString => settings.ConnectionString;
 
-            public static async Task<Separate> CreateAsync()
+            public static async Task<Separate> CreateAsync(bool migrate = true)
             {
                 var settings = Database.ConnectionSettings(Core.ConnectionString.Resolve());
                 settings.Database = $"sequence_platform_test_{Guid.NewGuid():N}"[..32];
                 await Database.EnsureDatabaseAsync(settings);
                 var created = new Separate(settings);
-                await Database.MigrateAsync(created.DataSource);
+                if (migrate) await Database.MigrateAsync(created.DataSource);
                 return created;
             }
 

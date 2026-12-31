@@ -14,6 +14,8 @@ namespace SequencePlatform.Core
         public const string AppRole = "sequence_app";
         public const string AppPasswordVariable = "SEQUENCE_APP_PASSWORD";
         private const string defaultDatabaseName = "sequence_platform";
+        // The advisory lock a migration run holds, so that two at once don't apply the same script.
+        private const long migrationLock = 7_236_001;
 
         public static NpgsqlConnectionStringBuilder ConnectionSettings(string connectionString)
         {
@@ -47,6 +49,25 @@ namespace SequencePlatform.Core
         public static async Task MigrateAsync(NpgsqlDataSource dataSource)
         {
             await using var connection = await dataSource.OpenConnectionAsync();
+            // No time limit, here or on a script: a second run waits for as long as the first one's migrations take.
+            await using (var take = new NpgsqlCommand($"select pg_advisory_lock({migrationLock})", connection) { CommandTimeout = 0 })
+                await take.ExecuteNonQueryAsync();
+            try
+            {
+                await ApplyPendingAsync(connection);
+            }
+            finally
+            {
+                if (connection.State == System.Data.ConnectionState.Open)
+                {
+                    await using var release = new NpgsqlCommand($"select pg_advisory_unlock({migrationLock})", connection);
+                    await release.ExecuteNonQueryAsync();
+                }
+            }
+        }
+
+        private static async Task ApplyPendingAsync(NpgsqlConnection connection)
+        {
             await using (var init = new NpgsqlCommand(
                 "create table if not exists schema_migration (version text primary key, applied_at timestamptz not null default now())",
                 connection))
@@ -71,7 +92,7 @@ namespace SequencePlatform.Core
                 var sql = await reader.ReadToEndAsync();
 
                 await using var transaction = await connection.BeginTransactionAsync();
-                await using (var apply = new NpgsqlCommand(sql, connection, transaction))
+                await using (var apply = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = 0 })
                     await apply.ExecuteNonQueryAsync();
                 await using (var record = new NpgsqlCommand("insert into schema_migration (version) values ($1)", connection, transaction))
                 {
