@@ -49,8 +49,10 @@ namespace SequencePlatform.Tests
             }
 
             // A protein hit keeps where the gene lies, not its index.
-            var at = await GeneNames.AtAsync(ThrowawayDatabase.DataSource, new[] { (first, 0, b, dna.Length), (first, 0, a, b), (first, 0, 1, 2) });
-            Assert.That(at, Is.EqualTo(new Dictionary<(long, int, int, int), string> { [(first, 0, b, dna.Length)] = "holin" }));
+            // The third gene is on the reverse strand: the same place on the forward one is no gene.
+            var at = await GeneNames.AtAsync(ThrowawayDatabase.DataSource,
+                new[] { (first, 0, b, dna.Length, true), (first, 0, b, dna.Length, false), (first, 0, a, b, false), (first, 0, 1, 2, false) });
+            Assert.That(at, Is.EqualTo(new Dictionary<(long, int, int, int, bool), string> { [(first, 0, b, dna.Length, true)] = "holin" }));
 
             // Rewriting replaces the record's names.
             await using (var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync())

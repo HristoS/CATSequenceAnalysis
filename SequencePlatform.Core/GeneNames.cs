@@ -125,22 +125,22 @@ namespace SequencePlatform.Core
 
         /// <summary>
         /// The names of genes given by where they lie (protein search hits keep coordinates, not a gene index): per record, the stored
-        /// gene on that sequence with that start and end. A gene without a stored name, or not found, is left out.
+        /// gene on that sequence and strand with that start and end. A gene without a stored name, or not found, is left out.
         /// </summary>
-        public static async Task<Dictionary<(long SequenceId, int Sequence, int Start, int End), string>> AtAsync(NpgsqlDataSource dataSource,
-            IReadOnlyCollection<(long SequenceId, int Sequence, int Start, int End)> genes, CancellationToken cancellationToken = default)
+        public static async Task<Dictionary<(long SequenceId, int Sequence, int Start, int End, bool Reverse), string>> AtAsync(NpgsqlDataSource dataSource,
+            IReadOnlyCollection<(long SequenceId, int Sequence, int Start, int End, bool Reverse)> genes, CancellationToken cancellationToken = default)
         {
-            var result = new Dictionary<(long, int, int, int), string>();
+            var result = new Dictionary<(long, int, int, int, bool), string>();
             var names = await ReadManyAsync(dataSource, genes.Select(g => g.SequenceId).ToHashSet(), cancellationToken);
             foreach (var group in genes.Where(g => names.ContainsKey(g.SequenceId)).GroupBy(g => g.SequenceId))
             {
                 if (await GeneProfiles.ReadAsync(dataSource, group.Key) is not { } profile) continue;
                 var recordNames = names[group.Key];
-                var index = new Dictionary<(int, int, int), int>();
+                var index = new Dictionary<(int, int, int, bool), int>();
                 for (int g = 0; g < profile.Genes.Count && g < recordNames.Length; g++)
-                    index.TryAdd((profile.Genes[g].Chromosome, profile.Genes[g].Start, profile.Genes[g].End), g);
+                    index.TryAdd((profile.Genes[g].Chromosome, profile.Genes[g].Start, profile.Genes[g].End, profile.Genes[g].Reverse), g);
                 foreach (var gene in group)
-                    if (index.TryGetValue((gene.Sequence, gene.Start, gene.End), out int g) && recordNames[g] is { } name)
+                    if (index.TryGetValue((gene.Sequence, gene.Start, gene.End, gene.Reverse), out int g) && recordNames[g] is { } name)
                         result[gene] = name;
             }
             return result;
