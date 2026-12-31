@@ -233,8 +233,8 @@ namespace SequencePlatform.Api
         {
             if (records.Count == 0) throw new FormatException("The upload holds no FASTA record (no '>' header line).");
             if (records.FirstOrDefault(r => r.LengthBp == 0) is { } empty) throw new FormatException($"Record {empty.HeaderId} has no bases.");
-            if (records.GroupBy(r => r.HeaderId).FirstOrDefault(g => g.Count() > 1) is { } repeated)
-                throw new FormatException($"Record id {repeated.Key} appears more than once.");
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var record in records) RecordStore.RequireNewId(seen, record.HeaderId);
             return records;
         }
 
@@ -247,8 +247,8 @@ namespace SequencePlatform.Api
                     profiled.Add((RecordStore.Profile(record.Id, record.Description, new StringReader(record.Sequence)), GenBank.Genes(record)));
 
             if (profiled.Count == 0) throw new FormatException("The upload holds no GenBank record (no LOCUS line).");
-            if (profiled.GroupBy(p => p.Item1.HeaderId).FirstOrDefault(g => g.Count() > 1) is { } repeated)
-                throw new FormatException($"Record id {repeated.Key} appears more than once.");
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (record, _) in profiled) RecordStore.RequireNewId(seen, record.HeaderId);
             return profiled;
         }
 

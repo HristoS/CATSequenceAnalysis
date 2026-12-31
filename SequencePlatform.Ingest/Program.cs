@@ -647,12 +647,13 @@ static int WriteQueryProfiles(string? fasta, string? output)
         return 1;
     }
 
-    var headers = FastaReader.ReadHeaders(fasta).ToList();
-    foreach (var (recordId, _) in headers)
+    // The outputs' names depend on how many records there are, and a repeated id would write over the first's.
+    var ids = new HashSet<string>(StringComparer.Ordinal);
+    foreach (var (id, _) in FastaReader.ReadHeaders(fasta)) RecordStore.RequireNewId(ids, id);
+    foreach (var (recordId, _, sequence) in RecordStore.ReadFile(fasta))
     {
-        using var reader = FastaReader.OpenSequenceReader(fasta, recordId);
-        var query = QueryProfile.FromSequence(reader.ReadToEnd());
-        var path = headers.Count == 1 ? output : $"{Path.ChangeExtension(output, null)}.{recordId}.zcwp";
+        var query = QueryProfile.FromSequence(sequence.ReadToEnd());
+        var path = ids.Count == 1 ? output : $"{Path.ChangeExtension(output, null)}.{recordId}.zcwp";
         File.WriteAllBytes(path, query.Forward.Fine.ToBinary());
         File.WriteAllBytes(ReverseStrandPath(path), query.Reverse!.Fine.ToBinary());
         Console.WriteLine($"{recordId}: {query.Forward.Fine.WindowCount:N0} windows -> {path} and {ReverseStrandPath(path)}");
@@ -726,11 +727,8 @@ static List<(string Name, QueryProfile Query)>? ReadQueries(string? fasta, strin
 {
     var queries = new List<(string Name, QueryProfile Query)>();
     if (fasta is not null)
-        foreach (var (recordId, _) in FastaReader.ReadHeaders(fasta))
-        {
-            using var reader = FastaReader.OpenSequenceReader(fasta, recordId);
-            queries.Add((recordId, QueryProfile.FromSequence(reader.ReadToEnd())));
-        }
+        foreach (var (recordId, _, sequence) in RecordStore.ReadFile(fasta))
+            queries.Add((recordId, QueryProfile.FromSequence(sequence.ReadToEnd())));
     else if (profile is not null)
     {
         var reversePath = ReverseStrandPath(profile);

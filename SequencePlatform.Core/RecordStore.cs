@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using Npgsql;
 using NpgsqlTypes;
@@ -48,8 +49,30 @@ namespace SequencePlatform.Core
 
         public static IEnumerable<ProfiledRecord> Profile(string fastaPath)
         {
-            foreach (var (headerId, description) in FastaReader.ReadHeaders(fastaPath))
-                yield return Profile(headerId, description, FastaReader.OpenSequenceReader(fastaPath, headerId));
+            foreach (var (headerId, description, sequence) in ReadFile(fastaPath))
+                yield return Profile(headerId, description, sequence);
+        }
+
+        /// <summary>
+        /// Every record of a FASTA file (gzip when its name ends in ".gz"), each as a stream over its bases, in one pass; the file closes
+        /// when the enumeration ends. Two records of one id are refused, since they are stored and found by it.
+        /// </summary>
+        public static IEnumerable<(string Id, string Description, TextReader Sequence)> ReadFile(string fastaPath)
+        {
+            Stream stream = File.OpenRead(fastaPath);
+            if (fastaPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)) stream = new GZipStream(stream, CompressionMode.Decompress);
+            using var text = new StreamReader(stream);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var record in FastaReader.ReadRecordStreams(text))
+            {
+                RequireNewId(seen, record.Id);
+                yield return record;
+            }
+        }
+
+        public static void RequireNewId(ISet<string> seen, string headerId)
+        {
+            if (!seen.Add(headerId)) throw new FormatException($"Record id {headerId} appears more than once.");
         }
 
         /// <summary>The same for FASTA text that can be read only once, such as an upload (P4 S4.2b): one pass, nothing materialized.</summary>

@@ -82,6 +82,55 @@ namespace SequencePlatform.Tests
             }
         }
 
+        // Profile(path) against each record looked up by its own id, which is how it used to read a file.
+        [TestCase("")]
+        [TestCase(".gz")]
+        public void AFileOfSeveralRecordsIsProfiledAsEachRecordOnItsOwn(string extension)
+        {
+            var path = WriteFasta(extension, ">a first\n" + Generator.GetRandomDNA(70_000, seed: 41) + "\n>b\r\n" +
+                Generator.GetRandomDNA(1_200, seed: 42).ToLowerInvariant() + "NNNN\r\n" + Generator.GetRandomDNA(900, seed: 43) + "\n>c last one\n" + Generator.GetRandomDNA(3_000, seed: 44));
+            try
+            {
+                var expected = FastaReader.ReadHeaders(path)
+                    .Select(h => RecordStore.Profile(h.Id, h.Description, FastaReader.OpenSequenceReader(path, h.Id))).ToList();
+
+                var profiled = RecordStore.Profile(path).ToList();
+
+                Assert.That(Comparable(profiled), Is.EqualTo(Comparable(expected)).And.Length.GreaterThan(0));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+
+            static string Comparable(List<ProfiledRecord> records) => string.Join("\n", records.Select(r => string.Join("|", r.HeaderId, r.Description, r.LengthBp, r.GcFraction,
+                Convert.ToHexString(r.SequenceSha256!), string.Join(",", r.DinucleotideCounts!), string.Join(",", r.HexamerCounts!),
+                string.Join(",", r.Levels.Select(l => $"{l.Factor}:{Convert.ToHexString(l.Level.ToBinary())}")))));
+        }
+
+        [Test]
+        public void TwoRecordsOfOneIdAreRefused()
+        {
+            var path = WriteFasta("", ">a\nACGTACGT\n>b\nACGT\n>a other\nGGGG\n");
+            try
+            {
+                Assert.That(() => RecordStore.Profile(path).ToList(), Throws.InstanceOf<FormatException>().With.Message.EqualTo("Record id a appears more than once."));
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+        }
+
+        private static string WriteFasta(string extension, string text)
+        {
+            var path = Path.Combine(Path.GetTempPath(), $"profile-test-{Guid.NewGuid():N}.fna{extension}");
+            using Stream file = File.Create(path);
+            using var stream = extension == ".gz" ? new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionMode.Compress) : file;
+            stream.Write(System.Text.Encoding.ASCII.GetBytes(text));
+            return path;
+        }
+
         [Test]
         public async Task ProfileLevelsRoundTripBitExact()
         {
