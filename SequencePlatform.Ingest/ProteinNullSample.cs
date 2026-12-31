@@ -51,11 +51,12 @@ namespace SequencePlatform.Ingest
                 {
                     int bucket = GeneProfiles.BucketOf(p.LengthAa), family = ProteinFamilies.Parse(p.FamilyId);
                     if (filled[bucket] >= perBucket || family == SequenceAnalyses.ZCurveGeneProfile.NoFamily) continue;
-                    if (!sequences.TryGetValue(p.Md5, out var protein)) continue;
+                    if (!sequences.TryGetValue(p.Md5, out var sequence)) continue;
+                    var protein = sequence.TrimEnd('*');   // BV-BRC's stop marks: the shifted score reads letters only
                     var (id, order) = records[p.Accession];
                     int code = order is not null && mycoplasmaOrders.Contains(order) ? ProteinQuery.MycoplasmaCode : ProteinQuery.StandardCode;
                     ProteinQuery query;
-                    try { query = ProteinQuery.FromProtein(protein.TrimEnd('*'), code, layer); }
+                    try { query = ProteinQuery.FromProtein(protein, code, layer); }
                     catch (ArgumentException) { continue; }   // an internal stop, letters that aren't amino acids, or too short once trimmed
                     if (GeneProfiles.BucketOf(query.LengthAa) != bucket) continue;
                     queries.Add(new ProteinNullQuery(query, family, id, p.Start, p.End, p.Reverse, protein));

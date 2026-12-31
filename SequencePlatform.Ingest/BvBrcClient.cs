@@ -50,11 +50,19 @@ namespace SequencePlatform.Ingest
             "assembly_accession", "refseq_accessions", "genbank_accessions", "bioproject_accession", "biosample_accession",
         };
 
+        private const int fastaRowLimit = 10000;
+
         private readonly PoliteHttpClient http;
 
         public BvBrcClient(string? contactEmail)
         {
             http = new PoliteHttpClient("BV-BRC", contactEmail, minRequestInterval);
+        }
+
+        /// <summary>For tests: a handler that stands in for BV-BRC.</summary>
+        internal BvBrcClient(HttpMessageHandler handler, TimeSpan idleTimeout)
+        {
+            http = new PoliteHttpClient("BV-BRC", null, TimeSpan.Zero, handler, Task.Delay, idleTimeout);
         }
 
         public static string GroupFilter(string group) => group switch
@@ -268,7 +276,7 @@ namespace SequencePlatform.Ingest
         // Streams the genome's FASTA to a temp file, hashing as it goes. The caller must delete the file.
         public async Task<DownloadedFile> DownloadFastaAsync(string genomeId)
         {
-            var url = $"{apiBase}genome_sequence/?eq(genome_id,{genomeId})&limit(10000)";
+            var url = $"{apiBase}genome_sequence/?eq(genome_id,{genomeId})&limit({fastaRowLimit})";
             using var response = await SendAsync(url, "application/dna+fasta", HttpCompletionOption.ResponseHeadersRead);
             await using var source = await response.Content.ReadAsStreamAsync();
             return await SaveFastaAsync(source, genomeId, url);
@@ -280,6 +288,8 @@ namespace SequencePlatform.Ingest
             var path = Path.Combine(Path.GetTempPath(), $"bvbrc_{genomeId}_{Guid.NewGuid():N}.fna");
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long size = 0;
+            int records = 0;
+            byte last = (byte)'\n';
             try
             {
                 await using var target = File.Create(path);
@@ -288,9 +298,17 @@ namespace SequencePlatform.Ingest
                 while ((read = await source.ReadAsync(buffer)) > 0)
                 {
                     sha.AppendData(buffer, 0, read);
+                    for (int i = 0; i < read; i++)
+                    {
+                        if (buffer[i] == (byte)'>' && last == (byte)'\n') records++;
+                        last = buffer[i];
+                    }
                     await target.WriteAsync(buffer.AsMemory(0, read));
                     size += read;
                 }
+                // BV-BRC cuts the answer off at the limit without saying so: at the limit, part of the genome may be missing.
+                if (records >= fastaRowLimit)
+                    throw new InvalidOperationException($"Genome {genomeId} has {fastaRowLimit:N0} sequences or more, the most one request returns.");
             }
             catch
             {
