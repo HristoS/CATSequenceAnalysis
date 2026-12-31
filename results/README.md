@@ -1285,17 +1285,6 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
       −0.4) instead of the settled 200.
   - *Limits:* a query much longer than a gene would need a shift far beyond ±50 to reach the matching stretch, which this mechanism can't do;
     and archaea lost 1.6 points on 62 queries.
-- **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
-  carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
-  signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
-  other two: the branch point (`YNYURAY`, where U2 snRNP binds, 18–40 nt upstream of the 3′ site) and the tract U2AF65 reads. Four features
-  join the acceptor model only — the best branch score in the −45…−23 window, its distance to the site, the longest pyrimidine run and the
-  tract's purity over −30…−3 — bootstrapped seed-then-rebuild from the training genome's own introns, exactly as the site PWMs are. The flag
-  defaults to off and the feature vector is then sized at the old width, so `Solve`'s pivot order cannot move: with it off all twelve
-  pre-existing arms reproduce to the digit.
-  - **Sanity: the bootstrap found a textbook branch point.** Consensus `TTCTGAC` from 15,487 and 15,857 introns, the strongest position is
-    the adenosine at index 5 as the rule required, and the distance to the 3′ site is q1/median/q3 21–22 / 27 / 34 nt. *Podospora* is an
-    ascomycete and the yeast-like `TACTAAC` core shows through, so the features measure what they claim to.
 - **A metric learned from how homologs differ gains +4.9 points of homolog top-1 over the Euclidean score on the sets it was chosen on; applied
   to the best 200 genes after the shifted score it gains +3.3 there and +2.2 (+0.2 to +4.1) on an unseen set** (2026-12-30,
   `ProteinMomentCreditBenchmark.FamilyEvolution`, `.FamilyConfirmation` and
@@ -1381,6 +1370,17 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     (version 9), and the gain at catalogue scale (a pool of 58,000 records, not 64 genomes). The per-query file of the run was overwritten by
     the report (the same file name, fixed afterwards), so the numbers above are the report's, from its log and `ProteinFamilyShifted_report_confirm64d.csv`;
     rerunning `FamilyShifted` for confirm64d (39 min) restores it.
+- **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
+  carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
+  signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the
+  other two: the branch point (`YNYURAY`, where U2 snRNP binds, 18–40 nt upstream of the 3′ site) and the tract U2AF65 reads. Four features
+  join the acceptor model only — the best branch score in the −45…−23 window, its distance to the site, the longest pyrimidine run and the
+  tract's purity over −30…−3 — bootstrapped seed-then-rebuild from the training genome's own introns, exactly as the site PWMs are. The flag
+  defaults to off and the feature vector is then sized at the old width, so `Solve`'s pivot order cannot move: with it off all twelve
+  pre-existing arms reproduce to the digit.
+  - **Sanity: the bootstrap found a textbook branch point.** Consensus `TTCTGAC` from 15,487 and 15,857 introns, the strongest position is
+    the adenosine at index 5 as the rule required, and the distance to the 3′ site is q1/median/q3 21–22 / 27 / 34 nt. *Podospora* is an
+    ascomycete and the yeast-like `TACTAAC` core shows through, so the features measure what they claim to.
     *Corrected 2026-12-30: this check is weaker than it reads.* The search window was 18–40 nt, so the rule that the median fall in 18–40
     could not fail, and a uniformly random pick there gives 23/29/35. The seed was `YNYURAY` with the A weighted highest, so the consensus
     partly returns the seed.
