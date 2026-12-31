@@ -55,6 +55,30 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
+        public async Task AnUploadsTaxidIsNeverAskedFor()
+        {
+            var dataSource = ThrowawayDatabase.DataSource;
+            var (owner, _) = await Users.CreateAsync(dataSource, $"taxid-owner-{Guid.NewGuid():N}");
+            const int publicTaxid = 987_000_001, uploadTaxid = 987_000_002;
+            async Task SetTaxidAsync(long id, int taxid)
+            {
+                await using var command = dataSource.CreateCommand("update sequence_record set ncbi_taxid = $2 where id = $1");
+                command.Parameters.AddWithValue(id);
+                command.Parameters.AddWithValue(taxid);
+                await command.ExecuteNonQueryAsync();
+            }
+            await SetTaxidAsync(await ThrowawayDatabase.InsertRecordAsync("test-taxids", "TAXID_1", 5_000), publicTaxid);
+            await SetTaxidAsync(await ThrowawayDatabase.InsertUploadAsync(owner.Id, "TAXID_2", 5_000), uploadTaxid);
+
+            foreach (var refresh in new[] { false, true })
+            {
+                var asked = await TaxonomyLoader.TaxidsToFetchAsync(dataSource, refresh);
+                Assert.That(asked, Does.Contain(publicTaxid), $"refresh {refresh}");
+                Assert.That(asked, Does.Not.Contain(uploadTaxid), $"refresh {refresh}");
+            }
+        }
+
+        [Test]
         public async Task LineageDifferenceComparesTheStoredLineageWithNcbis()
         {
             var dataSource = ThrowawayDatabase.DataSource;

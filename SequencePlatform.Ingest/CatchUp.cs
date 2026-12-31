@@ -98,9 +98,8 @@ namespace SequencePlatform.Ingest
                 using var client = new BvBrcClient(null);
                 return (await new KmerBackfill(dataSource, client).PendingGenomesAsync(noLimit, null)).Count;
             }, [WithContact("backfill-kmers", "--limit", noLimit.ToString())], true));
-            // As TaxonomyLoader asks: referenced taxids not in taxon. One NCBI never answers stays owed, and is asked again next time.
-            list.Add(new Step("taxonomy", "taxids without a lineage", () => CountAsync(
-                "select count(distinct ncbi_taxid) from sequence_record where ncbi_taxid is not null and ncbi_taxid not in (select taxid from taxon)"),
+            // TaxonomyLoader's own list. One NCBI never answers stays owed, and is asked again next time.
+            list.Add(new Step("taxonomy", "taxids without a lineage", async () => (await TaxonomyLoader.TaxidsToFetchAsync(dataSource, refresh: false)).Count,
                 [WithContact("load-taxonomy")], false));
             // build-origins replaces every rotated row, so their created_at is when it last ran; a chromosome stored since then may be
             // a new candidate (OriginRotation.BuildAsync's own selection).

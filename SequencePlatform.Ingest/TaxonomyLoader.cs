@@ -42,16 +42,7 @@ namespace SequencePlatform.Ingest
         /// <returns>Taxids asked for, and how many came back current, merged and unknown; the rest got no answer.</returns>
         public async Task<(int Asked, int Current, int Merged, int Unknown)> LoadNcbiAsync(bool refresh)
         {
-            var taxids = new List<int>();
-            await using (var command = dataSource.CreateCommand(
-                "select distinct ncbi_taxid from sequence_record where ncbi_taxid is not null " +
-                "and ($1 or ncbi_taxid not in (select taxid from taxon)) order by 1"))
-            {
-                command.Parameters.AddWithValue(refresh);
-                await using var reader = await command.ExecuteReaderAsync();
-                while (await reader.ReadAsync()) taxids.Add(reader.GetInt32(0));
-            }
-
+            var taxids = await TaxidsToFetchAsync(dataSource, refresh);
             int current = 0, merged = 0, unknown = 0;
             for (int i = 0; i < taxids.Count; i += taxaPerRequest)
             {
@@ -66,6 +57,22 @@ namespace SequencePlatform.Ingest
                 Console.WriteLine($"  NCBI: {Math.Min(i + taxaPerRequest, taxids.Count),6:N0} of {taxids.Count:N0} taxids");
             }
             return (taxids.Count, current, merged, unknown);
+        }
+
+        /// <summary>
+        /// The taxids to ask NCBI for: those public records reference and taxon lacks, or all they reference with
+        /// <paramref name="refresh"/>. An upload's taxid stays local (<see cref="GeneFinder.LineageAsync"/>).
+        /// </summary>
+        internal static async Task<List<int>> TaxidsToFetchAsync(NpgsqlDataSource dataSource, bool refresh)
+        {
+            var taxids = new List<int>();
+            await using var command = dataSource.CreateCommand(
+                "select distinct r.ncbi_taxid from sequence_record r join sequence_source s on s.id = r.source_id " +
+                "where s.owner_id is null and r.ncbi_taxid is not null and ($1 or r.ncbi_taxid not in (select taxid from taxon)) order by 1");
+            command.Parameters.AddWithValue(refresh);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) taxids.Add(reader.GetInt32(0));
+            return taxids;
         }
 
         // The Datasets taxonomy report answers each queried id once: with the taxon it resolves to today (a merged id
