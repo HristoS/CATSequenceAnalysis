@@ -17,8 +17,8 @@ longer used locally. Its publish mode still builds the server's stack ([`../tenc
 The settings mirror `SequencePlatform.AppHost/AppHost.cs`. Change both together.
 
 Both images hold Prodigal 2.6.3 (Ubuntu's `prodigal` package, GPL-3, a separate program the platform starts), which reads the genes of
-uploads and records nobody annotated. The images the AppHost publishes for the server don't have it, so there an upload is stored
-without genes and says so.
+uploads and records nobody annotated. Since 2026-12-31 the AppHost builds the server's images from the same `Dockerfile`, so a change
+to it reaches both.
 
 ## Why the database is in Docker too
 

@@ -88,7 +88,9 @@ reason compression over TLS needs thought, takes a secret and attacker-controlle
    dotnet run --project SequencePlatform.AppHost --no-launch-profile -- --operation publish --step deploy --output-path deploy/compose
    ```
 
-   - About 2 minutes on 2 vCPU.
+   - About 2 minutes on 2 vCPU with the SDK's own image build, used until 2026-12-31. Since then the images are built inside Docker from
+     the repository's `Dockerfile`, the local stack's, because they need Prodigal beside the program. Not timed on the server yet: the
+     first run also downloads the .NET SDK image and Ubuntu's `prodigal` package.
    - `--output-path` is resolved against the **AppHost project**, so the files land in
      `SequencePlatform.AppHost/deploy/compose/`.
    - The live env file is **`.env.Production`**: image tags plus the Postgres password. Run
@@ -114,7 +116,7 @@ docker compose -p COMPOSE_PROJECT -f docker-compose.yaml --env-file .env.Product
 
 - `<command>` is any Ingest command: `add-user NAME`, `disable-user NAME`, `stats`, `build-null` and so on.
 - `add-user` prints the key once. Capture it straight into a `chmod 600` file rather than a terminal or chat.
-- The `libgssapi_krb5.so.2` error these print is harmless: it's Npgsql's optional Kerberos support, which the chiseled image doesn't ship.
+- The `libgssapi_krb5.so.2` error these print is harmless: it's Npgsql's optional Kerberos support, which the image doesn't ship.
 
 **Upgrading:**
 1. Take a Lighthouse snapshot.

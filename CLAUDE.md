@@ -151,8 +151,8 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   87.3%), so don't extend the rule there without a new idea. `GeneFinder` (Core, migration 0034, 2026-12-30) picks the tool for a record
   nobody annotated: that rule for its families up to 100,000 bases, **Prodigal 2.6.3** for every other virus, bacteria, archaea and
   plasmids, nothing for eukaryotes; `gene_name.finder` keeps which. We build no gene finder of our own (the author's decision).
-  `ProdigalRunner` starts it as a child process fed on standard input; it is installed in the local images (root `Dockerfile`), not in the
-  server's. A genome is read in Prodigal's trained mode, split into a training run and a predicting run with `-c` in both, because one
+  `ProdigalRunner` starts it as a child process fed on standard input; it is installed in the images (root `Dockerfile`, which
+  the server's publish builds from too since 2026-12-31), and `catch-up` skips the prediction where it doesn't start. A genome is read in Prodigal's trained mode, split into a training run and a predicting run with `-c` in both, because one
   run would copy its input to a file: keep it so. A record in which no gene is found gets the k-mer status `no_prediction`. Predicted genes carry no family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;
   `RecordGeneLayer.KmerStatusOf` is the one place that decides it), which every reader of the curated CVTree index filters out, so the
   signatures, relatives and trees stay on curated proteins and a predicted vector is served only as the suggested view. What predicted genes
@@ -204,7 +204,7 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   `127.0.0.1:5433`, because a container reading the Windows PostgreSQL through Docker Desktop's forwarding made protein search 3.6–16× slower.
   The settings mirror the AppHost's; see its README.
 - `SequencePlatform.AppHost/` and `SequencePlatform.ServiceDefaults/` (P6): Aspire, for the server's publish only (the run-mode branch was
-  removed on 2026-12-04). Publish writes Docker Compose with its own empty `postgres:17`: `migrate`, then `api`, `worker` and
+  removed on 2026-12-04). Publish builds the images from the root `Dockerfile` and writes Docker Compose with its own empty `postgres:17`: `migrate`, then `api`, `worker` and
   `experiments` (the experiment worker, waiting while searches are pending) as processes of the API project, where the API and
   workers connect as the least-privilege role `sequence_app` (migration 0021: reads all, writes only uploads and search jobs; `migrate` sets its
   generated password; the platform tests run the API as it, via `-c role=`). No broker:

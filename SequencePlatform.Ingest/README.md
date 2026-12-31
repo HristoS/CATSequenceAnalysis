@@ -113,7 +113,8 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
     deleted as soon as it is read; Prodigal gets the bases on standard input and writes none of them to a file. A record in which no gene is
     found gets the status `no_prediction` and isn't downloaded again. To undo, delete a record's gene rows and its `gene_name` row, and set
     its k-mer status back to `no_cds`.
-  - *Prodigal* is in the `ingest` image. Elsewhere set `PRODIGAL_COMMAND`.
+  - *Prodigal* is in the `ingest` image, locally and on the server. Elsewhere set `PRODIGAL_COMMAND`. `check` says whether it starts, and
+    where it doesn't `catch-up` skips this pass and leaves it owed, instead of downloading every genome for nothing.
   - `--again` writes the ORF rule's layers anew after a change of that rule, the one rewritten longest ago first; annotated layers and
     Prodigal's are never taken, and a record where the rule now keeps no ORF keeps its old layer. With `--dry-run` nothing is written and
     the stored and new gene counts are compared. The default `--limit` is 100.

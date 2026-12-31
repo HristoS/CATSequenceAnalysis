@@ -133,10 +133,10 @@ switch (args[0])
         return 0;
 
     case "check":
-        return await new CatchUp(dataSource, CatchUpOptionsFromArgs()).CheckAsync();
+        return await new CatchUp(dataSource, CatchUpOptionsFromArgs(), ProdigalRunner.FromEnvironment()).CheckAsync();
 
     case "catch-up":
-        return await new CatchUp(dataSource, CatchUpOptionsFromArgs()).RunAsync();
+        return await new CatchUp(dataSource, CatchUpOptionsFromArgs(), ProdigalRunner.FromEnvironment()).RunAsync();
 
     case "list":
         await PrintListAsync(dataSource, Filter(), long.Parse(Option("--after") ?? "0"), int.Parse(Option("--limit") ?? "50"));

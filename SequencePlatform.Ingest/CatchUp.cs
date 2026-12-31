@@ -20,18 +20,21 @@ namespace SequencePlatform.Ingest
         private const int noLimit = 1_000_000;
         private readonly NpgsqlDataSource dataSource;
         private readonly CatchUpOptions options;
+        private readonly ProdigalRunner prodigal;
         private readonly List<Step> steps;
 
-        public CatchUp(NpgsqlDataSource dataSource, CatchUpOptions options)
+        public CatchUp(NpgsqlDataSource dataSource, CatchUpOptions options, ProdigalRunner prodigal)
         {
             this.dataSource = dataSource;
             this.options = options;
+            this.prodigal = prodigal;
             steps = Steps();
         }
 
         /// <summary>A step: what it counts, how to count what it owes (null: opt-in, never owed), and the commands that do it.</summary>
         /// <param name="Partial">Its command exits 1 or 2 when some items failed at the provider; catch-up then goes on.</param>
-        private sealed record Step(string Name, string Unit, Func<Task<long>>? Owed, string[][] Commands, bool Partial);
+        /// <param name="NeedsProdigal">Skipped, and still owed, where Prodigal doesn't start: it would download every owed genome for nothing.</param>
+        private sealed record Step(string Name, string Unit, Func<Task<long>>? Owed, string[][] Commands, bool Partial, bool NeedsProdigal = false);
 
         private List<Step> Steps()
         {
@@ -61,8 +64,8 @@ namespace SequencePlatform.Ingest
             list.Add(new Step("genes-predicted", "BV-BRC genomes nobody annotated, owed a predicted gene layer", async () =>
             {
                 using var client = new BvBrcClient(null);
-                return (await new PredictedGeneBackfill(dataSource, client, ProdigalRunner.FromEnvironment()).PendingGenomesAsync(noLimit, null)).Count;
-            }, [WithContact("backfill-genes-predicted", "--limit", noLimit.ToString(), "--parallel", parallel)], true));
+                return (await new PredictedGeneBackfill(dataSource, client, prodigal).PendingGenomesAsync(noLimit, null)).Count;
+            }, [WithContact("backfill-genes-predicted", "--limit", noLimit.ToString(), "--parallel", parallel)], true, NeedsProdigal: true));
             // Records stored before migration 0030 have codon rows only; the gene passes above write both layers for anything new.
             list.Add(new Step("residue-bvbrc", "BV-BRC genomes with codon rows but no residue rows", async () =>
             {
@@ -193,12 +196,15 @@ namespace SequencePlatform.Ingest
                 $"crawl items pending or failed {await CountAsync("select count(*) from crawl_item where status in ('pending', 'failed')"):N0} " +
                 "(catch-up --retry-ncbi retries NCBI's), " +
                 $"verify-genes runs after any gene write.");
+            Console.WriteLine(prodigal.IsAvailable
+                ? "Prodigal starts here: genes-predicted can run."
+                : $"PRODIGAL DOESN'T START HERE: catch-up skips genes-predicted (use the ingest image, or set {ProdigalRunner.CommandVariable}).");
         }
 
         /// <summary>
         /// catch-up: each step in order, run only if it owes something (opt-in steps always), then counted again. A command that fails
         /// stops the run, since later steps read what it writes; a provider step that left items behind (exit 1 or 2) is reported and
-        /// the run goes on. verify-genes runs last if any step wrote gene rows. Exit 0 when nothing is owed at the end, 3 otherwise.
+        /// the run goes on, and so is a step that needs Prodigal where it doesn't start. verify-genes runs last if any step wrote gene rows. Exit 0 when nothing is owed at the end, 3 otherwise.
         /// </summary>
         public async Task<int> RunAsync()
         {
@@ -215,6 +221,12 @@ namespace SequencePlatform.Ingest
                 }
                 Console.WriteLine();
                 Console.WriteLine($"== {step.Name}: {(before < 0 ? step.Unit : $"{before:N0} {step.Unit}")}");
+                if (step.NeedsProdigal && !prodigal.IsAvailable)
+                {
+                    Console.WriteLine("   skipped: Prodigal doesn't start here.");
+                    summary.Add($"{step.Name,-14} SKIPPED, {before:N0} still owed: Prodigal doesn't start here");
+                    continue;
+                }
                 var watch = Stopwatch.StartNew();
                 genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "genes-predicted" or "residue-bvbrc" or "residue-ncbi" or "residue-mixed" or "cluster-genes"
                     or "ingest-bvbrc" or "ingest-ncbi";

@@ -33,11 +33,17 @@ var appDatabase = builder.AddConnectionString("SequencePlatformApp", ReferenceEx
     $"Host={server.Resource.PrimaryEndpoint.Property(EndpointProperty.Host)};Port={server.Resource.PrimaryEndpoint.Property(EndpointProperty.Port)};" +
     $"Username={appRole};Password={appPassword.Resource};Database=sequence_platform"));
 
+// The images come from the repository's Dockerfile, as the local stack's do, and not from the .NET SDK's own image build: they need
+// Prodigal beside the program, which reads the genes of uploads and records nobody annotated.
+const string repositoryRoot = "..", dockerfile = "Dockerfile", apiImage = "api", ingestImage = "ingest";
+
 var migrate = builder.AddProject<SequencePlatform_Ingest>("migrate")
     .WithArgs("migrate")
     .WithEnvironment("SEQUENCE_PLATFORM_DB", database)
     .WaitFor(server)
     .WithEnvironment("SEQUENCE_APP_PASSWORD", appPassword)
+    // The arguments again: the container that stands for the project in the published stack doesn't take them over.
+    .PublishAsDockerFile(c => c.WithDockerfile(repositoryRoot, dockerfile, ingestImage).WithArgs("migrate"))
     .PublishAsDockerComposeService((_, service) => service.DependsOn[server.Resource.Name] = new ServiceDependency { Condition = "service_healthy" });
 
 // Localhost only: Caddy in front holds the TLS (hosting/tencent/Caddyfile).
@@ -48,7 +54,9 @@ builder.AddProject<SequencePlatform_Api>("api")
     // The http launch profile turns the experiment worker on for a lone local API; here the "experiments" process runs it.
     .WithEnvironment("ExperimentWorker__Enabled", "false")
     .WithExternalHttpEndpoints()
-    .PublishAsDockerComposeService((_, service) => service.Ports = ["127.0.0.1:5080:${API_PORT}"]);
+    .PublishAsDockerFile(c => c.WithDockerfile(repositoryRoot, dockerfile, apiImage))
+    // 8080 is the port the ASP.NET image listens on. An image built from a Dockerfile gets no API_PORT variable.
+    .PublishAsDockerComposeService((_, service) => service.Ports = ["127.0.0.1:5080:8080"]);
 
 // The same project with the worker on and no port anyone calls. Exactly one: at startup it requeues every running job as its own.
 // The server (8 GB) streams localization's levels; the local stack caches them (hosting/local/docker-compose.yaml).
@@ -57,7 +65,8 @@ builder.AddProject<SequencePlatform_Api>("worker", launchProfileName: null)
     .WaitForCompletion(migrate)
     .WithEnvironment("ASPNETCORE_URLS", "http://127.0.0.1:0")
     // Nobody asks this process for relatives, so it doesn't build the index's CVTree vectors (about 0.7 GB).
-    .WithEnvironment("SignatureIndex__Warm", "false");
+    .WithEnvironment("SignatureIndex__Warm", "false")
+    .PublishAsDockerFile(c => c.WithDockerfile(repositoryRoot, dockerfile, apiImage));
 
 // A third process of the same project that only runs experiment reruns (migration 0024): an admin queues them on the experiments page, and
 // each uses every core for minutes, so they run apart from searches and start only while no search is pending. Exactly one, like the worker.
@@ -67,6 +76,7 @@ builder.AddProject<SequencePlatform_Api>("experiments", launchProfileName: null)
     .WithEnvironment("ASPNETCORE_URLS", "http://127.0.0.1:0")
     .WithEnvironment("SignatureIndex__Warm", "false")
     .WithEnvironment("SearchWorker__Enabled", "false")
-    .WithEnvironment("ExperimentWorker__Enabled", "true");
+    .WithEnvironment("ExperimentWorker__Enabled", "true")
+    .PublishAsDockerFile(c => c.WithDockerfile(repositoryRoot, dockerfile, apiImage));
 
 builder.Build().Run();

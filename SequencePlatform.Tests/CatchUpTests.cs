@@ -7,8 +7,10 @@ namespace SequencePlatform.Tests
     // check and catch-up read counts over the whole throwaway database, which other tests share, so these assert what a change adds.
     public class CatchUpTests
     {
-        private static CatchUp Make(bool dryRun = false, int? newSpecies = null, bool retryNcbi = false) =>
-            new(ThrowawayDatabase.DataSource, new CatchUpOptions(null, 1, newSpecies, retryNcbi, false, [], dryRun));
+        private static readonly ProdigalRunner noProdigal = new(["prodigal-not-installed"], Path.GetTempPath());
+
+        private static CatchUp Make(bool dryRun = false, int? newSpecies = null, bool retryNcbi = false, ProdigalRunner? prodigal = null) =>
+            new(ThrowawayDatabase.DataSource, new CatchUpOptions(null, 1, newSpecies, retryNcbi, false, [], dryRun), prodigal ?? noProdigal);
 
         private static async Task<Dictionary<string, long>> OwedAsync() =>
             (await Make().CountAllAsync()).ToDictionary(c => c.Name, c => c.Owed);
@@ -74,6 +76,39 @@ namespace SequencePlatform.Tests
             Assert.That(await Make(dryRun: true).RunAsync(), Is.EqualTo(0));
 
             Assert.That(await OwedAsync(), Is.EqualTo(before));
+        }
+
+        [Test]
+        public async Task WithoutProdigalThePredictionIsSkippedAndStaysOwed()
+        {
+            var id = await ThrowawayDatabase.InsertRecordAsync(GenomeIngestor.Provider, "catch-up-no-prodigal", 5_000, "bacterium");
+            await using (var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync())
+            await using (var transaction = await connection.BeginTransactionAsync())
+            {
+                foreach (var k in ProteinKmers.Ks) await ProteinKmers.WriteAsync(connection, transaction, id, k, ProteinKmers.NoCds, null, null);
+                await transaction.CommitAsync();
+            }
+            Assert.That((await OwedAsync())["genes-predicted"], Is.GreaterThan(0));
+
+            // Any program that answers with Prodigal's name counts as started; a dry run asks it for nothing else.
+            var prodigal = new ProdigalRunner(OperatingSystem.IsWindows() ? ["cmd", "/c", "echo", "Prodigal"] : ["echo", "Prodigal"], Path.GetTempPath());
+            var with = await OutputAsync(() => Make(dryRun: true, prodigal: prodigal).RunAsync());
+            var without = await OutputAsync(() => Make(dryRun: true).RunAsync());
+            var check = await OutputAsync(() => Make().CheckAsync());
+
+            Assert.That(with, Does.Contain("$ backfill-genes-predicted").And.Not.Contain("SKIPPED"));
+            Assert.That(without, Does.Not.Contain("$ backfill-genes-predicted").And.Contain("SKIPPED"), "it would download every owed genome for nothing");
+            Assert.That(check, Does.Match("genes-predicted +OWED").And.Contain("PRODIGAL DOESN'T START HERE"));
+        }
+
+        private static async Task<string> OutputAsync(Func<Task<int>> run)
+        {
+            var console = Console.Out;
+            using var written = new StringWriter();
+            Console.SetOut(written);
+            try { await run(); }
+            finally { Console.SetOut(console); }
+            return written.ToString();
         }
     }
 }
