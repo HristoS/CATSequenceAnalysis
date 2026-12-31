@@ -172,12 +172,15 @@ namespace SequencePlatform.Experiments
             var needed = scoredQueries.SelectMany(q => q.Buckets).Distinct().Select(b => (short)b).ToArray();
             var rows = new BlockingCollection<(long Id, int Bucket, byte[] Payload)>(256);
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            var workers = Enumerable.Range(0, context.Parallelism).Select(_ => Task.Run(() =>
+            // A worker that fails stops the reader, which would otherwise wait on a full queue; its own error is what's thrown.
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            Tally[][] Score()
             {
                 var tallies = scoredQueries.Select(_ => tierNames.Select(_ => new Tally()).ToArray()).ToArray();
                 foreach (var (id, bucket, payload) in rows.GetConsumingEnumerable(cancellationToken))
                 {
-                    var candidate = taxa[id];
+                    if (stop.IsCancellationRequested) break;   // another worker or the reader failed, so these tallies are dropped
+                    if (!taxa.TryGetValue(id, out var candidate)) continue;   // stored after the records were read
                     var profile = ZCurveCodonProfile.FromBinary(payload);
                     var genes = profile.Genes;
                     for (int q = 0; q < scoredQueries.Count; q++)
@@ -202,20 +205,30 @@ namespace SequencePlatform.Experiments
                     }
                 }
                 return tallies;
+            }
+            var workers = Enumerable.Range(0, context.Parallelism).Select(_ => Task.Run(() =>
+            {
+                try { return Score(); }
+                catch { stop.Cancel(); throw; }
             }, cancellationToken)).ToArray();
             try
             {
                 await using var command = dataSource.CreateCommand(
                     $"select sequence_id, bucket, payload from {GeneProfiles.Table} where bucket = any($1) and window_count > 0");
                 command.Parameters.AddWithValue(needed);
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken)) rows.Add((reader.GetInt64(0), reader.GetInt16(1), reader.GetFieldValue<byte[]>(2)), cancellationToken);
+                await using var reader = await command.ExecuteReaderAsync(stop.Token);
+                while (await reader.ReadAsync(stop.Token)) rows.Add((reader.GetInt64(0), reader.GetInt16(1), reader.GetFieldValue<byte[]>(2)), stop.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A worker failed; awaiting the workers below throws its error.
             }
             finally
             {
                 rows.CompleteAdding();
             }
             var perWorker = await Task.WhenAll(workers);
+            cancellationToken.ThrowIfCancellationRequested();
             context.Progress($"Scoring pass: {watch.Elapsed.TotalSeconds:F0} s");
             return perWorker;
         }

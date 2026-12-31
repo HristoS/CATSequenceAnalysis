@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Npgsql;
 using SequenceAnalyses;
 using SequencePlatform.Core;
 
@@ -35,7 +36,7 @@ namespace SequencePlatform.Tests
 
         /// <summary>A record holding these genes between random flanks, with its gene row as the S7.R pass stores it.</summary>
         internal static async Task<(long Id, List<(int Start, int End)> Genes)> StoreGenesAsync(string provider, string accession,
-            IReadOnlyList<(string Gene, bool Reverse, int Family)> genes)
+            IReadOnlyList<(string Gene, bool Reverse, int Family)> genes, NpgsqlDataSource? dataSource = null)
         {
             var flank = Generator.GetRandomDNA(300, seed: 91);
             var record = new StringBuilder(flank);
@@ -48,8 +49,8 @@ namespace SequencePlatform.Tests
                 record.Append(flank);
             }
             var dna = record.ToString();
-            var id = await ThrowawayDatabase.InsertRecordAsync(provider, accession, dna.Length, "bacterium");
-            await using var connection = await ThrowawayDatabase.DataSource.OpenConnectionAsync();
+            var id = await ThrowawayDatabase.InsertRecordAsync(provider, accession, dna.Length, "bacterium", dataSource);
+            await using var connection = await (dataSource ?? ThrowawayDatabase.DataSource).OpenConnectionAsync();
             await using var transaction = await connection.BeginTransactionAsync();
             Assert.That(await GeneProfiles.WriteAsync(connection, transaction, id, ZCurveCodonProfile.FromRecord(dna, cds)), Is.True);
             await transaction.CommitAsync();

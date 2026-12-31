@@ -93,10 +93,12 @@ namespace SequencePlatform.Core
         /// replaces that layer's stored cells: one per bucket that has queries. The queries must all be built for one layer, codon or residue.
         /// </summary>
         /// <param name="shifted">Score every pair with <see cref="ShiftedGeneScore"/> (method version 8): residue queries with their letters.</param>
+        /// <exception cref="ArgumentException">No queries, or no gene for any of them to meet: the stored cells are left as they are.</exception>
         public static async Task<IReadOnlyList<Cell>> BuildAsync(NpgsqlDataSource dataSource, IReadOnlyList<ProteinNullQuery> queries,
             Action<string>? log = null, bool shifted = false, CancellationToken cancellationToken = default)
         {
-            var layer = queries.Count == 0 ? GeneLayer.Codon : queries[0].Query.Layer;
+            if (queries.Count == 0) throw new ArgumentException("No queries to build a null from: the stored one is kept.", nameof(queries));
+            var layer = queries[0].Query.Layer;
             if (layer is not (GeneLayer.Codon or GeneLayer.Residue) || queries.Any(q => q.Query.Layer != layer))
                 throw new ArgumentException("The null is built from queries of one layer, codon or residue.", nameof(queries));
             bool residue = layer == GeneLayer.Residue;
@@ -111,13 +113,16 @@ namespace SequencePlatform.Core
             var rules = queries.Select(q => ProteinSearch.CandidateRule(q.Query)).ToArray();
             var buckets = queries.Select(q => GeneProfiles.BucketsFor(q.Query.LengthAa, ProteinSearch.LengthBand).ToHashSet()).ToArray();
             var rows = new BlockingCollection<(long Id, int Bucket, byte[] Payload)>(256);
-            var workers = Enumerable.Range(0, Environment.ProcessorCount).Select(_ => Task.Run(() =>
+            // A worker that fails stops the reader, which would otherwise wait on a full queue; its own error is what's thrown.
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            long[][] Count()
             {
                 var counts = queries.Select(_ => new long[Bins + 1]).ToArray();
                 var scorer = shifted ? new ShiftedGeneScore(ShiftedGeneScore.Range, queries.Max(q => q.Query.WindowCount)) : null;
                 var windows = Array.Empty<sbyte>();
                 foreach (var (id, bucket, payload) in rows.GetConsumingEnumerable(cancellationToken))
                 {
+                    if (stop.IsCancellationRequested) break;   // another worker or the reader failed, so these counts are dropped
                     var codonProfile = residue ? null : ZCurveCodonProfile.FromBinary(payload);
                     var residueProfile = residue ? ZCurveResidueProfile.FromBinary(payload) : null;
                     var genes = codonProfile?.Genes ?? residueProfile!.Genes;
@@ -148,6 +153,11 @@ namespace SequencePlatform.Core
                     }
                 }
                 return counts;
+            }
+            var workers = Enumerable.Range(0, Environment.ProcessorCount).Select(_ => Task.Run(() =>
+            {
+                try { return Count(); }
+                catch { stop.Cancel(); throw; }
             }, cancellationToken)).ToArray();
 
             var needed = buckets.SelectMany(b => b).Distinct().Select(b => (short)b).ToArray();
@@ -159,18 +169,23 @@ namespace SequencePlatform.Core
                     $"select g.sequence_id, g.bucket, g.payload from {GeneProfiles.TableOf(layer)} g join sequence_record r on r.id = g.sequence_id " +
                     "join sequence_source s on s.id = r.source_id where g.bucket = any($1) and g.window_count > 0 and s.owner_id is null");
                 command.Parameters.AddWithValue(needed);
-                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-                while (await reader.ReadAsync(cancellationToken))
+                await using var reader = await command.ExecuteReaderAsync(stop.Token);
+                while (await reader.ReadAsync(stop.Token))
                 {
-                    rows.Add((reader.GetInt64(0), reader.GetInt16(1), reader.GetFieldValue<byte[]>(2)), cancellationToken);
+                    rows.Add((reader.GetInt64(0), reader.GetInt16(1), reader.GetFieldValue<byte[]>(2)), stop.Token);
                     if (++read % 100_000 == 0) log?.Invoke($"  {read:N0} gene rows read");
                 }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // A worker failed; awaiting the workers below throws its error.
             }
             finally
             {
                 rows.CompleteAdding();
             }
             var perWorker = await Task.WhenAll(workers);
+            cancellationToken.ThrowIfCancellationRequested();
 
             var cells = new List<Cell>();
             foreach (var group in Enumerable.Range(0, queries.Count).GroupBy(q => GeneProfiles.BucketOf(queries[q].Query.LengthAa)).OrderBy(g => g.Key))
@@ -180,6 +195,8 @@ namespace SequencePlatform.Core
                     exceed[b] = (b < Bins ? exceed[b + 1] : 0) + group.Sum(q => perWorker.Sum(w => w[q][b]));
                 if (exceed[0] > 0) cells.Add(new Cell(group.Key, group.Count(), exceed[0], exceed));
             }
+            if (cells.Count == 0)
+                throw new ArgumentException("No query met a gene of another family: the stored null is kept.", nameof(queries));
 
             await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
             await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
