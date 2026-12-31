@@ -13,6 +13,11 @@ namespace SequencePlatform.Ingest
     /// <summary>An assembly's gene annotation, as the Datasets genome report has it.</summary>
     internal sealed record NcbiAnnotation(string? Name, string? ReleaseDate, string? Provider);
 
+    /// <summary>An annotated reference assembly of a genus, as the Datasets genome report describes it.</summary>
+    /// <param name="Species">The first two words of the organism's name, to tell species apart.</param>
+    /// <param name="LevelRank">3 for a complete genome, 2 chromosome level, 1 scaffolds, 0 contigs.</param>
+    internal sealed record NcbiRelativeCandidate(NcbiAssembly Assembly, string Species, int LevelRank, long ContigN50);
+
     /// <summary>What a genome's nuclear records add up to.</summary>
     /// <param name="Counts">Dinucleotide counts summed over the nuclear records; a pair spanning two records isn't counted.</param>
     /// <param name="Chromosomes">The nuclear records of at least <see cref="ChromosomeLevels.MinLengthBp"/>, each with its 500 bp level, in
@@ -140,6 +145,61 @@ namespace SequencePlatform.Ingest
             return codes;
         }
 
+        /// <summary>The genus a taxon belongs to, by NCBI's taxonomy report; null where the taxon has none (a taxon above the genus, an unknown taxid).</summary>
+        public async Task<(int Id, string Name)?> GenusAsync(int taxid)
+        {
+            using var response = await http.SendAsync($"{datasetsBase}taxonomy/taxon/{taxid}/dataset_report", "application/json");
+            return ParseGenus(await response.Content.ReadAsStringAsync());
+        }
+
+        internal static (int Id, string Name)? ParseGenus(string json)
+        {
+            using var document = JsonDocument.Parse(json);
+            if (!document.RootElement.TryGetProperty("reports", out var reports)) return null;
+            foreach (var report in reports.EnumerateArray())
+                if (report.TryGetProperty("taxonomy", out var taxonomy) && taxonomy.TryGetProperty("classification", out var classification)
+                    && classification.TryGetProperty("genus", out var genus) && genus.TryGetProperty("id", out var id) && genus.TryGetProperty("name", out var name))
+                    return (id.GetInt32(), name.GetString()!);
+            return null;
+        }
+
+        /// <summary>The annotated reference assemblies of a genus (one a species, NCBI's choice), RefSeq and GenBank alike.</summary>
+        public async Task<List<NcbiRelativeCandidate>> AnnotatedReferencesAsync(int genusTaxid)
+        {
+            var candidates = new List<NcbiRelativeCandidate>();
+            string? token = null;
+            do
+            {
+                var url = $"{datasetsBase}genome/taxon/{genusTaxid}/dataset_report?filters.reference_only=true&filters.has_annotation=true&page_size={pageSize}" +
+                          (token is null ? "" : $"&page_token={Uri.EscapeDataString(token)}");
+                using var response = await http.SendAsync(url, "application/json");
+                token = ParseCandidates(await response.Content.ReadAsStringAsync(), candidates);
+            } while (token is not null);
+            return candidates;
+        }
+
+        /// <returns>The next page's token, null on the last page.</returns>
+        internal static string? ParseCandidates(string json, List<NcbiRelativeCandidate> candidates)
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("reports", out var reports))
+                foreach (var report in reports.EnumerateArray())
+                {
+                    var organism = report.GetProperty("organism");
+                    var stats = report.GetProperty("assembly_stats");
+                    var info = report.GetProperty("assembly_info");
+                    var name = organism.GetProperty("organism_name").GetString()!;
+                    var level = info.TryGetProperty("assembly_level", out var l) ? l.GetString() : null;
+                    var assembly = new NcbiAssembly(report.GetProperty("accession").GetString()!, info.GetProperty("assembly_name").GetString()!,
+                        organism.GetProperty("tax_id").GetInt32(), name,
+                        stats.TryGetProperty("total_sequence_length", out var length) ? long.Parse(length.GetString()!) : 0);
+                    candidates.Add(new NcbiRelativeCandidate(assembly, string.Join(' ', name.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2)),
+                        level switch { "Complete Genome" => 3, "Chromosome" => 2, "Scaffold" => 1, _ => 0 },
+                        stats.TryGetProperty("contig_n50", out var n50) ? n50.GetInt64() : 0));
+                }
+            return document.RootElement.TryGetProperty("next_page_token", out var next) ? next.GetString() : null;
+        }
+
         // The assembly's other files sit next to its genome FASTA, with another suffix.
         internal static string SiblingUrl(string fastaUrl, string suffix) =>
             fastaUrl.EndsWith(genomeSuffix, StringComparison.Ordinal) ? fastaUrl[..^genomeSuffix.Length] + suffix
@@ -152,6 +212,49 @@ namespace SequencePlatform.Ingest
         }
 
         public void Dispose() => http.Dispose();
+    }
+
+    /// <summary>Hands a record's bases on and writes them out as FASTA beside it: the header, then lines of 80, ended when the bases are.</summary>
+    internal sealed class FastaCopyReader : TextReader
+    {
+        private const int lineLength = 80;
+
+        private readonly TextReader inner;
+        private readonly TextWriter writer;
+        private int column;
+
+        public FastaCopyReader(TextReader inner, TextWriter writer, string id)
+        {
+            this.inner = inner;
+            this.writer = writer;
+            writer.Write('>');
+            writer.Write(id);
+            writer.Write('\n');
+        }
+
+        public override int Read(char[] buffer, int index, int count)
+        {
+            int read = inner.Read(buffer, index, count);
+            if (read == 0 && column > 0)
+            {
+                writer.Write('\n');
+                column = 0;
+            }
+            for (int at = index, left = read; left > 0;)
+            {
+                int take = Math.Min(left, lineLength - column);
+                writer.Write(buffer, at, take);
+                at += take;
+                left -= take;
+                column += take;
+                if (column == lineLength)
+                {
+                    writer.Write('\n');
+                    column = 0;
+                }
+            }
+            return read;
+        }
     }
 
     /// <summary>
@@ -205,7 +308,8 @@ namespace SequencePlatform.Ingest
         }
 
         /// <param name="levels">Also each kept nuclear record's 500 bp level (chromosome_level), from the same pass.</param>
-        internal static NuclearCounts CountNuclear(TextReader fasta, bool levels = true)
+        /// <param name="nuclearFasta">Also write each nuclear record out as FASTA while it is counted, for a program that reads the genome from a file.</param>
+        internal static NuclearCounts CountNuclear(TextReader fasta, bool levels = true, TextWriter? nuclearFasta = null)
         {
             var counts = new long[16];
             var buffer = new char[bufferChars];
@@ -217,7 +321,7 @@ namespace SequencePlatform.Ingest
                 // Moving on skips what's left of a record, so an organelle costs nothing.
                 if (organelle.IsMatch(description)) { leftOut++; continue; }
 
-                using var features = new SequenceFeatureReader(sequence);
+                using var features = new SequenceFeatureReader(nuclearFasta is null ? sequence : new FastaCopyReader(sequence, nuclearFasta, id));
                 ZCurveWindowedProfile? fine = null;
                 if (levels) fine = ZCurveWindowedProfile.FromStream(features);
                 else while (features.Read(buffer, 0, buffer.Length) > 0) { }
@@ -232,15 +336,16 @@ namespace SequencePlatform.Ingest
             return new NuclearCounts(counts, lengthBp, records, leftOut, levels ? chromosomes : null, tooShort, shortBp);
         }
 
+        /// <param name="nuclearFasta">As <see cref="CountNuclear"/>'s; the caller flushes and disposes it.</param>
         /// <returns>The counts and the SHA-256 of the gzip file as it came.</returns>
-        internal static (NuclearCounts Counts, byte[] Sha256) Read(Stream gzipFasta, bool levels = true)
+        internal static (NuclearCounts Counts, byte[] Sha256) Read(Stream gzipFasta, bool levels = true, TextWriter? nuclearFasta = null)
         {
             using var sha256 = SHA256.Create();
             using var hashing = new CryptoStream(gzipFasta, sha256, CryptoStreamMode.Read, leaveOpen: true);
             NuclearCounts counts;
             using (var gzip = new GZipStream(hashing, CompressionMode.Decompress, leaveOpen: true))
             using (var reader = new StreamReader(gzip, bufferSize: bufferChars))
-                counts = CountNuclear(reader, levels);
+                counts = CountNuclear(reader, levels, nuclearFasta);
             hashing.CopyTo(Stream.Null);    // the hash covers the whole file, whatever the decompressor left unread
             return (counts, sha256.Hash!);
         }

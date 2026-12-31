@@ -11,22 +11,23 @@ export const isPredicted = list => list?.nameSource === "predicted";
 export const geneLabel = (gene, predicted = false, fallback = "–") =>
   gene.name ?? gene.product ?? gene.familyId ?? (predicted ? "Predicted" : fallback);
 
-export const PredictedBadge = () => html`<p class="badges"><span class="methodbadge predicted" title=${PREDICTED_TITLE}>Predicted</span>
-  <span class="hint">Read from the bases, not annotated by a provider.</span></p>`;
+// relatives: the genomes a layer was placed from (GeneListResponse.relatives); a layer read from the bases has none.
+export const PredictedBadge = ({ relatives = null }) => html`<p class="badges"><span class="methodbadge predicted" title=${PREDICTED_TITLE}>Predicted</span>
+  <span class="hint">${relatives?.length ? "Placed from the proteins of relatives' genes, not annotated by a provider." : "Read from the bases, not annotated by a provider."}</span></p>`;
 
-const PREDICTED_TITLE = "No provider annotates genes on this record, so they were read from its bases by a gene finder.";
+const PREDICTED_TITLE = "No provider annotates genes on this record, so a gene finder predicted them.";
 
 // What the finder got on annotated genomes (results/README.md §2) comes with the finder (GET /api/gene-finders), so a reader can judge the list
 // and a finder added on the server explains itself.
-export function PredictedHowTo({ finder, version }) {
+export function PredictedHowTo({ finder, version, relatives = null }) {
   const [finders, setFinders] = useState(null);
   useEffect(() => { loadFinders().then(setFinders).catch(() => setFinders([])); }, []);
   const tool = finders?.find(f => f.name === finder);
   return html`<${HowTo} title="How these genes were found">
     ${tool
       ? html`${tool.description.split("\n\n").map((p, i) => html`<p key=${i}>${p}</p>`)}
-          <p class="hint">Read by ${tool.label}${version ? `, version ${version}` : ""}.</p>`
-      : html`<p>No provider annotates genes on this record, so they were read from the bases alone${finder ? ` by ${finder}` : ""}${version ? `, version ${version}` : ""}.</p>`}
+          <p class="hint">Found by ${tool.label}${version ? `, version ${version}` : ""}${relatives?.length ? `, from the proteins of ${relatives.join(" and ")}` : ""}.</p>`
+      : html`<p>No provider annotates genes on this record, so a gene finder predicted them${finder ? `: ${finder}` : ""}${version ? `, version ${version}` : ""}${relatives?.length ? `, from the proteins of ${relatives.join(" and ")}` : ""}.</p>`}
     <p>A predicted gene carries no name and no protein family. It joins protein search and gene pairing, but it is left out of the
       protein null's statistics. Relatives found through predicted proteins are marked "Suggested", and are always annotated genomes.</p><//>`;
 }
@@ -81,7 +82,7 @@ export function GeneLayerSignature({ id }) {
   if (!list) return html`<${Message}>Loading the gene layer…<//>`;
   if (list.geneCount === 0) return html`<${Message}>No genes are stored for this record: the gene layer covers BV-BRC genomes and NCBI-annotated eukaryotes.<//>`;
   const peak = Math.max(...list.meanWindow.map(v => Math.abs(v.value)), 1e-9);
-  return html`${isPredicted(list) && html`<${PredictedBadge} />`}
+  return html`${isPredicted(list) && html`<${PredictedBadge} relatives=${list.relatives} />`}
     <div class="bars">${list.meanWindow.map(v => html`<div class="bar" key=${v.name} title=${v.meaning}>
       <span class="mono">${v.name}</span>
       <div class="track"><i class=${v.value < 0 ? "negative" : "positive"} style=${{ width: `${(Math.abs(v.value) / peak) * 50}%` }}></i></div>
@@ -124,7 +125,7 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
 
   // Nothing to filter on in a layer whose genes have no name, product or family, which is every predicted one: the box would match nothing.
   const filterable = sequences.length > 0 || genes.some(g => g.name || g.product || g.familyId);
-  return html`${isPredicted(list) && html`<${PredictedBadge} />`}
+  return html`${isPredicted(list) && html`<${PredictedBadge} relatives=${list.relatives} />`}
     ${filterable && html`<${FilterBox} paged=${paged} label=${sequences.length ? "Product or sequence contains" : "Product or family contains"}
       placeholder=${sequences.length ? "e.g. NC_ or kinase" : cut != null ? "e.g. gyrase or membrane-like" : "e.g. gyrase"} />`}
     <div class="tablewrap"><table class="genetable">
@@ -144,7 +145,7 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
     <${Pager} paged=${paged} noun="genes" />
     ${cut != null && html`<p class="hint">${membraneHint(rule, cut)} A hint from the profile, not an annotation. Hover a gene's Profile
       cell for its hydropathy.</p>`}
-    ${isPredicted(list) && html`<${PredictedHowTo} finder=${list.finder} version=${list.finderVersion} />`}
+    ${isPredicted(list) && html`<${PredictedHowTo} finder=${list.finder} version=${list.finderVersion} relatives=${list.relatives} />`}
     ${selected != null && !onPage && html`<p class="showing">Drawn: gene #${selected + 1}, which isn't on this page.
       <button type="button" onClick=${() => paged.locate(g => g.index === selected)}>Show it in the table</button>
       <button type="button" class="quiet" onClick=${clear}>Clear</button></p>`}`;

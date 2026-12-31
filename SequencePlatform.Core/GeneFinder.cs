@@ -15,7 +15,7 @@ namespace SequencePlatform.Core
     public sealed record PredictedLayer(string Finder, RecordGenes? Layer, int? Candidates = null, string? Version = null);
 
     /// <summary>
-    /// What the finders of a record nobody annotated have in common: the two names stored today (gene_name.finder, migrations 0034 and 0035), the
+    /// What the finders of a record nobody annotated have in common: the names stored today (gene_name.finder, migrations 0034 and 0035), the
     /// genetic code of a cellular genome by its NCBI order, and a taxid's lineage as the platform already knows it. Which finder reads a record
     /// is <see cref="GeneFinders"/>' rules, and how, the finder's own class (the author's decision, 2026-12-30: proven free tools).
     /// </summary>
@@ -23,6 +23,8 @@ namespace SequencePlatform.Core
     {
         public const string OrfRule = "orf-rule";
         public const string Prodigal = "prodigal";
+        /// <summary>Genes placed from the proteins of a genome's closest annotated relatives (<see cref="RelativesGeneFinder"/>).</summary>
+        public const string MiniprotRelatives = "miniprot-relatives";
         // NCBI orders whose members read TGA as Trp (translation table 4).
         private static readonly string[] mycoplasmaOrders = { "Mycoplasmatales", "Entomoplasmatales", "Mycoplasmoidales" };
 

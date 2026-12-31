@@ -34,8 +34,9 @@ export function UploadPage() {
   useEffect(() => { loadFinders().then(setFinders).catch(() => {}); }, []);
 
   // Prediction is offered only where the API does it: FASTA, of a kind some finder reads. A finder that names its organisms in its choice
-  // (the ORF rule: RNA viruses of eukaryotes) can also be picked by hand, where this server can run it.
-  const forKind = finders.filter(f => f.kinds.includes(kind));
+  // (the ORF rule: RNA viruses of eukaryotes) can also be picked by hand, where this server can run it. One that works from other genomes'
+  // genes (miniprot-relatives, run on the catalogue's genomes) reads no upload, so it isn't offered.
+  const forKind = finders.filter(f => f.fromBases && f.kinds.includes(kind));
   const byHand = forKind.filter(f => f.choice && f.available);
   const canPredict = forKind.length > 0 && (!file || !isGenBank(file.name));
   const choice = genes === "auto" || genes === "none" || byHand.some(f => f.name === genes) ? genes : "auto";

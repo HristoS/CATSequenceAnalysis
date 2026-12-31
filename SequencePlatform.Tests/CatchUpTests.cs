@@ -9,8 +9,8 @@ namespace SequencePlatform.Tests
     {
         private static readonly GeneFinders noProdigal = GeneFinders.Default(new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath()));
 
-        private static CatchUp Make(bool dryRun = false, int? newSpecies = null, bool retryNcbi = false, GeneFinders? finders = null) =>
-            new(ThrowawayDatabase.DataSource, new CatchUpOptions(null, 1, newSpecies, retryNcbi, false, [], dryRun), finders ?? noProdigal);
+        private static CatchUp Make(bool dryRun = false, int? newSpecies = null, bool retryNcbi = false, GeneFinders? finders = null, bool relatives = false) =>
+            new(ThrowawayDatabase.DataSource, new CatchUpOptions(null, 1, newSpecies, retryNcbi, false, [], dryRun, relatives), finders ?? noProdigal);
 
         private static async Task<Dictionary<string, long>> OwedAsync() =>
             (await Make().CountAllAsync()).ToDictionary(c => c.Name, c => c.Owed);
@@ -99,6 +99,26 @@ namespace SequencePlatform.Tests
             Assert.That(with, Does.Contain("$ backfill-genes-predicted").And.Not.Contain("SKIPPED"));
             Assert.That(without, Does.Not.Contain("$ backfill-genes-predicted").And.Contain("SKIPPED"), "it would download every owed genome for nothing");
             Assert.That(check, Does.Match("genes-predicted +OWED").And.Contain("PRODIGAL DOESN'T START HERE"));
+        }
+
+        [Test]
+        public async Task TheRelativesPassIsOptInAfterTheNcbiGenePassAndSkippedWhereMiniprotDoesNotStart()
+        {
+            var steps = Make(relatives: true).StepNames.ToList();
+            Assert.That(steps, Does.Contain("genes-relatives"));
+            Assert.That(steps.IndexOf("genes-relatives"), Is.GreaterThan(steps.IndexOf("genes-ncbi")).And.LessThan(steps.IndexOf("residue-bvbrc")),
+                "after the pass that finds NCBI has annotated nothing, before the layers every gene pass feeds");
+            Assert.That(Make().StepNames, Does.Not.Contain("genes-relatives"), "a plain catch-up never runs it: it takes hours");
+
+            string[] echo(string word) => OperatingSystem.IsWindows() ? ["cmd", "/c", "echo", word] : ["echo", word];
+            var started = GeneFinders.Default(new ProdigalRunner(echo("Prodigal"), Path.GetTempPath()), new MiniprotRunner(echo("0.18-r281")));
+            var with = await OutputAsync(() => Make(dryRun: true, finders: started, relatives: true).RunAsync());
+            var without = await OutputAsync(() => Make(dryRun: true, relatives: true).RunAsync());
+            var check = await OutputAsync(() => Make().CheckAsync());
+
+            Assert.That(with, Does.Contain("$ backfill-genes-relatives --hours 8").And.Not.Contain("SKIPPED"));
+            Assert.That(without, Does.Not.Contain("$ backfill-genes-relatives").And.Match("genes-relatives +SKIPPED: miniprot"), "no miniprot, no command, and the summary says why");
+            Assert.That(check, Does.Contain("genes from relatives:").And.Contain("unannotated eukaryotes owed"), "check tells what is owed without it being a step");
         }
 
         private static async Task<string> OutputAsync(Func<Task<int>> run)

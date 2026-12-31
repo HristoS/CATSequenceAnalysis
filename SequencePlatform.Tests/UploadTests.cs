@@ -178,9 +178,12 @@ namespace SequencePlatform.Tests
             var profile = await client.PostAsync("/api/sequences?kind=virus&lengthBp=2000&predict=true", Zcwp(new ZCurveWindowedProfile(dna).ToBinary()));
             var tooLong = await client.PostAsync("/api/sequences?kind=virus&finder=orf-rule",
                 Fasta($">big\n{Wrap(Generator.GetRandomDNA(120_000, seed: 45), 70)}\n"));
+            var fromRelatives = await client.PostAsync("/api/sequences?kind=virus&finder=miniprot-relatives", Fasta(fasta));
+            var eukaryoteFromRelatives = await client.PostAsync("/api/sequences?kind=eukaryote&finder=miniprot-relatives", Fasta(fasta));
 
             foreach (var (what, refused) in new[] { ("the ORF rule on a bacterium", bacterium), ("a kind without a finder", eukaryote), ("an unknown finder", unknown),
-                ("a finder and no prediction", contradiction), ("a profile body", profile), ("a record over the rule's cap", tooLong) })
+                ("a finder and no prediction", contradiction), ("a profile body", profile), ("a record over the rule's cap", tooLong),
+                ("the relatives finder, which reads no upload's bases", fromRelatives), ("the relatives finder on the kind it is for", eukaryoteFromRelatives) })
             {
                 Assert.That(refused.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), what);
                 Assert.That(refused.Content.Headers.ContentType!.MediaType, Is.EqualTo("application/problem+json"), what);
@@ -229,7 +232,12 @@ namespace SequencePlatform.Tests
 
             var listed = (await client.GetFromJsonAsync<JsonElement>("/api/gene-finders")).EnumerateArray().ToDictionary(f => f.GetProperty("name").GetString()!);
 
-            Assert.That(listed.Keys, Is.EquivalentTo(new[] { GeneFinder.OrfRule, GeneFinder.Prodigal }));
+            Assert.That(listed.Keys, Is.EquivalentTo(new[] { GeneFinder.OrfRule, GeneFinder.Prodigal, GeneFinder.MiniprotRelatives }));
+            var relatives = listed[GeneFinder.MiniprotRelatives];
+            Assert.That(relatives.GetProperty("fromBases").GetBoolean(), Is.False, "it works from other genomes' genes, so an upload never asks for it");
+            Assert.That(relatives.GetProperty("kinds").EnumerateArray().Select(k => k.GetString()), Is.EqualTo(new[] { "eukaryote" }));
+            Assert.That(relatives.GetProperty("available").GetBoolean(), Is.False, "no miniprot on this host");
+            Assert.That(listed[GeneFinder.Prodigal].GetProperty("fromBases").GetBoolean(), Is.True);
             var orfRule = listed[GeneFinder.OrfRule];
             Assert.That(orfRule.GetProperty("available").GetBoolean(), Is.True);
             Assert.That(orfRule.GetProperty("kinds").EnumerateArray().Select(k => k.GetString()), Is.EqualTo(new[] { "virus" }));
@@ -268,7 +276,7 @@ namespace SequencePlatform.Tests
             Assert.That(await ProteinKmerStatusAsync(id), Is.EqualTo(ProteinKmers.Predicted));
 
             var listed = (await client.GetFromJsonAsync<JsonElement>("/api/gene-finders")).EnumerateArray().Select(f => f.GetProperty("name").GetString());
-            Assert.That(listed, Is.EqualTo(new[] { GeneFinder.OrfRule, GeneFinder.Prodigal, "test-tool" }));
+            Assert.That(listed, Is.EqualTo(new[] { GeneFinder.OrfRule, GeneFinder.Prodigal, GeneFinder.MiniprotRelatives, "test-tool" }));
             Assert.That((await client.PostAsync("/api/sequences?kind=virus&finder=test-tool", Fasta($">v\n{dna}\n"))).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest),
                 "held to its scope like any other");
             Assert.That((await client.PostAsync("/api/sequences?kind=eukaryote&finder=orf-rule", Fasta($">e\n{dna}\n"))).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));

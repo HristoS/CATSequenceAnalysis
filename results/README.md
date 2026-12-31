@@ -1261,6 +1261,13 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     of each genome: 76.5 MB for *Brassicaceae*, 18 MB for *Ophiostomataceae*, each checked against NCBI's `md5checksums.txt`) were downloaded into
     a folder of their own, given to the script as its last argument, and deleted after the run. The miniprot output was kept only in the session's
     scratch folder.
+  - *The platform's code* (2026-12-31; `PlacementReader`, `PlacementMerge` and `GeneEnds` in Core, which `backfill-genes-relatives` runs): on the saved
+    *Podospora* miniprot output it gives the script's counts exactly, 11,117 placements, 9,427 kept after overlaps and 9,116 genes with both ends. A rehearsal
+    in a throwaway database, miniprot 0.18-r281 built from its tag in the platform's image, in a container held to one core and 3 GB, with the machine in
+    use (so its times are upper bounds, not results): *[Cyberlindnera] hibernica* (GCA_049863605.1, 11.5 Mbp, relative *Williopsis jadinii*) kept 4,470 of
+    5,458 proteins' placements = 0.82 per protein and gave 4,174 genes on 7 sequences, peak memory 0.20 GB; *Candidozyma chanthaburiensis* (GCA_059995325.1,
+    13.1 Mbp, genetic code 12, two relatives of its genus) kept 3,770 of 10,457 = 0.72, just over the gate, and gave 3,617 genes on 8 sequences, 0.22 GB.
+    Nothing says yet how right those genes are: there is no annotation of these two to compare with.
 - **A query cut along its real alignment puts the right gene first for 68 / 69%, so the shifted windows are most of the loss: step 0 of the
   insertion-tolerant score passes its 65% rule** (2026-12-29, `aligned_cut_ceiling.cs`, 2.3 min, no CSV kept). The ceiling of any per-window
   shift rule, on the annotated genes of *P. oryzae* and *A. fumigatus* searched by each other's proteins: every gene keeps today's score

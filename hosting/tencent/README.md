@@ -137,7 +137,9 @@ server by ingesting there, not by copying rows.
 
 **The restricted deploy key (since 2026-11-11).** Claude Code deploys through a separate key that can only run
 [`cat-deploy.sh`](cat-deploy.sh): `status`, `check`, `deploy <commit>` (ends with `check`), `rollback`, `logs`, read-only `admin`
-queries, the maintenance `job`s (`job start catch-up` runs every owed step in order, with this machine's null sizes), and
+queries, the maintenance `job`s (`job start catch-up` runs every owed step in order, with this machine's null sizes;
+`job start gene-relatives [--hours H]` gives unannotated eukaryotes genes from their relatives, one genome at a time, in a container held to
+one core at the lowest CPU weight and 3 GB with no swap so the server keeps serving; it isn't part of catch-up), and
 `user add|rotate|disable` (API keys go to a mode-600 file and are never printed). Arguments are split on whitespace,
 matched against fixed patterns and never evaluated. Every call is logged to `journalctl -t cat-deploy`. Locally, the
 `deploy-platform` skill drives it, and a Claude Code hook stops sessions from reading SSH keys, `docs/tencent` or transcripts.

@@ -1,12 +1,14 @@
 using System.Diagnostics;
+using System.Globalization;
 using Npgsql;
 using SequencePlatform.Core;
 
 namespace SequencePlatform.Ingest
 {
     /// <summary>How catch-up runs its steps: what it passes to them, and which opt-in ingest steps it adds first.</summary>
+    /// <param name="Relatives">Adds the opt-in step that gives unannotated eukaryotes genes from their relatives (backfill-genes-relatives), for at most <paramref name="RelativesHours"/>.</param>
     internal sealed record CatchUpOptions(string? Contact, int Parallel, int? NewSpeciesPerGroup, bool RetryNcbi, bool SkipChromosomes,
-        string[] NullOptions, bool DryRun);
+        string[] NullOptions, bool DryRun, bool Relatives = false, double RelativesHours = 8);
 
     /// <summary>
     /// check and catch-up: every layer derived from the stored records, in the order one depends on another. check counts what each
@@ -33,8 +35,8 @@ namespace SequencePlatform.Ingest
 
         /// <summary>A step: what it counts, how to count what it owes (null: opt-in, never owed), and the commands that do it.</summary>
         /// <param name="Partial">Its command exits 1 or 2 when some items failed at the provider; catch-up then goes on.</param>
-        /// <param name="NeedsFinders">Skipped, and still owed, where a gene finder its records need doesn't start: it would download every owed genome for nothing.</param>
-        private sealed record Step(string Name, string Unit, Func<Task<long>>? Owed, string[][] Commands, bool Partial, bool NeedsFinders = false);
+        /// <param name="MissingFinders">The gene finders the step needs that don't start here; it is skipped, and still owed, while there are any: it would download every owed genome for nothing.</param>
+        private sealed record Step(string Name, string Unit, Func<Task<long>>? Owed, string[][] Commands, bool Partial, Func<IReadOnlyList<IGeneFinder>>? MissingFinders = null);
 
         private List<Step> Steps()
         {
@@ -65,7 +67,13 @@ namespace SequencePlatform.Ingest
             {
                 using var client = new BvBrcClient(null);
                 return (await new PredictedGeneBackfill(dataSource, client, finders).PendingGenomesAsync(noLimit, null)).Count;
-            }, [WithContact("backfill-genes-predicted", "--limit", noLimit.ToString(), "--parallel", parallel)], true, NeedsFinders: true));
+            }, [WithContact("backfill-genes-predicted", "--limit", noLimit.ToString(), "--parallel", parallel)], true,
+                MissingFinders: () => finders.UnavailableFor(PredictedGeneBackfill.Kinds)));
+            // Opt-in: it takes hours, and a deploy's catch-up mustn't wait for it. After genes-ncbi, which is what finds that NCBI annotated nothing (no_cds).
+            if (options.Relatives)
+                list.Add(new Step("genes-relatives", "unannotated eukaryotes, to be given genes from their relatives (opt-in)", null,
+                    [WithContact("backfill-genes-relatives", "--hours", options.RelativesHours.ToString(CultureInfo.InvariantCulture))], true,
+                    MissingFinders: () => finders.Find(GeneFinder.MiniprotRelatives) is { IsAvailable: false } relatives ? [relatives] : []));
             // Records stored before migration 0030 have codon rows only; the gene passes above write both layers for anything new.
             list.Add(new Step("residue-bvbrc", "BV-BRC genomes with codon rows but no residue rows", async () =>
             {
@@ -200,6 +208,10 @@ namespace SequencePlatform.Ingest
             Console.WriteLine(missing.Count == 0
                 ? "Every gene finder genes-predicted needs starts here."
                 : string.Join(Environment.NewLine, missing.Select(f => $"{f.Label.ToUpperInvariant()} DOESN'T START HERE: catch-up skips genes-predicted ({f.HowToStart}).")));
+            // Not a step: owed only to a person who asks (backfill-genes-relatives, or catch-up --relatives), since it takes hours.
+            var relatives = finders.Find(GeneFinder.MiniprotRelatives);
+            Console.WriteLine($"genes from relatives: {await RelativesBackfill.OwedAsync(dataSource):N0} unannotated eukaryotes owed (backfill-genes-relatives; " +
+                (relatives is { IsAvailable: false } ? $"{relatives.Label} doesn't start here: {relatives.HowToStart})." : "not part of catch-up unless --relatives)."));
         }
 
         /// <summary>
@@ -222,16 +234,16 @@ namespace SequencePlatform.Ingest
                 }
                 Console.WriteLine();
                 Console.WriteLine($"== {step.Name}: {(before < 0 ? step.Unit : $"{before:N0} {step.Unit}")}");
-                if (step.NeedsFinders && finders.UnavailableFor(PredictedGeneBackfill.Kinds) is { Count: > 0 } missing)
+                if (step.MissingFinders?.Invoke() is { Count: > 0 } missing)
                 {
                     var names = string.Join(" and ", missing.Select(f => f.Label));
                     Console.WriteLine($"   skipped: {names} doesn't start here.");
-                    summary.Add($"{step.Name,-14} SKIPPED, {before:N0} still owed: {names} doesn't start here");
+                    summary.Add($"{step.Name,-14} SKIPPED{(before < 0 ? "" : $", {before:N0} still owed")}: {names} doesn't start here");
                     continue;
                 }
                 var watch = Stopwatch.StartNew();
-                genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "genes-predicted" or "residue-bvbrc" or "residue-ncbi" or "residue-mixed" or "cluster-genes"
-                    or "ingest-bvbrc" or "ingest-ncbi";
+                genesWritten |= step.Name is "genes-bvbrc" or "genes-ncbi" or "genes-predicted" or "genes-relatives" or "residue-bvbrc" or "residue-ncbi" or "residue-mixed"
+                    or "cluster-genes" or "ingest-bvbrc" or "ingest-ncbi";
                 foreach (var command in step.Commands)
                 {
                     Console.WriteLine($"   $ {Shown(command)}");

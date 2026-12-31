@@ -45,6 +45,39 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
+        public void AFinderThatReadsNoBasesIsListedButNeverChosenNamedByARuleOrAskedForBases()
+        {
+            var relatives = platform.Find(GeneFinder.MiniprotRelatives)!;
+
+            Assert.That(relatives, Is.Not.Null.And.Not.InstanceOf<IRecordGeneFinder>(), "it works from other genomes' genes");
+            Assert.That(relatives.Scope.Kinds, Is.EqualTo(new[] { "eukaryote" }));
+            Assert.That(platform.Kinds, Does.Not.Contain("eukaryote"), "no rule gives eukaryotes a finder, so what an upload may ask for is unchanged");
+            Assert.That(platform.Choose("eukaryote", null, 5_000_000), Is.Null);
+            Assert.That(platform.DefaultFor("eukaryote"), Is.Null);
+            Assert.That(GeneFinders.Refusal(relatives, "eukaryote"), Does.Contain("other genomes' genes"));
+            Assert.That(relatives.Description, Does.Contain("\n\n").And.Contain("within a genus"));
+            Assert.That(relatives.Version, Is.Null, "no miniprot on this host, so no version");
+            Assert.Throws<ArgumentException>(() => new GeneFinders(platform.All, [new FinderRule(GeneFinder.MiniprotRelatives)]), "a rule can only name a finder that reads bases");
+            Assert.ThrowsAsync<ArgumentException>(() => platform.PredictAsync([new UnannotatedRecord("ACGT", "eukaryote", GeneFinder.MiniprotRelatives)]));
+        }
+
+        [Test]
+        public void TheRelativesFindersVersionIsMiniprotsAndTheDateOfOurRules()
+        {
+            var runner = new MiniprotRunner(OperatingSystem.IsWindows() ? ["cmd", "/c", "echo", "0.18-r281"] : ["echo", "0.18-r281"]);
+
+            var finder = new RelativesGeneFinder(runner);
+
+            Assert.That(runner.IsAvailable, Is.True);
+            Assert.That(runner.Version, Is.EqualTo("0.18-r281"));
+            Assert.That(finder.Version, Is.EqualTo($"0.18-r281+{RelativesGeneFinder.RulesVersion}"));
+            Assert.That(finder.Version, Does.Match("^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$"), "what gene_name.finder_version accepts");
+            Assert.That(finder.Name, Does.Match("^[a-z0-9][a-z0-9._-]{0,39}$"), "and gene_name.finder");
+            Assert.That(new MiniprotRunner(["miniprot-not-installed"]).IsAvailable, Is.False);
+            Assert.ThrowsAsync<MiniprotException>(() => new MiniprotRunner(["miniprot-not-installed"]).PlaceAsync("genome.fa", "proteins.faa", 1_000, 1));
+        }
+
+        [Test]
         public void TheRegistryRefusesNamesThatCouldNotBeStoredDuplicatesAndRulesWithoutAFinder()
         {
             Assert.Throws<ArgumentException>(() => new GeneFinders([new TestGeneFinder("Bad Name", ["virus"])], []));
@@ -113,7 +146,7 @@ namespace SequencePlatform.Tests
     }
 
     /// <summary>A finder a test adds: the ORF rule under another name, for the kinds it is given.</summary>
-    internal sealed class TestGeneFinder(string name, string[] kinds, bool available = true) : IGeneFinder
+    internal sealed class TestGeneFinder(string name, string[] kinds, bool available = true) : IRecordGeneFinder
     {
         public string Name => name;
 

@@ -588,7 +588,7 @@ function CompareGenes({ records, hidden, picked, setPicked, pathsSlot, plots }) 
           <button type="button" disabled=${chosen == null} onClick=${() => matchFrom(r)}
             title=${chosen == null ? "Pick a gene first" : `Pick the gene that best matches this one in the other ${others}`}>Find match</button>
         </div>
-        ${isPredicted(lists[r.id]) && html`<span class="hint">Predicted genes, read from this record's bases rather than annotated.</span>`}
+        ${isPredicted(lists[r.id]) && html`<span class="hint">Predicted genes, not annotated by a provider.</span>`}
         ${matchNote(r) && html`<span class="hint">${matchNote(r)}</span>`}
       </div>`;
     })}</div>

@@ -17,8 +17,9 @@ longer used locally. Its publish mode still builds the server's stack ([`../tenc
 The settings mirror `SequencePlatform.AppHost/AppHost.cs`. Change both together.
 
 Both images hold Prodigal 2.6.3 (Ubuntu's `prodigal` package, GPL-3, a separate program the platform starts), which reads the genes of
-uploads and records nobody annotated. Since 2026-12-31 the AppHost builds the server's images from the same `Dockerfile`, so a change
-to it reaches both.
+uploads and records nobody annotated, and miniprot 0.18 (MIT, built from its v0.18 tag in the `Dockerfile`: the distribution has no package),
+which `backfill-genes-relatives` uses to place the proteins of a genome's relatives on a genome nobody annotated. Since 2026-12-31 the AppHost
+builds the server's images from the same `Dockerfile`, so a change to it reaches both.
 
 ## Why the database is in Docker too
 

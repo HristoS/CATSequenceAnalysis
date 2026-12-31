@@ -126,8 +126,9 @@ namespace SequencePlatform.Api
         private static void CheckPredictable(GeneFinders finders, string kind, BodyFormat format, bool? predict, string? finder)
         {
             if (predict == false) throw new ArgumentException("finder names the tool that predicts the genes, so it can't go with predict=false.");
-            if (finder is not null && finders.Find(finder) is null)
-                throw new ArgumentException($"finder is one of {string.Join(", ", finders.All.Select(f => f.Name))}.");
+            // Only a finder that reads an upload's bases can be named: miniprot-relatives works from other genomes' genes, on the catalogue's genomes.
+            if (finder is not null && finders.Find(finder) is not IRecordGeneFinder)
+                throw new ArgumentException($"finder is one of {string.Join(", ", finders.All.OfType<IRecordGeneFinder>().Select(f => f.Name))}.");
             if (format != BodyFormat.Fasta)
                 throw new ArgumentException(format == BodyFormat.GenBank
                     ? "predict is for FASTA: a GenBank file's CDS features already give the genes, which are an annotation rather than a guess."

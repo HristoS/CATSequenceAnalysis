@@ -274,7 +274,9 @@ export function RecordPage({ id }) {
               "protein-search hits or gene pairs, and its relatives come from the dinucleotide signature. Add them from a GenBank file above, or " +
               "upload the FASTA again with genes predicted."
             : "No genes are stored for this genome: NCBI publishes no gene annotation for this assembly. Genes are predicted from the bases " +
-              "only for viruses, bacteria, archaea and plasmids."}<//></section>`}`}
+              "only for viruses, bacteria, archaea and plasmids. For a eukaryote they can be placed from the proteins of annotated relatives " +
+              "of the same genus, which the platform's operator runs on the catalogue's genomes; where there are none, or too few of their proteins " +
+              "land on this genome, it stays without genes."}<//></section>`}`}
     <section class="panel"><${PanelBar} title="Stored profile levels" help=${"The Z-curve profiles kept for this record, one per window " +
           "size: what searches compare. The DNA itself isn't kept."} />
         ${eukaryote && !detail.owned && html`<p class="hint">${chromosomeLevels?.status === "stored"

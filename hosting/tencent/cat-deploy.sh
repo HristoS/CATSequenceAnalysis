@@ -58,6 +58,10 @@ cat-deploy actions:
   job start catch-up [--dry-run] [--new-species N] [--retry-ncbi] [--skip-chromosomes]
                                   every owed step in order, each checked after; this machine's null sizes and parallelism
   job start <build-null|build-neighbours|build-origins|build-protein-null|load-taxonomy|verify-genes|cluster-genes>
+  job start gene-relatives [--hours H] [--limit N] [--dry-run] [--retry]
+                                  genes for unannotated eukaryotes, placed from the proteins of their relatives (Ingest backfill-genes-relatives): one
+                                  genome at a time, smallest first, resumable. Runs at the lowest CPU weight on one core and 3 GB with no swap, so the
+                                  server keeps serving; stops starting genomes after --hours (default: until none is left)
   job status | job log <name> [lines] | job clean <name>
   user add <name> | user rotate <name> | user disable <name>
 EOF
@@ -129,7 +133,7 @@ do_admin() {
   esac
 }
 
-job_name() { [[ ${1:-} =~ ^(catch-up|build-null|build-neighbours|build-origins|build-protein-null|load-taxonomy|verify-genes|cluster-genes)$ ]] || refuse "job: unknown job '${1:-}'"; echo "cat-job-$1"; }
+job_name() { [[ ${1:-} =~ ^(catch-up|build-null|build-neighbours|build-origins|build-protein-null|load-taxonomy|verify-genes|cluster-genes|gene-relatives)$ ]] || refuse "job: unknown job '${1:-}'"; echo "cat-job-$1"; }
 
 do_job() {
   case ${1:-} in
@@ -147,7 +151,10 @@ do_job() {
         echo "gene table: $(( need / 1024 / 1024 )) MB, free disk: $(( free / 1024 / 1024 )) MB"
         (( free > need * 12 / 10 )) || refuse "cluster-genes needs free disk of about the table's size plus 20%"
       fi
-      if [[ $job =~ ^(catch-up|build-protein-null|load-taxonomy)$ && -n $CONTACT ]]; then extra=(--contact "$CONTACT"); fi
+      # The job's name is not always the Ingest command's.
+      local command=$job
+      [[ $job == gene-relatives ]] && command=backfill-genes-relatives
+      if [[ $job =~ ^(catch-up|build-protein-null|load-taxonomy|gene-relatives)$ && -n $CONTACT ]]; then extra=(--contact "$CONTACT"); fi
       # shellcheck disable=SC2206
       if [[ $job =~ ^(catch-up|build-null)$ ]]; then extra+=($NULL_SIZES); fi
       if [[ $job == catch-up ]]; then
@@ -160,8 +167,23 @@ do_job() {
             *) refuse "catch-up: allowed options are --dry-run --new-species N --retry-ncbi --skip-chromosomes" ;;
           esac
         done
+      elif [[ $job == gene-relatives ]]; then
+        local rest=("${@:3}")
+        while (( ${#rest[@]} )); do
+          case ${rest[0]} in
+            --dry-run|--retry) extra+=("${rest[0]}"); rest=("${rest[@]:1}") ;;
+            --hours) [[ ${rest[1]:-} =~ ^[0-9]{1,2}(\.[0-9])?$ ]] || refuse "--hours needs a number such as 8 or 1.5"; extra+=(--hours "${rest[1]}"); rest=("${rest[@]:2}") ;;
+            --limit) [[ ${rest[1]:-} =~ ^[0-9]{1,4}$ ]] || refuse "--limit needs a number"; extra+=(--limit "${rest[1]}"); rest=("${rest[@]:2}") ;;
+            *) refuse "gene-relatives: allowed options are --hours H --limit N --dry-run --retry" ;;
+          esac
+        done
       elif (( $# > 2 )); then refuse "job start $job takes no options"; fi
-      compose run -d --name "$name" --no-deps -T migrate "$job" "${extra[@]}"
+      compose run -d --name "$name" --no-deps -T migrate "$command" "${extra[@]}"
+      if [[ $job == gene-relatives ]]; then
+        # The lowest CPU weight, one core at most, and a memory limit with no swap, which miniprot's index is held to: the server keeps serving, and
+        # a search that arrives takes the core. A container that couldn't be limited is stopped rather than left to compete.
+        docker update --cpus 1 --cpu-shares 2 --memory 3g --memory-swap 3g "$name" >/dev/null || { docker stop "$name" >/dev/null; refuse "could not limit $name; stopped it"; }
+      fi
       echo "started $name; follow with: job log $job" ;;
     status) docker ps -a --filter 'name=^cat-job-' --format 'table {{.Names}}\t{{.Status}}\t{{.RunningFor}}' ;;
     log)

@@ -4,7 +4,7 @@ namespace SequencePlatform.Core
     /// Our ORF rule (<see cref="GenePrediction"/>) as a finder, for the eukaryote-infecting RNA viruses it was measured on, where it beats Prodigal
     /// (results/README.md section 2).
     /// </summary>
-    public sealed class OrfRuleGeneFinder : IGeneFinder
+    public sealed class OrfRuleGeneFinder : IRecordGeneFinder
     {
         // Well above the longest genome it was measured for (about 41 kbp, a coronavirus), and its cost grows with the square of the ORFs.
         public const int MaxBases = 100_000;

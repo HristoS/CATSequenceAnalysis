@@ -149,12 +149,22 @@ docker compose -f hosting/local/docker-compose.yaml run --rm ingest stats   # an
   measured (90.9% right gene first against Prodigal's 85.8%, `results/README.md` §2). Bacteria, archaea and phages start at a
   Shine-Dalgarno sequence, where Prodigal is far better than every start picker we built (94.8% of lab-confirmed starts against our best
   87.3%), so don't extend the rule there without a new idea. `GeneFinders` (Core, 2026-12-31; the registry that replaced the static
-  `GeneFinder.For`) picks the tool for a record nobody annotated: a tool is an `IGeneFinder` (name, version, scope, availability, `PredictAsync`;
-  `OrfRuleGeneFinder`, `ProdigalGeneFinder`) and one rules table in `GeneFinders.Default` chooses by kind, length and family, first match winning:
+  `GeneFinder.For`) picks the tool for a record nobody annotated: a tool is an `IGeneFinder` (name, version, scope, availability, description) and, where
+  it reads the bases it is handed, an `IRecordGeneFinder` (`PredictAsync`; `OrfRuleGeneFinder`, `ProdigalGeneFinder`), and one rules table in
+  `GeneFinders.Default` chooses by kind, length and family, first match winning:
   that rule for its families up to 100,000 bases, **Prodigal 2.6.3** for every other virus, bacteria, archaea and plasmids, nothing for
   eukaryotes. `gene_name.finder` (free text of a fixed shape, migration 0035) keeps which and `finder_version` what it read with; changing a tool is
   a row, adding one a class and a row, with no migration, and the upload page and genes page read `GET /api/gene-finders`. We build no gene finder
-  of our own (the author's decision).
+  of our own (the author's decision). `RelativesGeneFinder` (2026-12-31, migration 0036) is the one finder no rule names, because it needs other
+  genomes' genes: `backfill-genes-relatives` gives an NCBI eukaryote nobody annotated (`protein_kmer` `no_cds`) a layer placed from the proteins of up to
+  two annotated reference genomes of its genus (`MiniprotRunner` starts miniprot 0.18, built from its tag in the `Dockerfile`; `PlacementMerge` keeps
+  the best placement of each stretch; `GeneEnds` sets each start and stop on the genome's own bases: the steps `relative_genes_check.cs` measured,
+  `results/README.md` §2). It kept 85–88% of the annotation's protein-search answers in two same-genus pairs and 65–67% in a fungal family, so it is
+  for the genus only (121 of the 469 genomes) and stores a layer only where at least 0.7 placements per protein of a relative survive
+  (`MinPlacedPerProtein`; else `poor_relative` in `gene_relatives_pass`, with `too_large`, `no_relative`, `mismatch`, `unsupported`, `failed`). The layer
+  is `predicted` with finder `miniprot-relatives`, stores no 4-mers (the record keeps `no_cds`), and the genome goes to a temporary file miniprot
+  reads (no pipe), checked against the record and deleted. Eukaryote uploads stay without genes. On the server it is `cat-deploy job start
+  gene-relatives` (one core, lowest weight, 3 GB), not part of `catch-up` unless `--relatives`.
   `ProdigalRunner` starts it as a child process fed on standard input; it is installed in the images (root `Dockerfile`, which
   the server's publish builds from too since 2026-12-31), and `catch-up` skips the prediction where it doesn't start. A genome is read in Prodigal's trained mode, split into a training run and a predicting run with `-c` in both, because one
   run would copy its input to a file: keep it so. A record in which no gene is found gets the k-mer status `no_prediction`. Predicted genes carry no family, so the protein null skips them. Their amino-acid k-mers go in under their own status (`ProteinKmers.Predicted`, migration 0032;

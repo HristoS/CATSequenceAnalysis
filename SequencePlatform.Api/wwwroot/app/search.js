@@ -3,7 +3,7 @@ import { CurveCanvas, compareHref, maxCompared } from "./compare.js";
 import { HeatStrip, PredictedBadge, genePath, geneLabel, isPredicted, loadGenes } from "./genes.js";
 import { FilterBox, FormLayout, Help, HowTo, Message, PageHeader, PanelBar, Pager, Segmented, Workspace, formatBp, helpText, html, pText, useEffect, useMemo, usePaged, useState } from "./html.js";
 
-const predictedHitTitle = "This record's genes were read from its bases, not annotated by a provider, so the gene has no name and no family. " +
+const predictedHitTitle = "This record's genes were predicted, not annotated by a provider, so the gene has no name and no family. " +
   "Open the hit to see how they were found.";
 const pollMilliseconds = 500;
 const hitsPerPage = 50;
@@ -192,12 +192,13 @@ function HitView({ id, hit }) {
   const [drift, setDrift] = useState("kept");
   // Whether the hit's record has a predicted layer rather than an annotation: the hit is then a guess at a gene, which the title says.
   const [predicted, setPredicted] = useState(false);
+  const [relatives, setRelatives] = useState(null);
   useEffect(() => {
     let live = true;
     const fail = e => { if (live) setError(e.message); };
     get(`/api/searches/${id}/query`).then(q => { if (live) setQuery(q); }).catch(fail);
     loadGenes(hit.sequenceId).then(list => {
-      if (live) setPredicted(isPredicted(list));
+      if (live) { setPredicted(isPredicted(list)); setRelatives(list.relatives ?? null); }
       const g = list.genes.find(x => x.startBp === hit.geneStartBp && x.endBp === hit.geneEndBp && x.strand === hit.strand);
       if (!g) throw new Error("That gene is no longer stored.");
       return get(`/api/sequences/${hit.sequenceId}/genes/${g.index}`);
@@ -222,7 +223,7 @@ function HitView({ id, hit }) {
   const [queryStrip, geneStrip] = codon ? [query.codonWindows, gene.codonWindows] : [query.windows, gene.windows];
   const peak = Math.max(...queryStrip.flat().concat(geneStrip.flat()).map(Math.abs), 1e-9);
   return html`<div class="hitview"><h3 class="genetitle">${geneLabel(gene.gene, predicted, "gene")} <span class="mono">${gene.gene.familyId ?? ""}</span></h3>
-    ${predicted && html`<${PredictedBadge} />`}
+    ${predicted && html`<${PredictedBadge} relatives=${relatives} />`}
     <p class="legend"><span><span class="dot" style=${{ "--swatch": "var(--p4)" }}></span>the protein's expected curve</span>
       <span><span class="dot" style=${{ "--swatch": "var(--p1)" }}></span>the stored gene in ${hit.sequence?.name ?? `record ${hit.sequenceId}`}</span></p>
     <${CurveCanvas} curves=${curves} unit="bases" label="The query protein's expected Z-curve over the hit gene's; drag to rotate"

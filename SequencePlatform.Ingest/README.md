@@ -121,6 +121,35 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
     Prodigal's are never taken, and a record where the rule now keeps no ORF keeps its old layer. With `--dry-run` nothing is written and
     the stored and new gene counts are compared. The default `--limit` is 100.
   - New rows are appended, so `check` then owes `cluster-genes`. `catch-up` runs this pass as `genes-predicted`.
+- `backfill-genes-relatives [--limit N] [--hours H] [--accession A] [--dry-run] [--retry] [--max-mbp N] [--threads N] [--contact EMAIL]`
+  (migration 0036, 2026-12-31) gives a gene layer to the NCBI eukaryotes nobody annotated, placed from the proteins of the annotated genomes of
+  their genus (`RelativesGeneFinder`, `results/README.md` §2). It passed within a genus (85–88% of the annotation's protein-search answers kept)
+  and failed in one fungal family (65–67%), so it is for the genus: about 121 of the 469 unannotated genomes have a relative there.
+  - *Which genomes:* those the gene pass found no annotation for (`no_cds`) with no gene layer and no outcome in `gene_relatives_pass`, smallest
+    first, one at a time, each committed alone, so a stopped run resumes. `--hours H` stops starting genomes after H hours (the one running
+    finishes), `--limit N` after N. `check` prints how many are owed; `catch-up --relatives [--relatives-hours H]` adds the pass, but it is
+    not part of a plain `catch-up` (it takes hours), and on the server it is `cat-deploy job start gene-relatives`, which holds it to one core
+    at the lowest CPU weight and 3 GB.
+  - *What it does, per genome:* the genus's annotated reference genomes at NCBI are ranked (the genome's own species first, then assembly level
+    and contig N50) and the CDS files of up to two species are read (the proteins of their genes, 50 aa and up); the genome is streamed to a
+    temporary file as `genome.fna.gz` while its nuclear length and dinucleotide counts are checked against the record (a mismatch is an
+    outcome, nothing else is stored); miniprot 0.18 places the proteins (`-G` 3.6 √length, `--outs=0.7`, `-M 2` from 300 Mbp, one thread);
+    the placements are merged best score first; **if fewer than 0.7 placements per protein of one relative survive (the mean of two) the genome
+    gets `poor_relative` and nothing else**; otherwise each gene's start and stop are set on the genome's own bases and the layer is written as
+    an NCBI annotation's is, in one transaction: codon and residue rows, `gene_name` with source `predicted` and finder `miniprot-relatives`
+    with its version (miniprot's and the date of our rules), `annotations.ncbi.gene_layer` (the sequences the genes lie on, the relatives'
+    accessions, the numbers) and the outcome row. Amino-acid 4-mers are not stored: the record keeps its `no_cds`, so `backfill-genes-ncbi
+    --recheck` still looks for an annotation, and the gene list says its genes were placed from relatives only while the layer is the one this
+    pass wrote. No base and no protein is stored; the temporary files are deleted afterwards and swept at the next start if a run was stopped.
+  - *Outcomes* (`gene_relatives_pass.status`): `done`, `poor_relative`, `no_relative` (no genus, no annotated genome of it, or none whose
+    files read), `too_large` (over `--max-mbp`, default 450: miniprot's index is about 5 bytes a base and 0.5 GB over, so a 3 GB job reads up to
+    about 490 Mbp), `mismatch`, `unsupported` (a genetic code the gene layer doesn't read) and `failed` (miniprot failed or ran out of time).
+    A download error writes nothing and the genome stays owed. `--retry` offers `too_large` and `failed` again (a bigger machine, a
+    fixed miniprot); nothing else is retried, since nothing about those genomes changed.
+  - *miniprot* is in the `ingest` image (built from the v0.18 tag in the root `Dockerfile`). Elsewhere set `MINIPROT_COMMAND`; the command exits 2
+    where it doesn't start. The log line of each genome carries miniprot's own `Real time`, `CPU` and `Peak RSS`; read them idle, since times
+    on a machine that is in use are upper bounds. Run `verify-genes` and then `cluster-genes` after a run.
+  - *Undo:* delete a record's `gene_name` row (finder `miniprot-relatives`), its gene rows and its `gene_relatives_pass` row.
 - `backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N]` (migration 0025, 2026-11-22) stores each stored gene's name as
   its provider gives it, for genes stored before the gene passes kept names (`backfill-genes` and `backfill-genes-ncbi` write them since).
   BV-BRC records take their coding sequences' products from BV-BRC's feature list, 20 genomes per listing, with no genome download; NCBI

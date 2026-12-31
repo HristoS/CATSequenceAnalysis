@@ -5,7 +5,7 @@ namespace SequencePlatform.Core
     /// rule doesn't take. Cellular records are read together, a chromosome and its plasmids as one genome, so Prodigal trains on all of it; each
     /// virus is read alone with Prodigal's stored models.
     /// </summary>
-    public sealed class ProdigalGeneFinder(ProdigalRunner prodigal) : IGeneFinder
+    public sealed class ProdigalGeneFinder(ProdigalRunner prodigal) : IRecordGeneFinder
     {
         // Prodigal trains on a genome from this size up, as in our measurement; a smaller one uses its stored models.
         private const int minTrainingBases = 20_000;

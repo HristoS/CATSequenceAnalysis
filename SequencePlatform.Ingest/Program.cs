@@ -14,7 +14,7 @@ using SequencePlatform.Ingest;
 //   load-taxonomy [--refresh] [--skip-gtdb]   NCBI's current lineage per referenced taxid, GTDB's per assembly (S2.4)
 //   stats                                     what's in the DB, including crawl state
 //   check                                     read-only: what each derived layer still owes, step by step; exit 3 when something is
-//   catch-up [--dry-run] [--contact EMAIL] [--parallel P] [--per-cell N --genome-draws N --fragment-draws N] [--new-species N] [--retry-ncbi] [--skip-chromosomes]
+//   catch-up [--dry-run] [--contact EMAIL] [--parallel P] [--per-cell N --genome-draws N --fragment-draws N] [--new-species N] [--retry-ncbi] [--skip-chromosomes] [--relatives [--relatives-hours H]]
 //                                             runs every owed step in order (check's list), each as its own command, checking after each; see CatchUp
 //   list [--kind K] [--rank R --taxon T] [--min-length N] [--max-length N] [--provider P] [--name TEXT] [--after ID] [--limit N]
 //   build-null [--per-cell N] [--genome-draws N] [--fragment-draws N] [--pool N] [--seed S] [--csv PATH]   score_null from stored profiles (P3 S3.6)
@@ -28,6 +28,7 @@ using SequencePlatform.Ingest;
 //   backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL]   the same for NCBI eukaryotes, from their CDS files again
 //   convert-residue-mixed [--parallel P] [--limit N]   residue rows of the 4-bit layout (versions 6, 7) rewritten as the mixed one (8, 9) from the codon rows; no download
 //   backfill-genes-predicted [--limit N] [--sample SEED] [--parallel P] [--again] [--dry-run] [--contact EMAIL]   a gene layer predicted from the bases (0031, 0034) for records BV-BRC annotates none on, by Prodigal or, for the RNA virus families it was measured on, our ORF rule; by re-downloading; --again writes our rule's layers anew (after a change of the rule)
+//   backfill-genes-relatives [--limit N] [--hours H] [--accession A] [--dry-run] [--retry] [--max-mbp N] [--threads N] [--contact EMAIL]   genes for NCBI eukaryotes nobody annotated (0036), placed by miniprot from the proteins of up to two annotated genomes of their genus; smallest genome first, one at a time, resumable; not part of catch-up unless asked (--relatives)
 //   backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]   each stored gene's name (0025): BV-BRC from feature metadata, NCBI from the CDS file's headers
 //   backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]   500 bp and 32 kbp levels per eukaryote chromosome (0022), by re-downloading; smallest genomes first
 //   build-protein-null [--layer codon|residue [--shifted]] [--per-bucket N] [--seed S] [--contact EMAIL]   p and E for protein hits: real BV-BRC proteins (not stored) scored against other families; --layer residue builds method version 7 (the mixed layout), with --shifted version 8 (ShiftedGeneScore, what searches on that layer read)
@@ -47,7 +48,7 @@ const string usage =
     "usage: SequencePlatform.Ingest migrate | ingest-bvbrc --group bacteria|archaea|viruses --limit N [--offset K] [--contact EMAIL] [--retry-failed] [--per-species [--dry-run]]\n" +
     "       | ingest-ncbi --taxon fungi|plants|animals --limit N [--max-bp B] [--parallel P] [--retry-failed] [--registered-only] [--contact EMAIL]\n" +
     "       | load-taxonomy [--refresh] [--skip-gtdb] | stats | check\n" +
-    "       | catch-up [--dry-run] [--contact EMAIL] [--parallel P] [--per-cell N --genome-draws N --fragment-draws N] [--new-species N] [--retry-ncbi] [--skip-chromosomes]\n" +
+    "       | catch-up [--dry-run] [--contact EMAIL] [--parallel P] [--per-cell N --genome-draws N --fragment-draws N] [--new-species N] [--retry-ncbi] [--skip-chromosomes] [--relatives [--relatives-hours H]]\n" +
     "       | list [--kind K] [--rank R --taxon T] [--min-length N] [--max-length N] [--provider P] [--name TEXT] [--after ID] [--limit N]\n" +
     "       | build-null [--per-cell N] [--genome-draws N] [--fragment-draws N] [--pool N] [--seed S] [--csv PATH] | build-neighbours [--ratio R] | build-origins | convert-levels-half\n" +
     "       | backfill-kmers [--limit N] [--sample SEED] [--contact EMAIL] | backfill-genes [--limit N] [--sample SEED] [--contact EMAIL] [--check-search N] [--parallel P]\n" +
@@ -55,6 +56,7 @@ const string usage =
     "       | backfill-residue [--retry] [--limit N] [--sample SEED] [--parallel P] [--contact EMAIL]\n" +
     "       | backfill-residue-ncbi [--retry] [--limit N] [--accession A] [--dry-run] [--contact EMAIL] | convert-residue-mixed [--parallel P] [--limit N]\n" +
     "       | backfill-genes-predicted [--limit N] [--sample SEED] [--parallel P] [--again] [--dry-run] [--contact EMAIL]\n" +
+    "       | backfill-genes-relatives [--limit N] [--hours H] [--accession A] [--dry-run] [--retry] [--max-mbp N] [--threads N] [--contact EMAIL]\n" +
     "       | backfill-gene-names [--provider bvbrc|ncbi] [--kind K] [--limit N] [--contact EMAIL]\n" +
     "       | backfill-chromosomes [--limit N] [--accession A] [--parallel P] [--contact EMAIL]\n" +
     "       | build-protein-null [--layer codon|residue [--shifted]] [--per-bucket N] [--seed S] [--contact EMAIL] | verify-genes | cluster-genes\n" +
@@ -84,7 +86,7 @@ CatchUpOptions CatchUpOptionsFromArgs() => new(
     Option("--contact"), int.Parse(Option("--parallel") ?? "2"),
     Option("--new-species") is { } perGroup ? int.Parse(perGroup) : null, args.Contains("--retry-ncbi"), args.Contains("--skip-chromosomes"),
     new[] { "--per-cell", "--genome-draws", "--fragment-draws" }.Where(o => Option(o) is not null).SelectMany(o => new[] { o, Option(o)! }).ToArray(),
-    args.Contains("--dry-run"));
+    args.Contains("--dry-run"), args.Contains("--relatives"), double.Parse(Option("--relatives-hours") ?? "8", CultureInfo.InvariantCulture));
 
 CatalogueFilter Filter() => new(
     Option("--kind"), Option("--rank"), Option("--taxon"),
@@ -228,6 +230,11 @@ switch (args[0])
         return await BackfillPredictedGenesAsync(dataSource, int.Parse(Option("--limit") ?? "100"),
             Option("--sample") is { } predictedSeed ? int.Parse(predictedSeed) : null, Option("--contact"), args.Contains("--dry-run"), args.Contains("--again"),
             int.Parse(Option("--parallel") ?? "1"));
+
+    case "backfill-genes-relatives":
+        return await BackfillGenesRelativesAsync(dataSource, int.Parse(Option("--limit") ?? "1000"), Option("--accession"), args.Contains("--dry-run"), args.Contains("--retry"),
+            long.Parse(Option("--max-mbp") ?? "450", CultureInfo.InvariantCulture) * 1_000_000, int.Parse(Option("--threads") ?? "1"),
+            Option("--hours") is { } hours ? double.Parse(hours, CultureInfo.InvariantCulture) : null, Option("--contact"));
 
     case "backfill-gene-names":
         return await BackfillGeneNamesAsync(dataSource, Option("--provider"), Option("--kind"), int.Parse(Option("--limit") ?? "1000000"), Option("--contact"));
@@ -830,6 +837,49 @@ static async Task<int> BackfillChromosomesAsync(NpgsqlDataSource dataSource, int
     });
     Console.WriteLine($"Done in {watch.Elapsed.TotalHours:F1} h: {failed} failed.");
     return failed == 0 ? 0 : 1;
+}
+
+// Genes for the NCBI eukaryotes nobody annotated, placed from the proteins of their closest annotated relatives (RelativesBackfill). One genome at a
+// time, smallest first, each committed alone, so a stopped run resumes where it was; --hours stops starting genomes after that long (the one
+// running finishes). --dry-run runs everything but the writes, and says what each genome would get. Exit 2 where miniprot doesn't start here,
+// 1 where a download failed or miniprot did (those stay owed or are stored as failed, --retry), else 0.
+static async Task<int> BackfillGenesRelativesAsync(NpgsqlDataSource dataSource, int limit, string? accession, bool dryRun, bool retry, long maxBases, int threads,
+    double? hours, string? contact)
+{
+    var miniprot = MiniprotRunner.FromEnvironment();
+    var finder = new RelativesGeneFinder(miniprot);
+    if (!finder.IsAvailable)
+    {
+        Console.WriteLine($"miniprot doesn't start here: {finder.HowToStart}.");
+        return 2;
+    }
+    var options = new RelativesOptions(maxBases, threads);
+    RelativesBackfill.SweepStale(options.WorkDirectory);
+    using var client = new NcbiGenomeClient(contact);
+    var backfill = new RelativesBackfill(dataSource, new NcbiRelativeGenomes(client), miniprot, finder.Version, options);
+    var genomes = await backfill.PendingAsync(limit, accession, retry);
+    Console.WriteLine($"{genomes.Count} genomes owed genes from relatives, {genomes.Sum(g => g.LengthBp) / 1e9:F2} Gbp; {finder.Label} {finder.Version}, " +
+        $"{threads} thread(s), up to {maxBases / 1_000_000:N0} Mbp" + (hours is null ? "" : $", {hours:F1} h") + (dryRun ? ", dry run" : "") + ".");
+    var statuses = new Dictionary<string, int>();
+    int genes = 0, notDone = 0;
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    foreach (var genome in genomes)
+    {
+        if (hours is { } budget && watch.Elapsed.TotalHours >= budget)
+        {
+            Console.WriteLine($"  the {budget:F1} h are used; {genomes.Count - statuses.Values.Sum()} genomes are left for the next run.");
+            break;
+        }
+        var started = watch.Elapsed;
+        var result = await backfill.RunAsync(genome, !dryRun);
+        statuses[result.Status] = statuses.GetValueOrDefault(result.Status) + 1;
+        genes += result.Outcome.Genes ?? 0;
+        if (result.Status is RelativesResult.Retry or GeneRelativesPass.Failed) notDone++;
+        Console.WriteLine($"  {genome.Accession,-18} {genome.LengthBp / 1e6,8:F1} Mbp  {result.Status,-13} {result.Detail}  [{(watch.Elapsed - started).TotalMinutes:F1} min]");
+    }
+    Console.WriteLine($"{statuses.Values.Sum()} genomes in {watch.Elapsed.TotalHours:F2} h: " + string.Join(", ", statuses.OrderBy(s => s.Key).Select(s => $"{s.Key} {s.Value}")) +
+        $"; {genes:N0} genes{(dryRun ? " (nothing written)" : "")}. Then verify-genes.");
+    return notDone == 0 ? 0 : 1;
 }
 
 static async Task<int> BackfillKmersAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact)
