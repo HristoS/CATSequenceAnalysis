@@ -2,7 +2,10 @@ using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using SequenceAnalyses;
+using SequencePlatform.Api;
 using SequencePlatform.Core;
 
 namespace SequencePlatform.Tests
@@ -133,6 +136,52 @@ namespace SequencePlatform.Tests
             Assert.That(rerun.Status, Is.EqualTo(SearchStatus.Done));
             Assert.That((gaveUp.Status, gaveUp.Error), Is.EqualTo((SearchStatus.Failed, "The search stopped its worker 3 times; it was not retried.")));
             Assert.That(expired.RankedTotal, Is.Zero, "the summary outlives the results");
+        }
+
+        // A search falls due as the first queued job is claimed, after the start's maintenance. The claim of the last job writes down
+        // what the database then says about it: a trigger, because the queue empties faster than a test could look.
+        [Test]
+        public async Task MaintenanceRunsWhileJobsAreStillQueued()
+        {
+            var query = QueryProfile.FromSequence(Generator.GetRandomDNA(20_000, seed: 97));
+            var request = new SearchRequest(SearchKind.Similar, new CatalogueFilter(Provider: "worker-nobody"), 10, LengthRatio: 0.5);
+            var old = await SearchLog.EnqueueAsync(ThrowawayDatabase.DataSource, request, query);
+            await SearchLog.SaveAsync(ThrowawayDatabase.DataSource, old, new SimilarityResult(500, new LengthRange(10_000, 40_001), [], 0, [], [], FewWindows: false));
+            var jobs = new List<Guid>();
+            for (int i = 0; i < 5; i++) jobs.Add(await SearchLog.EnqueueAsync(ThrowawayDatabase.DataSource, request, query));
+
+            async Task SqlAsync(string sql)
+            {
+                await using var command = ThrowawayDatabase.DataSource.CreateCommand(sql);
+                await command.ExecuteNonQueryAsync();
+            }
+            await SqlAsync("create table maintenance_seen (status text not null); grant insert on maintenance_seen to sequence_app");
+            await SqlAsync($$"""
+                create function watch_maintenance() returns trigger language plpgsql as $$
+                begin
+                  if new.status = 'running' and new.public_id = '{{jobs[0]}}' then
+                    update search_run set expires_at = now() - interval '1 second' where public_id = '{{old}}';
+                  elsif new.status = 'running' and new.public_id = '{{jobs[^1]}}' then
+                    insert into maintenance_seen select status from search_run where public_id = '{{old}}';
+                  end if;
+                  return new;
+                end $$
+                """);
+            await SqlAsync("create trigger watch_maintenance before update of status on search_run for each row execute function watch_maintenance()");
+            try
+            {
+                using var factory = ApiHost.Create(methodVersion).WithWebHostBuilder(host => host.ConfigureTestServices(services =>
+                    services.Configure<SearchWorkerOptions>(worker => worker.MaintenanceInterval = TimeSpan.FromMilliseconds(1))));
+                _ = factory.Server;
+                await WaitForAsync(jobs[^1], SearchStatus.Done, SearchStatus.Failed);
+
+                await using var seen = ThrowawayDatabase.DataSource.CreateCommand("select status from maintenance_seen");
+                Assert.That(await seen.ExecuteScalarAsync(), Is.EqualTo("expired"));
+            }
+            finally
+            {
+                await SqlAsync("drop trigger watch_maintenance on search_run; drop function watch_maintenance(); drop table maintenance_seen");
+            }
         }
     }
 }

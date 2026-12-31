@@ -63,6 +63,12 @@ namespace SequencePlatform.Api
             var listener = ListenAsync(settings.PollInterval, stoppingToken);
             bool recovered = false;
             var nextMaintenance = DateTimeOffset.MinValue;
+            async Task MaintainIfDueAsync()
+            {
+                if (DateTimeOffset.UtcNow < nextMaintenance) return;
+                await MaintainAsync(settings, similar, localization, stoppingToken);
+                nextMaintenance = DateTimeOffset.UtcNow + settings.MaintenanceInterval;
+            }
 
             while (!stoppingToken.IsCancellationRequested)
             {
@@ -74,13 +80,13 @@ namespace SequencePlatform.Api
                         if (requeued + failed > 0) logger.LogWarning("Found {Requeued} interrupted search(es) requeued and {Failed} failed", requeued, failed);
                         recovered = true;
                     }
-                    if (DateTimeOffset.UtcNow >= nextMaintenance)
-                    {
-                        await MaintainAsync(settings, similar, localization, stoppingToken);
-                        nextMaintenance = DateTimeOffset.UtcNow + settings.MaintenanceInterval;
-                    }
+                    await MaintainIfDueAsync();
+                    // Also between jobs: under a steady load the queue never empties.
                     while (!stoppingToken.IsCancellationRequested && await SearchLog.ClaimAsync(dataSource, stoppingToken) is Guid id)
+                    {
                         await RunAsync(id, similar, localization, stoppingToken);
+                        await MaintainIfDueAsync();
+                    }
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
