@@ -88,13 +88,7 @@ reason compression over TLS needs thought, takes a secret and attacker-controlle
    dotnet run --project SequencePlatform.AppHost --no-launch-profile -- --operation publish --step deploy --output-path deploy/compose
    ```
 
-   - About 2 minutes on 2 vCPU with the SDK's own image build, used until 2026-12-31. Since then the images are built inside Docker from
-     the repository's `Dockerfile`, the local stack's, because they need Prodigal beside the program. Not timed on the server yet: the
-     first run also downloads the .NET SDK image and Ubuntu's `prodigal` package.
-   - `--output-path` is resolved against the **AppHost project**, so the files land in
-     `SequencePlatform.AppHost/deploy/compose/`.
-   - The live env file is **`.env.Production`**: image tags plus the Postgres password. Run
-     `chmod 600 .env* ~/.aspire/deployments/*/production.json*`. Aspire also keeps the password in that deployment state.
+   - What it builds, where the files land and the `chmod` it needs: [`docs/manual-deployment.md`](../../docs/manual-deployment.md), step 3.
    - `docker compose ls` shows the project name the service file needs.
 7. **Start at boot.** The generated services have no restart policy. Install
    [`cat-platform.service`](cat-platform.service) with the project name filled in, then `sudo systemctl enable --now cat-platform`.
@@ -118,13 +112,8 @@ docker compose -p COMPOSE_PROJECT -f docker-compose.yaml --env-file .env.Product
 - `add-user` prints the key once. Capture it straight into a `chmod 600` file rather than a terminal or chat.
 - The `libgssapi_krb5.so.2` error these print is harmless: it's Npgsql's optional Kerberos support, which the image doesn't ship.
 
-**Upgrading:**
-1. Take a Lighthouse snapshot.
-2. `git pull`.
-3. Re-run the deploy command from step 6. `migrate` applies the new migrations, which are append-only.
-4. Run `sudo systemctl restart cat-platform`.
-5. Run `check`, then `catch-up` for whatever it lists as owed: [`docs/manual-deployment.md`](../../docs/manual-deployment.md), step 6.
-   If `cat-deploy.sh` changed, reinstall it first (same step).
+**Upgrading, jobs, rollback and disk:** [`docs/manual-deployment.md`](../../docs/manual-deployment.md), the one deploy procedure (`docs/` is only on the author's machine). In short: snapshot, `git pull`, the deploy
+command from step 6, `sudo systemctl restart cat-platform`, then `check` and `catch-up`.
 
 **Seeding or replacing the catalogue:** see [`seed-database.md`](seed-database.md).
 
@@ -141,8 +130,8 @@ queries, the maintenance `job`s (`job start catch-up` runs every owed step in or
 `job start gene-relatives [--hours H]` gives unannotated eukaryotes genes from their relatives, one genome at a time, in a container held to
 one core at the lowest CPU weight and 3 GB with no swap so the server keeps serving; it isn't part of catch-up), and
 `user add|rotate|disable` (API keys go to a mode-600 file and are never printed). Arguments are split on whitespace,
-matched against fixed patterns and never evaluated. Every call is logged to `journalctl -t cat-deploy`. Locally, the
-`deploy-platform` skill drives it, and a Claude Code hook stops sessions from reading SSH keys, `docs/tencent` or transcripts.
+matched against fixed patterns and never evaluated. Every call is logged to `journalctl -t cat-deploy`. The
+`deploy-platform` skill that drove it was removed on 2026-12-03 and this repository's settings deny `ssh` to Claude Code, so the author runs it. A hook stops sessions from reading SSH keys, `docs/tencent` or transcripts.
 
 On your machine (PowerShell):
 

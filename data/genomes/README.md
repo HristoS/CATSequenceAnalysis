@@ -12,8 +12,8 @@ Every accession below was resolved programmatically against the
 was verified after download: gzip integrity, sequence count, and total base count all recomputed directly
 from the downloaded bytes rather than taken from the source page.
 
-Subfolders: `viral/` holds the 31 bundled viruses (its own README). `eukaryotes/` and `confirm64/`, `confirm64b/`, `confirm64c/` are
-research corpora kept on the author's machine, git-ignored except their READMEs.
+Subfolders: `viral/` (the 31 bundled viruses, own README); `eukaryotes/` (own README); and the research corpora described at the end. Everything but the bundled genomes and
+the READMEs is git-ignored and on the author's machine only. **List this folder before proposing a download.**
 
 ## Genomes, grouped by taxonomy
 
@@ -139,7 +139,40 @@ directory, e.g. for `GCF_000005845.2_ASM584v2`:
 https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/005/845/GCF_000005845.2_ASM584v2/GCF_000005845.2_ASM584v2_genomic.fna.gz
 ```
 
-SHA-256 checksums for every file are not reproduced in full here to keep this table readable; they're
-recorded in the download session and can be regenerated with `sha256sum *.fna.gz` — re-verify against a fresh
-NCBI download if a checksum ever needs auditing, since RefSeq occasionally revises a genomic FASTA in place
-under the same accession.
+Checksums aren't kept here (`Get-FileHash *.fna.gz` regenerates them). RefSeq occasionally revises a genomic FASTA in place under the same accession.
+
+## Research corpora (git-ignored)
+
+Kept so that protein-search checks read them from disk instead of downloading again (author, 2026-12-16). The platform database never holds these sequences.
+
+### `confirm64`, `confirm64b`, `confirm64c`, `confirm64d`: four cross-genus sets
+
+Each has 64 genomes, one per genus, **no genus shared between sets or with the bundled bacteria**: 50 bacteria and 10 archaea from BV-BRC, 2 fungi and 2 plants from NCBI, drawn in a seeded order from
+genomes with a stored gene layer. Per genome a gzip FASTA of its CDS in coding orientation; `genomes.tsv` lists file, provider, accession, kind, genus, phylum, kingdom, genetic code and CDS count.
+
+| Set | Seed | Made | Genes ≥ 50 aa | Reference: hits of the 27 (homologs / reachable) | Use |
+|---|---|---|---|---|---|
+| `confirm64` | 20261124 | 2026-12-16 | 304,890 | 251 | W3b's confirmation, then choosing |
+| `confirm64b` | 20261216 | 2026-12-16 | 261,928 | 286 / 417 | `LayoutConfirmation`, then choosing |
+| `confirm64c` | 20261217 | 2026-12-16 | 280,470 | 263 / 410 | The unseen set that chose L41 (`JointDrop`), since used |
+| `confirm64d` | 20261230 | 2026-12-30 | 314,650 CDS before the 50 aa cut | | **Judged once** (the learned metric). Don't choose between variants on it; a second question needs a fifth set |
+
+A set is made by excluding every earlier one, from the repo root with `SEQUENCE_PLATFORM_DB` set (`confirm64` is the script's default, without arguments):
+
+```
+dotnet run scripts/platform-checks/codon_confirm_download.cs -- data/genomes/confirm64d --seed 20261230 --exclude data/genomes/confirm64/genomes.tsv --exclude data/genomes/confirm64b/genomes.tsv --exclude data/genomes/confirm64c/genomes.tsv
+```
+
+`ProteinMomentCreditBenchmark.LoadConfirmation` reads `confirm64` by default; `CODON_CONFIRM_DIR` points it elsewhere. The draw depends on the catalogue's contents, so a later download can pick other genomes: record which copy a result came from.
+
+### `catalogue_queries`: whole proteins for the catalogue-scale check
+
+Read by `metric_catalogue_check.cs` and `short_protein_fix_check.cs`. Proteins, never DNA. One line per query: kind, genome accession, record id, gene start, gene end, reverse (0/1), genetic code, residues, PGfam, protein.
+
+- `queries.tsv`: 2,401 proteins of 100 bacterial and archaeal genomes, up to 5 per length band from each, only genes with a PGfam. `--draw` won't overwrite it without `--force`, so every run reads the same queries. 7.7% are PGF_08225224, the catch-all "hypothetical protein".
+- `queries_short.tsv`: 1,136 proteins of 50–99 aa from 100 other genomes, without that family (`--draw --offset 100 --min-aa 50 --max-aa 99 --per-band 12`). **Judged once**; a further question needs a larger `--offset`.
+- `moment_confirm64.csv`, `moment_confirm64b.csv`, `moment_confirm64c.csv`: second moments of homolog window differences from the training halves, copied from `ProteinMomentCreditBenchmark.FamilyFit` and `FamilyFitThirdSet` output (about 11 min each to refit). `count,<n>`, then 41 rows of 41 numbers.
+
+### `starts`
+
+Three genomes with their GFFs (*E. coli* K-12, *F. johnsoniae*, *H. volcanii*), which `start_angle_check.cs` downloads once.

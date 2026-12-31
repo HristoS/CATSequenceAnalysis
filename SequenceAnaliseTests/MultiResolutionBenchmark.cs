@@ -572,8 +572,8 @@ namespace SequenceAnaliseTests
         // A negative result, kept for reproduction: the search ranks by score and only reports p (S3.6, option A). The
         // null CSV isn't committed (4 MB); on the 2026-10-22 catalogue, the Ingest command
         // build-null --per-cell 1000 --genome-draws 400000 --fragment-draws 200000 --csv results/S36_ScoreNull.csv
-        // rebuilds it (seed 20261022). The committed MultiResolution_ScoreNullRanking.csv was measured while p past the
-        // sample still came from a Gumbel tail, since removed (S36_TailCalibration.csv); a rerun's PValue rows can differ.
+        // rebuilds it (seed 20261022). MultiResolution_ScoreNullRanking.csv (at commit f5cb655) was measured while p past the
+        // sample still came from a Gumbel tail, since removed (S36_TailCalibration.csv, same commit); a rerun's PValue rows can differ.
         [Test]
         public void RankByScoreNull()
         {

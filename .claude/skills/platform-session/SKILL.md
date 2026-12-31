@@ -10,12 +10,13 @@ If it is missing, stop and say so. Don't reconstruct the plan from memory.
 
 ## Start
 1. Read `docs/platform/README.md`. It has the status and next-step candidates, the rules, what each phase built, the open work,
-   the closed lines (don't retry without a new idea) and the decisions in force.
+   the contradictions still to clear, the closed lines (don't retry without a new idea) and the decisions in force.
 2. Pick the item: the argument if one was given, otherwise ask which of the "Next step" candidates to take.
-3. Read only the code and `results/README.md` sections the item needs. Background that the plan no longer carries is in
-   `docs/_archive/platform-plan-2026-12-23.md` (the dated status log and every card up to 2026-12-22) and
-   `docs/_archive/docs-before-cleanup-2026-11-12.zip` (old phase documents and the full decision log); open them only when a
-   question needs it.
+3. Read only the code and `results/README.md` entries the item needs: §2 opens with an index, and the plan cites entries by number
+   (§2.x). Background the documents no longer carry is in two zips, to open only when a question needs it:
+   `docs/_archive/docs-before-condense-2026-12-31.zip` (the full plan and article plan as of 2026-12-31, the status log and cards up to
+   2026-12-22) and `docs/_archive/docs-before-cleanup-2026-11-12.zip` (old phase documents and the full decision log). The full
+   results text is `git show e29646f:results/README.md`.
 4. Before writing code, write the item's card (verdict, gain, cost, assumption and check, cheaper alternative, stop criterion)
    with current numbers, and wait for a go-ahead. This is the global CLAUDE.md rule. Skip it only for checks, documentation,
    or when the user says "just do it".

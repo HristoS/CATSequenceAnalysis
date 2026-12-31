@@ -21,6 +21,9 @@ namespace SequencePlatform.Tests
     /// Every 10 and 50 kbp one, localized over the whole bundled corpus, must come first in its own record on the right strand there.
     /// The 2 kbp ones (under Localization.MinCatalogueLengthBp, placed inside their record) are reported, not required: 4 windows
     /// are a weak signal. Writes S37_*.csv to the test directory.
+    ///
+    /// Both CSVs left the tree in a cleanup and are at commit f5cb655. The localization test reads its trials from
+    /// MultiResolution_CoarseToFine.csv, so put that file back in results/ before running it.
     /// </summary>
     [Explicit("Profiles and stores all 61 bundled genomes (about 100 Mbp); run it by name.")]
     public class PlatformValidationTests

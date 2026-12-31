@@ -10,32 +10,27 @@ catalogue is restored from a dump of a local `sequence_platform` database instea
 **2. Bring the database up to that commit**, from the repository root:
 
 ```powershell
-dotnet run --project SequencePlatform.Ingest -- migrate
-```
-
-If you've ingested since the derived tables were last built, rebuild them, in this order:
-
-```powershell
-dotnet run -c Release --project SequencePlatform.Ingest -- load-taxonomy
-dotnet run -c Release --project SequencePlatform.Ingest -- build-origins
-dotnet run -c Release --project SequencePlatform.Ingest -- build-null
-dotnet run -c Release --project SequencePlatform.Ingest -- build-neighbours
+$c = "hosting/local/docker-compose.yaml"      # the local stack: hosting/local/README.md
+docker compose -f $c build
+docker compose -f $c run --rm ingest migrate
+docker compose -f $c run --rm ingest check      # one line per derived layer, ok or OWED
+docker compose -f $c run --rm ingest catch-up   # runs what is owed, in order
 ```
 
 Then save the counts, so the restore can be checked against them:
 
 ```powershell
-dotnet run --project SequencePlatform.Ingest -- stats > stats.txt
+docker compose -f $c run --rm ingest stats > stats.txt
 ```
 
-**3. Dump** with PostgreSQL 17's `pg_dump`, the server's major version. The username is the one in the git-ignored
+**3. Dump** with PostgreSQL 17's `pg_dump`, the server's major version. The local catalogue is the Docker stack's, on port 5433; the one on 5432 is the stale copy from before 2026-11-25. The username is the one in the git-ignored
 `SequencePlatform.Ingest/appsettings.json`. `pg_dump` asks for the password, so nothing goes on the command line.
 
 **Windows (PowerShell):**
 
 ```powershell
 $pg = "C:\Program Files\PostgreSQL\17\bin"
-& "$pg\pg_dump.exe" --host localhost --port 5432 --username YOUR_DB_USER --dbname sequence_platform `
+& "$pg\pg_dump.exe" --host localhost --port 5433 --username YOUR_DB_USER --dbname sequence_platform `
   --format custom --no-owner --no-privileges `
   --exclude-table-data search_run --exclude-table-data search_hit `
   --file sequence_platform.dump
@@ -44,7 +39,7 @@ $pg = "C:\Program Files\PostgreSQL\17\bin"
 **macOS / Linux:**
 
 ```bash
-pg_dump --host localhost --port 5432 --username YOUR_DB_USER --dbname sequence_platform \
+pg_dump --host localhost --port 5433 --username YOUR_DB_USER --dbname sequence_platform \
   --format custom --no-owner --no-privileges \
   --exclude-table-data search_run --exclude-table-data search_hit \
   --file sequence_platform.dump
@@ -104,7 +99,7 @@ From `SequencePlatform.AppHost/deploy/compose/`, with `COMPOSE_PROJECT` from `do
 c="docker compose -p COMPOSE_PROJECT -f docker-compose.yaml --env-file .env.Production"
 sha256sum /opt/cat/incoming/sequence_platform.dump        # compare with the uploader's SHA-256
 
-$c stop api worker
+$c stop api worker experiments
 $c exec -T postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -v ON_ERROR_STOP=1 \
   -c "drop database if exists sequence_platform with (force)" -c "create database sequence_platform"'
 $c exec -T postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -U postgres -d sequence_platform --no-owner --no-privileges' \
@@ -115,9 +110,10 @@ $c exec -T postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -d s
 # already lists 0021, so migrate wouldn't run it again. The file is safe to rerun. Before migrate, which sets the role's password.
 $c exec -T postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -d sequence_platform -v ON_ERROR_STOP=1 -f -' \
   < ../../../SequencePlatform.Core/Migrations/0021_sequence_app.sql
-# 0024's grants, when the dump already has 0024 (experiment reruns): its tables and policies came with the dump, its grants didn't. Only the
-# grant lines; the rest of 0024 creates tables and can't run twice.
-$c exec -T postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -d sequence_platform -v ON_ERROR_STOP=1 -f -'   < <(grep '^grant ' ../../../SequencePlatform.Core/Migrations/0024_experiment_jobs.sql)
+# The grants of 0024, 0029 and 0030, when the dump already has them: their tables and policies came with the dump, their grants didn't. Only the
+# grant lines; the rest creates tables and policies and can't run twice. A later migration that grants to sequence_app belongs in this list.
+$c exec -T postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -d sequence_platform -v ON_ERROR_STOP=1 -f -'   \
+  < <(grep -h '^grant ' ../../../SequencePlatform.Core/Migrations/{0024,0029,0030}_*.sql)
 $c run --rm --no-deps -T migrate migrate                 # schema up to the deployed commit; sequence_app's password
 $c run --rm --no-deps -T migrate stats                   # compare with stats.txt
 $c exec -T postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -d sequence_platform -Atc "select name from app_user"'
