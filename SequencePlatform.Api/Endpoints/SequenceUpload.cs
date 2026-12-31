@@ -13,10 +13,10 @@ namespace SequencePlatform.Api
     /// metadata in the query string: a multipart form would go through IFormFile, which buffers anything over 64 KB to a temp file.
     ///
     /// FASTA is read in one pass through <see cref="FastaReader.ReadRecordStreams"/>, and the body is hashed on the way
-    /// (<see cref="HashingReadStream"/>). It carries no annotation, so for the kinds <see cref="GeneFinder"/> has a tool for, each record's
-    /// genes are predicted from its bases (2026-12-30): those bases are then held in memory until the genes are read, and go to Prodigal on
-    /// its standard input, never to a file. Any other FASTA is profiled as it arrives and never exists as a string. Only the profile, the
-    /// gene layer, the hashes and the metadata are stored, as for a download.
+    /// (<see cref="HashingReadStream"/>). It carries no annotation, so for the kinds <see cref="GeneFinders"/> has a tool for, each record's
+    /// genes are predicted from its bases (2026-12-30): those bases are then held in memory until the genes are read, and go to the finder
+    /// in memory or, for Prodigal, on its standard input, never to a file. Any other FASTA is profiled as it arrives and never exists as a
+    /// string. Only the profile, the gene layer, the hashes and the metadata are stored, as for a download.
     /// </summary>
     internal static class SequenceUpload
     {
@@ -35,11 +35,12 @@ namespace SequencePlatform.Api
         /// without them and says so. true: the same, but refused where they can't be predicted. false: no genes.
         /// </param>
         /// <param name="finder">
-        /// The tool to use, orf-rule or prodigal (<see cref="GeneFinder"/>); by default chosen by kind and by the taxid's family. A virus of
-        /// unknown family gets Prodigal, so a caller who knows it is a eukaryote's RNA virus asks for orf-rule, which is better there.
+        /// The tool to use, by a name <c>GET /api/gene-finders</c> lists (<see cref="GeneFinders"/>); by default chosen by kind, length and the
+        /// taxid's family. A virus of unknown family gets Prodigal, so a caller who knows it is a eukaryote's RNA virus asks for orf-rule, which
+        /// is better there.
         /// </param>
         public static async Task<Results<Created<UploadResponse>, ProblemHttpResult>> UploadAsync(HttpRequest request, NpgsqlDataSource dataSource,
-            ClaimsPrincipal user, ILoggerFactory loggers, ProdigalRunner prodigal, string? kind, string? name, string? dataClass, int? taxid,
+            ClaimsPrincipal user, ILoggerFactory loggers, GeneFinders finders, string? kind, string? name, string? dataClass, int? taxid,
             long? lengthBp, string? recordId, bool? predict, string? finder, CancellationToken cancellationToken)
         {
             if (kind is null || !kinds.Contains(kind))
@@ -52,10 +53,11 @@ namespace SequencePlatform.Api
             var format = RequestBody.Format(request);
             if (format == BodyFormat.Unsupported) return RequestBody.Unsupported(genBank: true);
             bool asked = predict == true || finder is not null;
-            if (asked) CheckPredictable(kind, format, predict, finder);
-            bool predicting = format == BodyFormat.Fasta && predict != false && GeneFinder.Kinds.Contains(kind);
-            if (asked && finder != GeneFinder.OrfRule && !prodigal.IsAvailable)
-                return TypedResults.Problem("The gene finder, Prodigal, isn't installed on this server. Upload without predict to store the sequence alone.",
+            if (asked) CheckPredictable(finders, kind, format, predict, finder);
+            bool predicting = format == BodyFormat.Fasta && predict != false && finders.DefaultFor(kind) is not null;
+            // What an upload that insists on genes needs to run: the finder it names, else the one its kind falls back on.
+            if (asked && (finder is null ? finders.DefaultFor(kind) : finders.Find(finder)) is { IsAvailable: false } missing)
+                return TypedResults.Problem($"The gene finder, {missing.Label}, isn't available on this server. Upload without predict to store the sequence alone.",
                     statusCode: StatusCodes.Status503ServiceUnavailable);
             var lineage = predicting && taxid is { } id ? await GeneFinder.LineageAsync(dataSource, id, cancellationToken) : default;
             List<ProfiledRecord> records;
@@ -85,7 +87,7 @@ namespace SequencePlatform.Api
                 rawSha256 = body.Sha256();
                 rawByteSize = body.BytesRead;
             }
-            var (predicted, problem) = await PredictAsync(prodigal, bases, kind, finder, lineage, asked, loggers, cancellationToken);
+            var (predicted, problem) = await PredictAsync(finders, bases, kind, finder, lineage, asked, loggers, cancellationToken);
             bases.Clear();
 
             var rows = records.Select(r => (r, new RecordRow(r.HeaderId, name ?? (r.Description.Length > 0 ? r.Description[..Math.Min(r.Description.Length, maxNameLength)] : r.HeaderId),
@@ -101,7 +103,7 @@ namespace SequencePlatform.Api
                         await RecordGeneLayer.WriteAsync(connection, transaction, stored.SequenceIds[r], layer, GeneNames.Upload);
                     // Its amino-acid k-mers go in under the predicted status, so the curated CVTree index never sees them.
                     else if (predicted.ElementAtOrDefault(r) is { Layer: { } guessed } prediction)
-                        await RecordGeneLayer.WritePredictedAsync(connection, transaction, stored.SequenceIds[r], guessed, prediction.Finder);
+                        await RecordGeneLayer.WritePredictedAsync(connection, transaction, stored.SequenceIds[r], guessed, prediction.Finder, prediction.Version);
                 await transaction.CommitAsync(cancellationToken);
             }
 
@@ -115,26 +117,24 @@ namespace SequencePlatform.Api
             var uploaded = records.Select((r, i) => new UploadedRecordResponse(stored.SequenceIds[i], r.HeaderId, r.LengthBp,
                 r.Levels.Count == 0 ? 0 : r.Levels[0].Level.WindowCount, $"/api/sequences/{stored.SequenceIds[i]}",
                 genes[i] is { } g ? UploadedGenesResponse.From(g) : null,
-                predicted.ElementAtOrDefault(i) is { } p ? new PredictedGenesResponse(p.Finder, p.Layer?.Genes.Genes.Count ?? 0, p.Candidates)
+                predicted.ElementAtOrDefault(i) is { } p ? new PredictedGenesResponse(p.Finder, p.Layer?.Genes.Genes.Count ?? 0, p.Candidates, FinderVersion: p.Version)
                     : problem is not null ? new PredictedGenesResponse(null, 0, null, problem) : null)).ToList();
             return TypedResults.Created(uploaded[0].Href, new UploadResponse(uploaded));
         }
 
         // predict is refused rather than ignored, so an upload that asked for genes never comes back silently without them.
-        private static void CheckPredictable(string kind, BodyFormat format, bool? predict, string? finder)
+        private static void CheckPredictable(GeneFinders finders, string kind, BodyFormat format, bool? predict, string? finder)
         {
             if (predict == false) throw new ArgumentException("finder names the tool that predicts the genes, so it can't go with predict=false.");
-            if (finder is not (null or GeneFinder.OrfRule or GeneFinder.Prodigal))
-                throw new ArgumentException($"finder is {GeneFinder.OrfRule} or {GeneFinder.Prodigal}.");
+            if (finder is not null && finders.Find(finder) is null)
+                throw new ArgumentException($"finder is one of {string.Join(", ", finders.All.Select(f => f.Name))}.");
             if (format != BodyFormat.Fasta)
                 throw new ArgumentException(format == BodyFormat.GenBank
                     ? "predict is for FASTA: a GenBank file's CDS features already give the genes, which are an annotation rather than a guess."
                     : "predict is for FASTA: a ZCWP profile carries no bases to read genes from.");
-            if (!GeneFinder.Kinds.Contains(kind))
-                throw new ArgumentException($"No gene finder is adopted for kind {kind}, only for {string.Join(", ", GeneFinder.Kinds)}.");
-            if (finder == GeneFinder.OrfRule && kind != "virus")
-                throw new ArgumentException($"{GeneFinder.OrfRule} is for viruses, not a {kind}. It was measured on eukaryote-infecting RNA viruses; " +
-                    "bacteria, archaea and phages start at a Shine-Dalgarno sequence, where Prodigal is far better.");
+            if (finders.DefaultFor(kind) is null)
+                throw new ArgumentException($"No gene finder is adopted for kind {kind}, only for {string.Join(", ", finders.Kinds)}.");
+            if (finder is not null && GeneFinders.Refusal(finders.Find(finder)!, kind) is { } refusal) throw new ArgumentException(refusal);
         }
 
         /// <summary>
@@ -207,19 +207,21 @@ namespace SequencePlatform.Api
         /// Every record's predicted layer, or none and the reason when the finder failed on an upload that didn't ask for it: the sequence is
         /// still worth storing, and its answer says it has no genes and why.
         /// </summary>
-        private static async Task<(IReadOnlyList<PredictedLayer> Layers, string? Problem)> PredictAsync(ProdigalRunner prodigal, List<string> bases, string kind,
+        private static async Task<(IReadOnlyList<PredictedLayer> Layers, string? Problem)> PredictAsync(GeneFinders finders, List<string> bases, string kind,
             string? finder, (string? Family, string? Order) lineage, bool asked, ILoggerFactory loggers, CancellationToken cancellationToken)
         {
             if (bases.Count == 0) return ([], null);
-            if (finder == GeneFinder.OrfRule && bases.FindIndex(b => b.Length > GeneFinder.MaxOrfRuleBases) is >= 0 and var tooLong)
-                throw new ArgumentException($"Record {tooLong + 1} is longer than {GeneFinder.MaxOrfRuleBases:N0} bases, so {GeneFinder.OrfRule} doesn't read it: " +
-                    "it was measured on eukaryote-infecting RNA viruses, whose genomes and segments are tens of kbp.");
+            // A finder a person names is held to its scope for every record; the rules never choose one outside it.
+            if (finder is not null)
+                for (int b = 0; b < bases.Count; b++)
+                    if (GeneFinders.Refusal(finders.Find(finder)!, kind, bases[b].Length) is { } refusal) throw new ArgumentException($"Record {b + 1}: {refusal}");
             try
             {
-                return (await GeneFinder.PredictAsync(prodigal, bases.Select(b => new UnannotatedRecord(b, kind,
-                    finder ?? GeneFinder.For(kind, lineage.Family, b.Length)!, lineage.Order)).ToList(), cancellationToken), null);
+                return (await finders.PredictAsync(bases.Select(b => new UnannotatedRecord(b, kind,
+                    finder ?? finders.Choose(kind, lineage.Family, b.Length)?.Name ?? throw new InvalidOperationException($"No gene finder reads a {kind} of {b.Length:N0} bases."),
+                    lineage.Order)).ToList(), cancellationToken), null);
             }
-            catch (ProdigalException e) when (!asked)
+            catch (GeneFinderException e) when (!asked)
             {
                 loggers.CreateLogger(typeof(SequenceUpload).FullName!).LogWarning("An upload is stored without genes: {Reason}", e.Message);
                 return ([], "The gene finder could not run, so the sequence is stored without genes.");

@@ -32,7 +32,7 @@ builder.Services.AddAuthorization(options =>
 
 builder.Services.AddSingleton<SignatureIndex>();
 builder.Services.AddSingleton<PhageHostIndex>();
-builder.Services.AddSingleton(_ => ProdigalRunner.FromEnvironment());
+builder.Services.AddSingleton(_ => GeneFinders.FromEnvironment());
 builder.Services.AddSingleton<Landscape>();
 builder.Services.Configure<SearchWorkerOptions>(builder.Configuration.GetSection("SearchWorker"));
 builder.Services.AddOptions<ProteinSearchOptions>().Bind(builder.Configuration.GetSection("ProteinSearch"))

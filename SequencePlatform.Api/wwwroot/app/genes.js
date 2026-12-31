@@ -1,8 +1,8 @@
-import { get, loadGenes } from "./api.js";
+import { get, loadFinders, loadGenes } from "./api.js";
 import { FilterBox, HowTo, Message, Pager, PanelBar, Segmented, formatBp, helpText, html, useEffect, useMemo, usePaged, useRef, useState } from "./html.js";
 import { drawCurves, useZoom, views } from "./zcurve3d.js";
 
-// A gene layer read from the bases where no provider annotates any (GeneFinder, migrations 0031 and 0034): nameSource says so, and a predicted
+// A gene layer read from the bases where no provider annotates any (GeneFinders, migrations 0031, 0034 and 0035): nameSource says so, and a predicted
 // layer is marked everywhere it is listed, because it is a guess and an annotated layer is not.
 export const isPredicted = list => list?.nameSource === "predicted";
 
@@ -16,21 +16,20 @@ export const PredictedBadge = () => html`<p class="badges"><span class="methodba
 
 const PREDICTED_TITLE = "No provider annotates genes on this record, so they were read from its bases by a gene finder.";
 
-// What each finder got on annotated genomes (results/README.md §2, 2026-12-30), so a reader can judge the list.
-export const PredictedHowTo = ({ finder }) => html`<${HowTo} title="How these genes were found">
-  ${finder === "prodigal"
-    ? html`<p>No provider annotates genes on this record, so Prodigal 2.6.3 read them from the bases alone. It is the usual gene finder for
-        bacteria, archaea and phages.</p>
-      <p>On 100 annotated phages it found 96.4% of the genes, 96.0% of its calls were annotated genes, and 87.3% of the genes got the
-        annotated start. On 100 other viruses it found 93.4%, but only 63.1% with the annotated start. So expect a few genes to be missing, a
-        few to be spurious, and some to start earlier or later than a curator would put them, most of all in viruses of eukaryotes.</p>`
-    : html`<p>No provider annotates genes on this record, so they were read from the bases alone: every ORF of 50 aa and up, from its first in-frame
-        ATG to its stop, kept longest first. One buried in a longer gene is kept only when it starts near that gene's start.</p>
-      <p>On 466 annotated genomes of eukaryote-infecting RNA viruses the rule found 98.1% of the genes, with 0.33 extra calls for
-        every real gene, and gave 92.2% of them the annotated start. So expect a few genes to be spurious, and some to start earlier or later
-        than a curator would put them.</p>`}
-  <p>A predicted gene carries no name and no protein family. It joins protein search and gene pairing, but it is left out of the
-    protein null's statistics. Relatives found through predicted proteins are marked "Suggested", and are always annotated genomes.</p><//>`;
+// What the finder got on annotated genomes (results/README.md §2) comes with the finder (GET /api/gene-finders), so a reader can judge the list
+// and a finder added on the server explains itself.
+export function PredictedHowTo({ finder, version }) {
+  const [finders, setFinders] = useState(null);
+  useEffect(() => { loadFinders().then(setFinders).catch(() => setFinders([])); }, []);
+  const tool = finders?.find(f => f.name === finder);
+  return html`<${HowTo} title="How these genes were found">
+    ${tool
+      ? html`${tool.description.split("\n\n").map((p, i) => html`<p key=${i}>${p}</p>`)}
+          <p class="hint">Read by ${tool.label}${version ? `, version ${version}` : ""}.</p>`
+      : html`<p>No provider annotates genes on this record, so they were read from the bases alone${finder ? ` by ${finder}` : ""}${version ? `, version ${version}` : ""}.</p>`}
+    <p>A predicted gene carries no name and no protein family. It joins protein search and gene pairing, but it is left out of the
+      protein null's statistics. Relatives found through predicted proteins are marked "Suggested", and are always annotated genomes.</p><//>`;
+}
 
 const rowsPerPage = 25;
 const samplesPerWindow = 24;
@@ -145,7 +144,7 @@ export function GenesPanel({ id, selected = null, onSelect = () => {} }) {
     <${Pager} paged=${paged} noun="genes" />
     ${cut != null && html`<p class="hint">${membraneHint(rule, cut)} A hint from the profile, not an annotation. Hover a gene's Profile
       cell for its hydropathy.</p>`}
-    ${isPredicted(list) && html`<${PredictedHowTo} finder=${list.finder} />`}
+    ${isPredicted(list) && html`<${PredictedHowTo} finder=${list.finder} version=${list.finderVersion} />`}
     ${selected != null && !onPage && html`<p class="showing">Drawn: gene #${selected + 1}, which isn't on this page.
       <button type="button" onClick=${() => paged.locate(g => g.index === selected)}>Show it in the table</button>
       <button type="button" class="quiet" onClick=${clear}>Clear</button></p>`}`;

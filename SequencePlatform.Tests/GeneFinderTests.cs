@@ -3,9 +3,11 @@ using SequencePlatform.Core;
 
 namespace SequencePlatform.Tests
 {
-    /// <summary>Which tool reads an unannotated record's genes, and Prodigal's part of it (2026-12-30).</summary>
+    /// <summary>Which tool reads an unannotated record's genes by default, and Prodigal's part of it (2026-12-30). The registry itself is in GeneFindersTests.</summary>
     public class GeneFinderTests
     {
+        private static readonly GeneFinders noProdigal = GeneFinders.Default(new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath()));
+
         private static string Genome(string file)
         {
             var directory = new DirectoryInfo(AppContext.BaseDirectory);
@@ -24,7 +26,7 @@ namespace SequencePlatform.Tests
         [TestCase("eukaryote", null, 12_000_000, null)]
         [TestCase("organelle", null, 16_000, null)]
         public void TheFinderFollowsKindAndFamily(string kind, string? family, long length, string? finder) =>
-            Assert.That(GeneFinder.For(kind, family, length), Is.EqualTo(finder));
+            Assert.That(noProdigal.Choose(kind, family, length)?.Name, Is.EqualTo(finder));
 
         [Test]
         public void ProdigalsGffIsReadPerSequenceWithItsOwnTable()
@@ -48,12 +50,11 @@ namespace SequencePlatform.Tests
         [Test]
         public void AMissingProdigalIsAnErrorAndTheOrfRuleDoesWithoutIt()
         {
-            var missing = new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath());
             var polio = Genome("viral/poliovirus1_NC_002058.3.fna.gz");
 
-            Assert.That(missing.IsAvailable, Is.False);
-            Assert.ThrowsAsync<ProdigalException>(() => GeneFinder.PredictAsync(missing, [new UnannotatedRecord(polio, "virus", GeneFinder.Prodigal)]));
-            Assert.That(async () => (await GeneFinder.PredictAsync(missing, [new UnannotatedRecord(polio, "virus", GeneFinder.OrfRule)]))[0].Layer, Is.Not.Null);
+            Assert.That(noProdigal.Find(GeneFinder.Prodigal)!.IsAvailable, Is.False);
+            Assert.ThrowsAsync<ProdigalException>(() => noProdigal.PredictAsync([new UnannotatedRecord(polio, "virus", GeneFinder.Prodigal)]));
+            Assert.That(async () => (await noProdigal.PredictAsync([new UnannotatedRecord(polio, "virus", GeneFinder.OrfRule)]))[0].Layer, Is.Not.Null);
         }
 
         // One genome per mode, on the program the platform ships. NCBI annotates 73 coding sequences on lambda; G37 reads TGA as Trp, so with
@@ -66,12 +67,14 @@ namespace SequencePlatform.Tests
             var polio = Genome("viral/poliovirus1_NC_002058.3.fna.gz");
             var mycoplasma = Genome("mycoplasma_genitalium_g37_GCF_000027325.1.fna.gz");
 
-            var viral = GeneFinder.PredictAsync(container.Runner,
+            var finders = GeneFinders.Default(container.Runner);
+            var viral = finders.PredictAsync(
                 [new UnannotatedRecord(phage, "virus", GeneFinder.Prodigal), new UnannotatedRecord(polio, "virus", GeneFinder.OrfRule)]);
-            var cellular = GeneFinder.PredictAsync(container.Runner, [new UnannotatedRecord(mycoplasma, "bacterium", GeneFinder.Prodigal, "Mycoplasmoidales")]);
+            var cellular = finders.PredictAsync([new UnannotatedRecord(mycoplasma, "bacterium", GeneFinder.Prodigal, "Mycoplasmoidales")]);
             var (viruses, bacterium) = (await viral, (await cellular)[0]);
 
             Assert.That(viruses.Select(v => v.Finder), Is.EqualTo(new[] { GeneFinder.Prodigal, GeneFinder.OrfRule }), "in the order given");
+            Assert.That(viruses.Select(v => v.Version), Is.EqualTo(new[] { "2.6.3", "2026-12-30" }), "each layer says what read it: Prodigal's own version, and the rule's");
             Assert.That(viruses[0].Layer!.Genes.Genes, Has.Count.InRange(50, 75));
             Assert.That(viruses[1].Layer!.Genes.Genes.Max(g => g.Residues), Is.EqualTo(2_209), "poliovirus's one polyprotein");
             Assert.That(bacterium.Layer!.Genes.Genes, Has.Count.InRange(440, 560), "about 480 proteins are annotated on G37");

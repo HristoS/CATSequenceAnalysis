@@ -18,14 +18,23 @@ namespace SequencePlatform.Api
         {
             var sequences = app.MapGroup("/api/sequences").WithTags("Genes");
 
+            app.MapGet("/api/gene-finders", Finders)
+                .WithTags("Genes")
+                .WithName("GetGeneFinders")
+                .WithSummary("The tools that read the genes of a record nobody annotated")
+                .WithDescription("What an upload's finder= can name and what a predicted layer's finder is: its name, the kinds of record and the longest it reads, " +
+                    "the version it reads with on this server, and whether it can run here (where it can't, an upload that asks for genes from it is refused " +
+                    "with 503, and one that doesn't ask is stored without genes and says so). description is the genes page's account of how the genes were " +
+                    "found and how far to trust them.");
+
             sequences.MapGet("/{id:long}/genes", ListAsync)
                 .WithName("GetGenes")
                 .WithSummary("A record's stored genes and its mean gene window")
                 .WithDescription("Genes of at least 50 aa that BV-BRC annotates on the record, with family and product, or that NCBI annotates on " +
                     "a eukaryote's nuclear sequences (no family), or that an upload's GenBank file gives (no family), in order of sequence and " +
                     "start. nameSource says which, and \"predicted\" marks a layer read from the bases alone where no provider annotates any: " +
-                    "a prediction, not an annotation, with no family and no name per gene; finder names the tool, prodigal or orf-rule " +
-                    "(eukaryote-infecting RNA viruses). Records without a gene layer (unannotated eukaryotes, uploads sent with predict=false) answer with no genes. Each gene carries its hydropathy, -(x + y) over its windows. For bacteria, " +
+                    "a prediction, not an annotation, with no family and no name per gene; finder names the tool (see /api/gene-finders: prodigal, or " +
+                    "orf-rule for eukaryote-infecting RNA viruses) and finderVersion what it read with. Records without a gene layer (unannotated eukaryotes, uploads sent with predict=false) answer with no genes. Each gene carries its hydropathy, -(x + y) over its windows. For bacteria, " +
                     "archaea, viruses and eukaryotes each gene also carries membraneScore, membrane-like from membraneLikeCut; membraneRule " +
                     "names the score: mean -(x + y) (bacteria, archaea), the most water-repelling window (viruses) or a model on the whole " +
                     "profile (eukaryotes) (results/README.md section 2).")
@@ -99,6 +108,7 @@ namespace SequencePlatform.Api
             var geneNames = await GeneNames.ReadAsync(dataSource, id, cancellationToken);
             var mean = profile.MeanWindow();
             var rule = GeneProfiles.MembraneRule(detail.Record.Kind);
+            var (finder, finderVersion) = await GeneNames.FinderAsync(dataSource, id, cancellationToken);
             return TypedResults.Ok(new GeneListResponse(id, profile.Genes.Count, profile.WindowCount,
                 GeneProfiles.Features.Select((f, i) => new SignatureValueResponse(f.Name, mean[i], f.Meaning, null)).ToList(),
                 profile.Genes.Select((g, i) => Gene(g, i, products, geneNames) with
@@ -107,9 +117,12 @@ namespace SequencePlatform.Api
                     MembraneScore = rule is { } r ? Math.Round(GeneProfiles.MembraneScore(codon, i, r.Score), 3) : null,
                 }).ToList(),
                 names.GetValueOrDefault(id) ?? [],
-                rule?.Cut, rule?.Score, await GeneNames.SourceAsync(dataSource, id, cancellationToken),
-                await GeneNames.FinderAsync(dataSource, id, cancellationToken)));
+                rule?.Cut, rule?.Score, await GeneNames.SourceAsync(dataSource, id, cancellationToken), finder, finderVersion));
         }
+
+        private static Ok<IReadOnlyList<GeneFinderResponse>> Finders(GeneFinders finders) =>
+            TypedResults.Ok<IReadOnlyList<GeneFinderResponse>>([.. finders.All.Select(f => new GeneFinderResponse(f.Name, f.Label, f.Version, f.Scope.Kinds,
+                f.Scope.MaxBases, f.IsAvailable, f.Choice, f.Description))]);
 
         private static async Task<Results<Ok<GenePathResponse>, ProblemHttpResult>> PathAsync(NpgsqlDataSource dataSource, ClaimsPrincipal user,
             long id, bool origin = false, int? sequence = null, CancellationToken cancellationToken = default)

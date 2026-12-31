@@ -219,6 +219,61 @@ namespace SequencePlatform.Tests
             var predicted = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0].GetProperty("predicted");
             Assert.That(predicted.GetProperty("finder").GetString(), Is.EqualTo(GeneFinder.OrfRule), "no Prodigal on this host, and none needed");
             Assert.That(predicted.GetProperty("genes").GetInt32(), Is.GreaterThan(0));
+            Assert.That(predicted.GetProperty("finderVersion").GetString(), Is.EqualTo("2026-12-30"), "and the layer says what read it");
+        }
+
+        [Test]
+        public async Task TheGeneFindersAreListedWithWhatEachReadsAndWhetherItRunsHere()
+        {
+            var (_, client) = await factory.NewClientAsync("alice");
+
+            var listed = (await client.GetFromJsonAsync<JsonElement>("/api/gene-finders")).EnumerateArray().ToDictionary(f => f.GetProperty("name").GetString()!);
+
+            Assert.That(listed.Keys, Is.EquivalentTo(new[] { GeneFinder.OrfRule, GeneFinder.Prodigal }));
+            var orfRule = listed[GeneFinder.OrfRule];
+            Assert.That(orfRule.GetProperty("available").GetBoolean(), Is.True);
+            Assert.That(orfRule.GetProperty("kinds").EnumerateArray().Select(k => k.GetString()), Is.EqualTo(new[] { "virus" }));
+            Assert.That(orfRule.GetProperty("maxBases").GetInt64(), Is.EqualTo(100_000));
+            Assert.That(orfRule.GetProperty("choice").GetString(), Is.Not.Empty, "the upload page offers it by hand");
+            var prodigal = listed[GeneFinder.Prodigal];
+            Assert.That(prodigal.GetProperty("available").GetBoolean(), Is.False, "none is installed on this host");
+            Assert.That(prodigal.TryGetProperty("choice", out _), Is.False, "the page leaves it to the automatic choice");
+            Assert.That(prodigal.TryGetProperty("maxBases", out _), Is.False, "no limit on length");
+            foreach (var finder in listed.Values)
+                Assert.That(finder.GetProperty("description").GetString(), Does.Contain("\n\n"), "how the genes were found, and how far to trust them");
+        }
+
+        [Test]
+        public async Task AFinderAddedByAClassAndARuleIsChosenRunStoredAndListedWithNothingElseChanged()
+        {
+            var tool = new TestGeneFinder("test-tool", ["eukaryote"]);
+            var finders = new GeneFinders([.. GeneFinders.Default(new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath())).All, tool],
+                [new FinderRule(tool.Name), new FinderRule(GeneFinder.OrfRule, GenePrediction.Families), new FinderRule(GeneFinder.Prodigal)]);
+            using var added = ApiHost.Create(finders: finders);
+            var (_, client) = await added.NewClientAsync("alice");
+            var dna = Generator.GetRandomDNA(400, seed: 51) + Gene(600, 52) + Generator.GetRandomDNA(400, seed: 53);
+
+            var response = await client.PostAsync("/api/sequences?kind=eukaryote", Fasta($">euk\n{Wrap(dna, 70)}\n"));
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Created), await response.Content.ReadAsStringAsync());
+            var record = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("records")[0];
+            var predicted = record.GetProperty("predicted");
+            Assert.That((predicted.GetProperty("finder").GetString(), predicted.GetProperty("finderVersion").GetString()), Is.EqualTo(("test-tool", "9.9")),
+                "a kind that had no finder, read by one nobody had listed");
+            Assert.That(predicted.GetProperty("genes").GetInt32(), Is.GreaterThan(0));
+            long id = record.GetProperty("id").GetInt64();
+            var list = (await client.GetFromJsonAsync<JsonElement>($"/api/sequences/{id}/genes"))!;
+            Assert.That((list.GetProperty("nameSource").GetString(), list.GetProperty("finder").GetString(), list.GetProperty("finderVersion").GetString()),
+                Is.EqualTo(("predicted", "test-tool", "9.9")), "stored under a name no migration lists");
+            Assert.That(await ProteinKmerStatusAsync(id), Is.EqualTo(ProteinKmers.Predicted));
+
+            var listed = (await client.GetFromJsonAsync<JsonElement>("/api/gene-finders")).EnumerateArray().Select(f => f.GetProperty("name").GetString());
+            Assert.That(listed, Is.EqualTo(new[] { GeneFinder.OrfRule, GeneFinder.Prodigal, "test-tool" }));
+            Assert.That((await client.PostAsync("/api/sequences?kind=virus&finder=test-tool", Fasta($">v\n{dna}\n"))).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest),
+                "held to its scope like any other");
+            Assert.That((await client.PostAsync("/api/sequences?kind=eukaryote&finder=orf-rule", Fasta($">e\n{dna}\n"))).StatusCode, Is.EqualTo(HttpStatusCode.BadRequest));
+            Assert.That((await client.PostAsync("/api/sequences?kind=eukaryote&finder=test-tool", Fasta($">e\n{dna}\n"))).StatusCode, Is.EqualTo(HttpStatusCode.Created),
+                "and chosen by hand");
         }
 
         [Test]

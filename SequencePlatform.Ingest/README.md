@@ -102,9 +102,10 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
   N proteins of each assembly through `ProteinSearch` over the whole catalogue. On 2026-11-06, 131 of the 587 stored eukaryotes
   were annotated: 4–38 s per assembly; a 3 Gbp mammal kept 20,457 genes of 47,953 coding sequences (26,268 other isoforms).
 - `backfill-genes-predicted [--limit N] [--sample SEED] [--parallel P] [--again] [--dry-run]` (migrations 0031, 0032, 0034) gives a gene layer
-  to public BV-BRC records nobody annotated, by reading the genes from the bases. `GeneFinder` in Core picks the tool: our ORF rule
-  (`GenePrediction`) for the eukaryote-infecting RNA virus families it was measured on, up to 100,000 bases, and Prodigal 2.6.3 for every
-  other virus, bacterium, archaeon and plasmid (`results/README.md` §2). Eukaryotes get nothing.
+  to public BV-BRC records nobody annotated, by reading the genes from the bases. The rules in `GeneFinders.Default` (Core) pick the tool: our
+  ORF rule (`GenePrediction`) for the eukaryote-infecting RNA virus families it was measured on, up to 100,000 bases, and Prodigal 2.6.3 for
+  every other virus, bacterium, archaeon and plasmid (`results/README.md` §2). Eukaryotes get nothing. Changing a tool is a row of that
+  table, and adding one a class implementing `IGeneFinder` and a row (migration 0035 keeps any name, with the version it read with).
   - *Which records:* those the gene pass has asked BV-BRC about and got no coding sequence for (`protein_kmer.status` = `no_cds`), so run
     `backfill-genes` first. A bacterium, archaeon or plasmid only when nothing on its whole genome is annotated.
   - *What it does:* the genome is downloaded again and must match what was profiled (same SHA-256 and dinucleotide counts), then the record
@@ -113,8 +114,9 @@ dotnet run -c Release --project SequencePlatform.Ingest -- localize --fasta read
     deleted as soon as it is read; Prodigal gets the bases on standard input and writes none of them to a file. A record in which no gene is
     found gets the status `no_prediction` and isn't downloaded again. To undo, delete a record's gene rows and its `gene_name` row, and set
     its k-mer status back to `no_cds`.
-  - *Prodigal* is in the `ingest` image, locally and on the server. Elsewhere set `PRODIGAL_COMMAND`. `check` says whether it starts, and
-    where it doesn't `catch-up` skips this pass and leaves it owed, instead of downloading every genome for nothing.
+  - *Prodigal* is in the `ingest` image, locally and on the server. Elsewhere set `PRODIGAL_COMMAND`. `check` says whether each finder this
+    pass can use starts (`IGeneFinder.IsAvailable`), and where one doesn't `catch-up` skips this pass and leaves it owed, instead of
+    downloading every genome for nothing.
   - `--again` writes the ORF rule's layers anew after a change of that rule, the one rewritten longest ago first; annotated layers and
     Prodigal's are never taken, and a record where the rule now keeps no ORF keeps its old layer. With `--dry-run` nothing is written and
     the stored and new gene counts are compared. The default `--limit` is 100.

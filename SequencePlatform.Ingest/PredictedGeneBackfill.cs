@@ -5,11 +5,12 @@ using SequencePlatform.Core;
 namespace SequencePlatform.Ingest
 {
     /// <summary>
-    /// What the predicted gene pass did to one record. Finder is the tool chosen for it (<see cref="GeneFinder"/>); Candidates the ORFs the ORF
-    /// rule chose from, 0 for Prodigal; StoredGenes how many genes its stored layer had, read only with --again.
+    /// What the predicted gene pass did to one record. Finder is the tool chosen for it (<see cref="GeneFinders"/>) and FinderVersion what it
+    /// read the record with; Candidates the ORFs the ORF rule chose from, 0 for a finder that doesn't say; StoredGenes how many genes its stored
+    /// layer had, read only with --again.
     /// </summary>
     internal sealed record PredictedGeneResult(long SequenceId, string RecordId, string Status, int Genes, int Candidates, int StoredGenes = 0,
-        string? Finder = null);
+        string? Finder = null, string? FinderVersion = null);
 
     /// <summary>
     /// A gene layer for stored records whose provider annotates none (2026-12-22; every virus and unannotated cellular genome since
@@ -42,18 +43,21 @@ namespace SequencePlatform.Ingest
     {
         private readonly NpgsqlDataSource dataSource;
         private readonly BvBrcClient client;
-        private readonly ProdigalRunner prodigal;
+        private readonly GeneFinders finders;
         private readonly bool again;
         private readonly string wanted;
 
-        public PredictedGeneBackfill(NpgsqlDataSource dataSource, BvBrcClient client, ProdigalRunner prodigal, bool again = false)
+        public PredictedGeneBackfill(NpgsqlDataSource dataSource, BvBrcClient client, GeneFinders finders, bool again = false)
         {
             this.dataSource = dataSource;
             this.client = client;
-            this.prodigal = prodigal;
+            this.finders = finders;
             this.again = again;
             wanted = again ? ruleLayer : owed;
         }
+
+        /// <summary>The kinds of record BV-BRC gives, which this pass reads; it is for the rules to say what reads each.</summary>
+        internal static readonly string[] Kinds = ["virus", "bacterium", "archaeon", "plasmid"];
 
         /// <summary>
         /// What a record still owes: a layer at all, or a predicted layer whose amino-acid k-mers were never written (migration 0032 gave
@@ -85,7 +89,7 @@ namespace SequencePlatform.Ingest
                 "  select 1 from sequence_record r where r.source_id = s.id and r.kind = any($2) and " + wanted + ") " +
                 "order by " + (seed is not null ? "md5(s.accession || $4) " : again ? oldestRewriteFirst + " " : "s.id ") + "limit $3");
             command.Parameters.AddWithValue(GenomeIngestor.Provider);
-            command.Parameters.AddWithValue(GeneFinder.Kinds);
+            command.Parameters.AddWithValue(Kinds);
             command.Parameters.AddWithValue(limit);
             if (seed is not null) command.Parameters.AddWithValue(seed.Value.ToString());
             var genomes = new List<string>();
@@ -105,7 +109,7 @@ namespace SequencePlatform.Ingest
             try
             {
                 using var fasta = File.OpenText(file.Path);
-                computed = await ComputeAsync(fasta, stored, prodigal, storedGenes);
+                computed = await ComputeAsync(fasta, stored, finders, storedGenes);
             }
             finally
             {
@@ -123,7 +127,7 @@ namespace SequencePlatform.Ingest
             foreach (var (result, layer) in computed)
             {
                 if (layer is not null)
-                    await RecordGeneLayer.WritePredictedAsync(connection, transaction, result.SequenceId, layer, result.Finder!);
+                    await RecordGeneLayer.WritePredictedAsync(connection, transaction, result.SequenceId, layer, result.Finder!, result.FinderVersion);
                 else if (result.Status == none && !again)
                     foreach (var k in ProteinKmers.Ks)
                         await ProteinKmers.WriteAsync(connection, transaction, result.SequenceId, k, ProteinKmers.NoPrediction, null, null);
@@ -136,10 +140,10 @@ namespace SequencePlatform.Ingest
         /// <summary>
         /// Reads every record of the FASTA once. A stored record whose download matches it gets its predicted layer: done when its tool
         /// found a gene, none when it found none. One that doesn't match is mismatch, and one missing from the file is missing;
-        /// neither is written. The matching records of a cellular genome are read together (<see cref="GeneFinder.PredictAsync"/>).
+        /// neither is written. The matching records of a cellular genome are read together (<see cref="ProdigalGeneFinder"/>).
         /// </summary>
         public static async Task<List<(PredictedGeneResult Result, RecordGenes? Layer)>> ComputeAsync(TextReader fasta, IReadOnlyList<StoredGeneRecord> stored,
-            ProdigalRunner prodigal, IReadOnlyDictionary<long, int>? storedGenes = null)
+            GeneFinders finders, IReadOnlyDictionary<long, int>? storedGenes = null)
         {
             int Was(long sequenceId) => storedGenes?.GetValueOrDefault(sequenceId) ?? 0;
             var byId = stored.ToDictionary(s => s.RecordId, StringComparer.Ordinal);
@@ -153,17 +157,18 @@ namespace SequencePlatform.Ingest
                 var sequence = stream.ReadToEnd();
                 if (GeneBackfill.MatchesStored(sequence, record).Same)
                     matched.Add((record, new UnannotatedRecord(sequence, record.Kind,
-                        GeneFinder.For(record.Kind, record.TaxFamily, sequence.Length)!, record.TaxOrder)));
+                        finders.Choose(record.Kind, record.TaxFamily, sequence.Length)?.Name
+                            ?? throw new InvalidOperationException($"No gene finder reads a {record.Kind} of {sequence.Length:N0} bases ({recordId})."), record.TaxOrder)));
                 else
                     results.Add((new PredictedGeneResult(record.SequenceId, recordId, ProteinKmers.Mismatch, 0, 0, Was(record.SequenceId)), null));
             }
 
-            var predicted = await GeneFinder.PredictAsync(prodigal, matched.Select(m => m.Bases).ToList());
+            var predicted = await finders.PredictAsync(matched.Select(m => m.Bases).ToList());
             for (int m = 0; m < matched.Count; m++)
             {
                 var (record, layer) = (matched[m].Record, predicted[m].Layer);
                 results.Add((new PredictedGeneResult(record.SequenceId, record.RecordId, layer is null ? none : ProteinKmers.Done,
-                    layer?.Genes.Genes.Count ?? 0, predicted[m].Candidates ?? 0, Was(record.SequenceId), predicted[m].Finder), layer));
+                    layer?.Genes.Genes.Count ?? 0, predicted[m].Candidates ?? 0, Was(record.SequenceId), predicted[m].Finder, predicted[m].Version), layer));
             }
             results.AddRange(stored.Where(s => !seen.Contains(s.RecordId))
                 .Select(s => ((PredictedGeneResult, RecordGenes?))(new PredictedGeneResult(s.SequenceId, s.RecordId, ProteinKmers.Missing, 0, 0, Was(s.SequenceId)), null)));
@@ -190,7 +195,7 @@ namespace SequencePlatform.Ingest
                 "where s.provider = $1 and s.accession = $2 and r.kind = any($3) and " + wanted);
             command.Parameters.AddWithValue(GenomeIngestor.Provider);
             command.Parameters.AddWithValue(genomeId);
-            command.Parameters.AddWithValue(GeneFinder.Kinds);
+            command.Parameters.AddWithValue(Kinds);
             var stored = new List<StoredGeneRecord>();
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())

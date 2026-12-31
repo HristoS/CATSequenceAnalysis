@@ -21,9 +21,10 @@ namespace SequencePlatform.Tests
         /// <param name="experiments">Runs the experiment worker, over these experiments in place of the real ones; null: no experiment worker.</param>
         /// <param name="proteinLayer">The gene layer new protein searches are built for (ProteinSearchOptions); null: the default, codon.</param>
         /// <param name="prodigal">Reads FASTA uploads' genes; null: none installed, so an upload is stored without them, whatever this machine has.</param>
+        /// <param name="finders">The gene finders and the rules that choose among them, in place of the platform's own (which take <paramref name="prodigal"/>).</param>
         // Any public type of the API assembly names its entry point; Program would be ambiguous with the Ingest's.
         public static WebApplicationFactory<SequencePageResponse> Create(string? workerMethodVersion = null, LogCapture? logs = null,
-            IReadOnlyList<IExperiment>? experiments = null, GeneLayer? proteinLayer = null, ProdigalRunner? prodigal = null) =>
+            IReadOnlyList<IExperiment>? experiments = null, GeneLayer? proteinLayer = null, ProdigalRunner? prodigal = null, GeneFinders? finders = null) =>
             new WebApplicationFactory<SequencePageResponse>().WithWebHostBuilder(host =>
             {
                 if (logs is not null)
@@ -33,8 +34,8 @@ namespace SequencePlatform.Tests
                     services.RemoveAll<NpgsqlDataSource>();
                     // As the hosted stack connects: the least-privilege role, not the owner the tests seed with.
                     services.AddSingleton(ThrowawayDatabase.AppDataSource);
-                    services.RemoveAll<ProdigalRunner>();
-                    services.AddSingleton(prodigal ?? new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath()));
+                    services.RemoveAll<GeneFinders>();
+                    services.AddSingleton(finders ?? GeneFinders.Default(prodigal ?? new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath())));
                     services.Configure<SearchWorkerOptions>(worker =>
                     {
                         worker.Enabled = workerMethodVersion is not null;

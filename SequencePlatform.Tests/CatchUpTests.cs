@@ -7,10 +7,10 @@ namespace SequencePlatform.Tests
     // check and catch-up read counts over the whole throwaway database, which other tests share, so these assert what a change adds.
     public class CatchUpTests
     {
-        private static readonly ProdigalRunner noProdigal = new(["prodigal-not-installed"], Path.GetTempPath());
+        private static readonly GeneFinders noProdigal = GeneFinders.Default(new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath()));
 
-        private static CatchUp Make(bool dryRun = false, int? newSpecies = null, bool retryNcbi = false, ProdigalRunner? prodigal = null) =>
-            new(ThrowawayDatabase.DataSource, new CatchUpOptions(null, 1, newSpecies, retryNcbi, false, [], dryRun), prodigal ?? noProdigal);
+        private static CatchUp Make(bool dryRun = false, int? newSpecies = null, bool retryNcbi = false, GeneFinders? finders = null) =>
+            new(ThrowawayDatabase.DataSource, new CatchUpOptions(null, 1, newSpecies, retryNcbi, false, [], dryRun), finders ?? noProdigal);
 
         private static async Task<Dictionary<string, long>> OwedAsync() =>
             (await Make().CountAllAsync()).ToDictionary(c => c.Name, c => c.Owed);
@@ -91,8 +91,8 @@ namespace SequencePlatform.Tests
             Assert.That((await OwedAsync())["genes-predicted"], Is.GreaterThan(0));
 
             // Any program that answers with Prodigal's name counts as started; a dry run asks it for nothing else.
-            var prodigal = new ProdigalRunner(OperatingSystem.IsWindows() ? ["cmd", "/c", "echo", "Prodigal"] : ["echo", "Prodigal"], Path.GetTempPath());
-            var with = await OutputAsync(() => Make(dryRun: true, prodigal: prodigal).RunAsync());
+            var prodigal = GeneFinders.Default(new ProdigalRunner(OperatingSystem.IsWindows() ? ["cmd", "/c", "echo", "Prodigal"] : ["echo", "Prodigal"], Path.GetTempPath()));
+            var with = await OutputAsync(() => Make(dryRun: true, finders: prodigal).RunAsync());
             var without = await OutputAsync(() => Make(dryRun: true).RunAsync());
             var check = await OutputAsync(() => Make().CheckAsync());
 

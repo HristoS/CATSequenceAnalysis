@@ -1,5 +1,5 @@
-import { queryString, send } from "./api.js";
-import { FormLayout, Help, Message, PageHeader, formatBp, html, recordKinds, useState } from "./html.js";
+import { loadFinders, queryString, send } from "./api.js";
+import { FormLayout, Help, Message, PageHeader, formatBp, html, recordKinds, useEffect, useState } from "./html.js";
 
 const maxBytes = 32 * 1024 * 1024;
 // A GenBank file by its name (gzip allowed); anything else is sent as FASTA.
@@ -7,7 +7,6 @@ export const isGenBank = name => /\.(gb|gbk|gbff|genbank)(\.gz)?$/i.test(name);
 export const genBankType = "application/x-genbank";
 export const genBankAccept = ".gb,.gbk,.gbff,.genbank,.gz";
 
-const finderNames = { prodigal: "Prodigal", "orf-rule": "the ORF rule for RNA viruses" };
 const leftOutLabels = { pseudo: "pseudogenes", partial: "partial", join: "in several parts", location: "unreadable location", table: "other genetic code",
   frame: "not whole codons" };
 
@@ -18,12 +17,9 @@ export function genesSummary(g) {
     (out.length ? `; left out: ${out.join(", ")}` : "");
 }
 
-// What reading the genes from the bases gave (PredictedGenesResponse), in one line.
-export const predictedSummary = p => p.problem
-  ?? `${p.genes === 0 ? "no genes" : `${p.genes.toLocaleString()} ${p.genes === 1 ? "gene" : "genes"}`} predicted from the bases by ${finderNames[p.finder] ?? p.finder}`;
-
-// The kinds the API has a gene finder for (GeneFinder.Kinds).
-const predictableKinds = ["virus", "bacterium", "archaeon", "plasmid"];
+// What reading the genes from the bases gave (PredictedGenesResponse), in one line; finders are GET /api/gene-finders' answer.
+export const predictedSummary = (p, finders = []) => p.problem
+  ?? `${p.genes === 0 ? "no genes" : `${p.genes.toLocaleString()} ${p.genes === 1 ? "gene" : "genes"}`} predicted from the bases by ${finders.find(f => f.name === p.finder)?.label ?? p.finder}`;
 
 export function UploadPage() {
   const [file, setFile] = useState(null);
@@ -34,10 +30,15 @@ export function UploadPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [records, setRecords] = useState(null);
+  const [finders, setFinders] = useState([]);
+  useEffect(() => { loadFinders().then(setFinders).catch(() => {}); }, []);
 
-  // Prediction is offered only where the API does it: FASTA, of a kind it has a finder for. The ORF rule is for viruses alone.
-  const canPredict = predictableKinds.includes(kind) && (!file || !isGenBank(file.name));
-  const choice = genes === "orf-rule" && kind !== "virus" ? "auto" : genes;
+  // Prediction is offered only where the API does it: FASTA, of a kind some finder reads. A finder that names its organisms in its choice
+  // (the ORF rule: RNA viruses of eukaryotes) can also be picked by hand, where this server can run it.
+  const forKind = finders.filter(f => f.kinds.includes(kind));
+  const byHand = forKind.filter(f => f.choice && f.available);
+  const canPredict = forKind.length > 0 && (!file || !isGenBank(file.name));
+  const choice = genes === "auto" || genes === "none" || byHand.some(f => f.name === genes) ? genes : "auto";
 
   async function submit(event) {
     event.preventDefault();
@@ -73,12 +74,11 @@ export function UploadPage() {
       <label class="field"><span>NCBI taxid (optional)<${Help}>The NCBI Taxonomy id of the organism, if you know it: the record page then
           shows NCBI's lineage for it, and a virus's family chooses how its genes are read.<//></span><input type="number" min="1" value=${taxid} onInput=${e => setTaxid(e.target.value)} /></label>
       ${canPredict && html`<label class="field"><span>Genes<${Help}>A FASTA file carries no gene annotation, so genes are read from the bases:
-          by Prodigal, or by a rule of our own for the RNA viruses of eukaryotes (picornaviruses, flaviviruses, coronaviruses and the like),
-          where it is the more accurate of the two. "Automatic" recognises those by the taxid. Without one, choose the rule yourself if your
-          virus is one of them; for a phage or a DNA virus it is the wrong choice.<//></span>
+          by ${forKind.map(f => f.label).join(" or ")}. "Automatic" chooses by the kind and, for a virus, by the family of its taxid. Without a
+          taxid, choose by hand the one whose name fits your organism, if one does; for any other it is the wrong choice.<//></span>
         <select value=${choice} onChange=${e => setGenes(e.target.value)}>
           <option value="auto">Predict them (automatic)</option>
-          ${kind === "virus" && html`<option value="orf-rule">Predict them: RNA virus of a eukaryote</option>`}
+          ${byHand.map(f => html`<option key=${f.name} value=${f.name}>${f.choice}</option>`)}
           <option value="none">Leave them out</option>
         </select></label>`}
       <button class="primary" type="submit" disabled=${busy || !file}>${busy ? "Uploading…" : "Upload"}</button>
@@ -88,7 +88,7 @@ export function UploadPage() {
       <ul class="plain">${records.map(r => html`<li key=${r.id}>
         <a href="#/sequences/${r.id}">${r.recordId}</a> · ${formatBp(r.lengthBp)} · ${r.windowCount.toLocaleString()} windows
         ${r.genes && html`<div class="hint">${genesSummary(r.genes)}</div>`}
-        ${r.predicted && html`<div class="hint">${predictedSummary(r.predicted)}</div>`}
+        ${r.predicted && html`<div class="hint">${predictedSummary(r.predicted, finders)}</div>`}
       </li>`)}</ul>
     </section>`}`;
 

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using SequenceAnalyses;
 
 namespace SequencePlatform.Core
@@ -10,7 +11,7 @@ namespace SequencePlatform.Core
     public sealed record ProdigalGenes(IReadOnlyList<PlacedCds> Genes, string GeneticCode);
 
     /// <summary>Prodigal isn't installed, or a run of it failed. The message never carries sequence.</summary>
-    public sealed class ProdigalException(string message, Exception? inner = null) : Exception(message, inner);
+    public sealed class ProdigalException(string message, Exception? inner = null) : GeneFinderException(message, inner);
 
     /// <summary>
     /// Runs Prodigal 2.6.3 (Hyatt et al. 2010; GPL-3, so a separate program, installed in the platform's images from their distribution's
@@ -34,14 +35,14 @@ namespace SequencePlatform.Core
         private readonly string[] command;
         private readonly string modelDirectory;
         private readonly SemaphoreSlim running = new(Math.Max(1, Environment.ProcessorCount / 2));
-        private readonly Lazy<bool> available;
+        private readonly Lazy<(bool Available, string? Version)> started;
 
         /// <param name="modelDirectory">Where the trained model of a "single" run is kept while it runs, as Prodigal sees it.</param>
         public ProdigalRunner(string[] command, string modelDirectory)
         {
             this.command = command;
             this.modelDirectory = modelDirectory;
-            available = new Lazy<bool>(Starts);
+            started = new Lazy<(bool, string?)>(Starts);
         }
 
         public static ProdigalRunner FromEnvironment() => new(
@@ -49,7 +50,10 @@ namespace SequencePlatform.Core
             Directory.Exists(sharedMemory) ? sharedMemory : Path.GetTempPath());
 
         /// <summary>Whether Prodigal starts here; asked once.</summary>
-        public bool IsAvailable => available.Value;
+        public bool IsAvailable => started.Value.Available;
+
+        /// <summary>The version it reports ("2.6.3"); null where it doesn't start or says none.</summary>
+        public string? Version => started.Value.Version;
 
         /// <summary>
         /// The complete genes of each sequence, in the order given: none runs off a sequence's end (-c), because gene windows are anchored at
@@ -170,7 +174,7 @@ namespace SequencePlatform.Core
             return length == 0 ? 0 : int.Parse(digits[..length], CultureInfo.InvariantCulture);
         }
 
-        private bool Starts()
+        private (bool Available, string? Version) Starts()
         {
             try
             {
@@ -182,13 +186,17 @@ namespace SequencePlatform.Core
                 if (!process.WaitForExit(TimeSpan.FromSeconds(30)))
                 {
                     process.Kill(entireProcessTree: true);
-                    return false;
+                    return (false, null);
                 }
-                return process.ExitCode == 0 && (errors.Result + output.Result).Contains("Prodigal", StringComparison.Ordinal);
+                var said = errors.Result + output.Result;
+                if (process.ExitCode != 0 || !said.Contains("Prodigal", StringComparison.Ordinal)) return (false, null);
+                // "Prodigal V2.6.3: February, 2016"
+                var version = Regex.Match(said, @"V(\d+(?:\.\d+)+)");
+                return (true, version.Success ? version.Groups[1].Value : null);
             }
             catch (Win32Exception)
             {
-                return false;
+                return (false, null);
             }
         }
 

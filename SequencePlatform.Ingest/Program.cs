@@ -133,10 +133,10 @@ switch (args[0])
         return 0;
 
     case "check":
-        return await new CatchUp(dataSource, CatchUpOptionsFromArgs(), ProdigalRunner.FromEnvironment()).CheckAsync();
+        return await new CatchUp(dataSource, CatchUpOptionsFromArgs(), GeneFinders.FromEnvironment()).CheckAsync();
 
     case "catch-up":
-        return await new CatchUp(dataSource, CatchUpOptionsFromArgs(), ProdigalRunner.FromEnvironment()).RunAsync();
+        return await new CatchUp(dataSource, CatchUpOptionsFromArgs(), GeneFinders.FromEnvironment()).RunAsync();
 
     case "list":
         await PrintListAsync(dataSource, Filter(), long.Parse(Option("--after") ?? "0"), int.Parse(Option("--limit") ?? "50"));
@@ -860,20 +860,21 @@ static async Task<int> BackfillKmersAsync(NpgsqlDataSource dataSource, int limit
     return failed == 0 ? 0 : 1;
 }
 
-// Genes predicted from the bases for records BV-BRC annotates none on, by the tool GeneFinder chooses: Prodigal, or our ORF rule for the
-// RNA virus families it was measured on. --dry-run predicts and reports without writing anything. --again takes the records whose layer
+// Genes predicted from the bases for records BV-BRC annotates none on, by the tool the GeneFinders rules choose: Prodigal, or our ORF rule for
+// the RNA virus families it was measured on. --dry-run predicts and reports without writing anything. --again takes the records whose layer
 // our rule read instead and writes them anew (after the rule changed); with --dry-run it reports, over the records it would rewrite, how
 // the stored genes compare with the newly predicted ones.
 static async Task<int> BackfillPredictedGenesAsync(NpgsqlDataSource dataSource, int limit, int? seed, string? contact, bool dryRun, bool again, int parallel)
 {
     using var client = new BvBrcClient(contact);
-    var prodigal = ProdigalRunner.FromEnvironment();
-    var backfill = new PredictedGeneBackfill(dataSource, client, prodigal, again);
+    var finders = GeneFinders.FromEnvironment();
+    var backfill = new PredictedGeneBackfill(dataSource, client, finders, again);
     var genomes = await backfill.PendingGenomesAsync(limit, seed);
     Console.WriteLine($"{genomes.Count} genomes with a record to {(again ? "predict genes for again" : "predict genes for")}{(seed is null ? "" : $" (random sample, seed {seed})")}" +
         (dryRun ? ", dry run" : "") + ".");
-    if (genomes.Count > 0 && !prodigal.IsAvailable)
-        Console.WriteLine($"  Prodigal doesn't start here (set {ProdigalRunner.CommandVariable}, or run this in the ingest image): genomes that need it will fail and stay owed.");
+    if (genomes.Count > 0)
+        foreach (var missing in finders.UnavailableFor(PredictedGeneBackfill.Kinds))
+            Console.WriteLine($"  {missing.Label} doesn't start here ({missing.HowToStart}): genomes that need it will fail and stay owed.");
     var statuses = new Dictionary<string, int>();
     var byFinder = new Dictionary<string, (int Records, int Genes)>();
     int failed = 0, candidates = 0, stored = 0, predicted = 0, more = 0, fewer = 0, same = 0, keptOld = 0, finished = 0;

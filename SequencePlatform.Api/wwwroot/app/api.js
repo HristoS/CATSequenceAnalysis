@@ -64,3 +64,10 @@ export function loadGenes(id) {
   return geneLists.get(id);
 }
 export const forgetGenes = id => geneLists.delete(id);
+
+// The gene finders the server has (GET /api/gene-finders), asked once: the upload page offers them and the genes page explains the one that read a layer.
+let geneFinders = null;
+export function loadFinders() {
+  if (!geneFinders) geneFinders = get("/api/gene-finders").catch(e => { geneFinders = null; throw e; });
+  return geneFinders;
+}

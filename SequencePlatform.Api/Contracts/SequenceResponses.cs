@@ -95,11 +95,13 @@ namespace SequencePlatform.Api
     /// A record's gene layer read from its bases alone (<see cref="GeneFinder"/>), because a FASTA file carries no annotation: a prediction,
     /// so every gene has no family and no name. How far to trust each tool is in results/README.md section 2.
     /// </summary>
-    /// <param name="Finder">"prodigal", or "orf-rule" for the eukaryote-infecting RNA viruses (<see cref="GenePrediction"/>); absent when none ran.</param>
+    /// <param name="Finder">The tool's name (<see cref="GeneFinderResponse.Name"/>), such as "prodigal", or "orf-rule" for the eukaryote-infecting
+    /// RNA viruses (<see cref="GenePrediction"/>); absent when none ran.</param>
     /// <param name="Genes">Genes stored (50 aa and up).</param>
     /// <param name="Candidates">orf-rule only: the ORFs of 50 aa and up it chose from, on both strands.</param>
     /// <param name="Problem">Why the record has no genes, when the finder could not run.</param>
-    public sealed record PredictedGenesResponse(string? Finder, int Genes, int? Candidates = null, string? Problem = null);
+    /// <param name="FinderVersion">What the tool read the record with; absent where it doesn't say.</param>
+    public sealed record PredictedGenesResponse(string? Finder, int Genes, int? Candidates = null, string? Problem = null, string? FinderVersion = null);
 
     /// <summary>A record's gene layer from its GenBank CDS features.</summary>
     /// <param name="CodingSequences">CDS features in the file.</param>

@@ -14,7 +14,7 @@ namespace SequencePlatform.Tests
     {
         private static readonly string gene = "ATG" + string.Concat(Enumerable.Repeat("GCTGAAAAACTGTTTCCG", 120)) + "TAA";
 
-        private static readonly ProdigalRunner noProdigal = new(["prodigal-not-installed"], Path.GetTempPath());
+        private static readonly GeneFinders noProdigal = GeneFinders.Default(new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath()));
 
         private static async Task<long> InsertAsync(string accession, string? genesFrom, string family = "Picornaviridae",
             string? finder = null)

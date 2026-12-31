@@ -28,9 +28,10 @@ namespace SequencePlatform.Core
         /// added to gene_name_text in sorted order, so two writers adding the same names wait on each other rather than deadlock.
         /// </summary>
         /// <param name="unmatched">Stored genes the provider's list didn't have.</param>
-        /// <param name="finder">A predicted layer only: the <see cref="GeneFinder"/> tool that read it (migration 0034).</param>
+        /// <param name="finder">A predicted layer only: the <see cref="IGeneFinder.Name"/> of the tool that read it (migrations 0034 and 0035).</param>
+        /// <param name="finderVersion">What it read it with (<see cref="IGeneFinder.Version"/>, migration 0035); null where not known.</param>
         public static async Task WriteAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, long sequenceId, string source,
-            IReadOnlyList<string?> names, int unmatched = 0, string? finder = null)
+            IReadOnlyList<string?> names, int unmatched = 0, string? finder = null, string? finderVersion = null)
         {
             var cleaned = names.Select(Clean).ToArray();
             var distinct = cleaned.OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -50,15 +51,16 @@ namespace SequencePlatform.Core
             }
 
             await using var write = new NpgsqlCommand(
-                "insert into gene_name (sequence_id, source, names, named, unmatched, finder) values ($1, $2, $3, $4, $5, $6) " +
+                "insert into gene_name (sequence_id, source, names, named, unmatched, finder, finder_version) values ($1, $2, $3, $4, $5, $6, $7) " +
                 "on conflict (sequence_id) do update set source = excluded.source, names = excluded.names, named = excluded.named, " +
-                "unmatched = excluded.unmatched, finder = excluded.finder, checked_at = now()", connection, transaction);
+                "unmatched = excluded.unmatched, finder = excluded.finder, finder_version = excluded.finder_version, checked_at = now()", connection, transaction);
             write.Parameters.AddWithValue(sequenceId);
             write.Parameters.AddWithValue(source);
             write.Parameters.AddWithValue(cleaned.Select(n => n is null ? 0 : ids[n]).ToArray());
             write.Parameters.AddWithValue(cleaned.Count(n => n is not null));
             write.Parameters.AddWithValue(unmatched);
             write.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)finder ?? DBNull.Value });
+            write.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = (object?)finderVersion ?? DBNull.Value });
             await write.ExecuteNonQueryAsync();
         }
 
@@ -73,12 +75,19 @@ namespace SequencePlatform.Core
             return await command.ExecuteScalarAsync(cancellationToken) as string;
         }
 
-        /// <summary>The <see cref="GeneFinder"/> tool that read the record's predicted layer; null for an annotated one or none.</summary>
-        public static async Task<string?> FinderAsync(NpgsqlDataSource dataSource, long sequenceId, CancellationToken cancellationToken = default)
+        /// <summary>
+        /// The tool that read the record's predicted layer and the version it read it with; both null for an annotated layer or none, and the
+        /// version null for a layer written before migration 0035.
+        /// </summary>
+        public static async Task<(string? Finder, string? Version)> FinderAsync(NpgsqlDataSource dataSource, long sequenceId,
+            CancellationToken cancellationToken = default)
         {
-            await using var command = dataSource.CreateCommand("select finder from gene_name where sequence_id = $1");
+            await using var command = dataSource.CreateCommand("select finder, finder_version from gene_name where sequence_id = $1");
             command.Parameters.AddWithValue(sequenceId);
-            return await command.ExecuteScalarAsync(cancellationToken) as string;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken)
+                ? (reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1))
+                : (null, null);
         }
 
         /// <summary>The same as <see cref="SourceAsync"/> for several records; records without stored names are left out.</summary>

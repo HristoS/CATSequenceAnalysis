@@ -32,10 +32,22 @@ namespace SequencePlatform.Api
     /// <param name="NameSource">Where the layer comes from (<see cref="GeneNames"/>): "bvbrc", "ncbi" or "upload" for a provider's
     /// annotation, "predicted" for genes read from the bases alone because no provider annotates any (<see cref="GeneFinder"/>), which
     /// is a prediction and not an annotation. Absent for a record whose names aren't stored.</param>
-    /// <param name="Finder">The tool that read a predicted layer: "prodigal" or "orf-rule"; absent for an annotated one.</param>
+    /// <param name="Finder">The tool that read a predicted layer, by its name in <see cref="GeneFinderResponse"/>; absent for an annotated one.</param>
+    /// <param name="FinderVersion">What it read it with; absent for a layer written before versions were kept.</param>
     public sealed record GeneListResponse(long Id, int GeneCount, int WindowCount, IReadOnlyList<SignatureValueResponse> MeanWindow,
         IReadOnlyList<GeneResponse> Genes, IReadOnlyList<string> Sequences, double? MembraneLikeCut = null, string? MembraneRule = null,
-        string? NameSource = null, string? Finder = null);
+        string? NameSource = null, string? Finder = null, string? FinderVersion = null);
+
+    /// <summary>One tool that reads the genes of a record nobody annotated (<see cref="IGeneFinder"/>).</summary>
+    /// <param name="Name">What a layer stores and a caller sends as finder=.</param>
+    /// <param name="Version">What it reads with here: a program's version, or the date a rule last changed; absent where unknown.</param>
+    /// <param name="Kinds">The kinds of record it reads.</param>
+    /// <param name="MaxBases">The longest record it reads; absent for no limit.</param>
+    /// <param name="Available">Whether it can run on this server. Where it can't, an upload that asks for it is refused with 503.</param>
+    /// <param name="Choice">The upload page's wording for choosing it by hand; absent where it is left to the automatic choice.</param>
+    /// <param name="Description">How its genes were found and how far to trust them: paragraphs, each separated by a blank line.</param>
+    public sealed record GeneFinderResponse(string Name, string Label, string? Version, IReadOnlyList<string> Kinds, long? MaxBases, bool Available,
+        string? Choice, string Description);
 
     /// <summary>One gene's stored windows, from which its Z-curve over codon positions 1 and 2 can be redrawn without any bases.</summary>
     /// <param name="WindowPositions">Codon positions 1 and 2 per window.</param>

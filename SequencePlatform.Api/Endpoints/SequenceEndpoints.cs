@@ -49,7 +49,7 @@ namespace SequencePlatform.Api
                     "with lengthBp). Metadata goes in the query string. Each record is profiled as it is read and only its profile, hashes, " +
                     "counts, gene layer and metadata are stored, never the DNA. A FASTA file has no annotation, so for viruses, bacteria, archaea and " +
                     "plasmids each record's genes are predicted from its bases: by Prodigal, or by orf-rule for the eukaryote-infecting RNA virus " +
-                    "families, recognised by taxid. finder=orf-rule or finder=prodigal chooses, predict=false leaves the genes out, and " +
+                    "families, recognised by taxid. finder= chooses one of the tools /api/gene-finders lists (prodigal, orf-rule), predict=false leaves the genes out, and " +
                     "predict=true refuses the upload where they can't be predicted. Every record of a bacterial or archaeal file is read as " +
                     "one genome. 201 with the new records; Location is the first one.")
                 .Accepts<Stream>(RequestBody.FastaContentType, RequestBody.GenBankContentType, RequestBody.ProfileContentType)
