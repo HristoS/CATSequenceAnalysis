@@ -1096,6 +1096,29 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     By length difference, under 500 aa: 87 / 87% right within 2%, 68 / 69% at 2-10%; from 500 aa 79 / 78% and 48 / 45%. More distant genes also differ more in length, so
     this doesn't yet say how much is the windows shifting.
   - *Limits:* one genome searched at a time, not the catalogue; ascomycetes of two classes, so distant relatives; relatives and trees not tested.
+- **AUGUSTUS with settings from the same genus passes the 80% rule, from the same class it fails, and its species reach few of our unannotated
+  fungi** (2026-12-30, no CSV kept). The author's idea was that the rules for finding genes follow the organism's kind. *A. fumigatus* again, same
+  flags and image as the entry above, with two more settings. Rule, fixed before the run, on the *A. nidulans* arm only: keeps ≥ 80% of what the
+  annotated genes answer. 5,199 *P. oryzae* proteins as queries, 2,868 of them answered by the annotated genes; intervals over those queries.
+
+  | Settings | Relation | Exact genes | Missed | Merged with a neighbour | Search answers kept [95%] |
+  |---|---|---|---|---|---|
+  | `aspergillus_fumigatus` | itself | 51.3% | 5.6% | 11.2% | 81.6% [80.2–83.0] |
+  | `aspergillus_nidulans` | same genus | 48.9% | 6.2% | 8.8% | **80.8%** [79.3–82.2]: pass |
+  | `coccidioides_immitis`, no rule | same class, another order | 41.8% | 4.1% | 23.4% | 71.7% [70.0–73.3] |
+  | `neurospora_crassa`, no rule | another class | 35.1% | 14.1% | 11.7% | 66.0% [64.2–67.7] |
+
+  - **A narrow pass:** the interval reaches below 80%. Against the species' own settings it is level (−0.8 points, −2.1 to +0.4).
+  - **The same class isn't enough.** *P. oryzae* with *Neurospora*'s settings, also same class and another order, kept 85.3%, so it is one pass and one
+    fail. The *Coccidioides* settings merge twice as many genes as the species' own, and in 58% of the lost answers the call is outside the length
+    band; that the merging causes this is likely but wasn't checked.
+  - **Reach: the 123 fungi without a gene layer** (6.6 Gbp), by the closest AUGUSTUS 3.6.0 settings: same genus 6, family 4, order 50, class only 43,
+    nothing in the class 20. Same family and same order were not measured. The lineages of the fungi are the catalogue's; those of AUGUSTUS's
+    species were mostly written from memory, so one or two fungi may sit a row off.
+  - *Controls:* the recorded 81.6 / 66.0% and the old decoder's 64.8% came out again, and our own calls were classed as stored for every gene.
+  - *Limits:* one genome, used before.
+  - *Reproduce:* the outputs are in `data/genomes/eukaryotes/gene-search/augustus/out/genus` and `/class`. They were scored by scratch copies of
+    `augustus_check.cs` and `augustus_search_check.cs` with those two folders as extra arms and only *A. fumigatus* searched (5.5 min).
 - **A query cut along its real alignment puts the right gene first for 68 / 69%, so the shifted windows are most of the loss: step 0 of the
   insertion-tolerant score passes its 65% rule** (2026-12-29, `aligned_cut_ceiling.cs`, 2.3 min, no CSV kept). The ceiling of any per-window
   shift rule, on the annotated genes of *P. oryzae* and *A. fumigatus* searched by each other's proteins: every gene keeps today's score
