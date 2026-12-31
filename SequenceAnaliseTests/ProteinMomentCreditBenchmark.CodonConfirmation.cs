@@ -75,9 +75,10 @@ namespace SequenceAnaliseTests
         // The confirmation corpus: genes of data/genomes/confirm64's genomes (or CODON_CONFIRM_DIR's), C's weights from the training half,
         // the test half's queries.
         // `extra`, if given, is computed for every gene from its DNA and protein while the DNA is read, in pool order.
+        // `queriesFromAllGenomes` takes the queries from every genome, for a set whose training half fits nothing.
         private static (List<(string File, string Kind, string Genus, string Code)> Genomes, List<Gene> Pool, string[] CodeOf, double[] CodonWeights,
             List<int> Queries, Corpus Corpus, HashSet<int> Training, List<double[]> Extra) LoadConfirmation(Func<string, string, double[]>? extra = null,
-            string? corpusDirectory = null)
+            string? corpusDirectory = null, bool queriesFromAllGenomes = false)
         {
             var directory = corpusDirectory ?? Environment.GetEnvironmentVariable("CODON_CONFIRM_DIR") ?? Path.Combine(GenomeCatalog.DirectoryPath, "confirm64");
             Assume.That(File.Exists(Path.Combine(directory, "genomes.tsv")),
@@ -115,7 +116,7 @@ namespace SequenceAnaliseTests
             var training = genomes.Select((g, i) => (g.Kind, i)).GroupBy(x => x.Kind)
                 .SelectMany(k => k.Select(x => x.i).OrderBy(_ => random.Next()).Where((_, n) => n % 2 == 0)).ToHashSet();
             var codonWeights = InverseVariance(pool.Where(g => training.Contains(g.Genome)).Select(g => g.Codon), codonFeatures);
-            var queries = Enumerable.Range(0, pool.Count).Where(i => !training.Contains(pool[i].Genome))
+            var queries = Enumerable.Range(0, pool.Count).Where(i => queriesFromAllGenomes || !training.Contains(pool[i].Genome))
                 .GroupBy(i => (pool[i].Genome, BandOf(pool[i].Protein.Length)))
                 .SelectMany(cell => cell.OrderBy(_ => random.Next()).Take(queriesPerBand)).ToList();
             var corpus = new Corpus(pool, genomes.Select(g => g.Genus).ToArray(), [], queries);

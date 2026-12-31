@@ -1285,6 +1285,91 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - **Sanity: the bootstrap found a textbook branch point.** Consensus `TTCTGAC` from 15,487 and 15,857 introns, the strongest position is
     the adenosine at index 5 as the rule required, and the distance to the 3′ site is q1/median/q3 21–22 / 27 / 34 nt. *Podospora* is an
     ascomycete and the yeast-like `TACTAAC` core shows through, so the features measure what they claim to.
+- **A metric learned from how homologs differ gains +4.9 points of homolog top-1 over the Euclidean score on the sets it was chosen on; applied
+  to the best 200 genes after the shifted score it gains +3.3 there and +2.2 (+0.2 to +4.1) on an unseen set** (2026-12-30,
+  `ProteinMomentCreditBenchmark.FamilyEvolution`, `.FamilyConfirmation` and
+  `.FamilyShifted`, about 40 min a set each; no CSV kept, the outputs are in `SequenceAnaliseTests/bin/Debug/net10.0/`). The author asked
+  whether how related genes evolve can be learned and used. Nothing is built; the card is under Open work, Genes, of the plan.
+  - **The metric (A).** The second moment of the whitened window differences between a query and its alignment-keyed homologs (41 × 41, 12,638
+    differences from the training halves of confirm64 and confirm64b, off-diagonal scaled by 0.9: "shrink 0.1"). The score is today's
+    `1 − mean root of a window's squared distance`, taken under its inverse; the same as one linear map per window, y = L⁻¹x, then today's
+    distance.
+  - **Search (confirm64 + confirm64b pooled, 820 queries with a homolog, 64 test genomes, the score in double over every candidate).** Rule
+    fixed beforehand: ≥ +2 points with the CI above 0, exact loss ≤ 0.5, no set negative. Per-number weights from the same differences +0.6 (CI
+    −0.7 to +1.9), so the covariance carries the gain; shrink 0.5 +2.6 (+1.2 to +4.0); **shrink 0.1 +4.9 (+3.2 to +6.8)**, per set +5.7 / +4.1, exact
+    top-1 −0.1 (−0.3 to +0.0). Scoring the query against its top hits' family instead (centroid, mean of scores, disagreement weights) fails: k = 2
+    about 0, k = 4 about −6 with exact top-1 −3 to −4, since a wrong hit drags the family. The grid ended at shrink 0.1 with the trend still
+    rising; shrink 0 was not tried.
+  - **Confirmed once on confirm64c, with the metric unchanged:** 73.4 → 78.2%, **+4.9 (+1.8 to +8.3)**, 409 queries, 32 genomes, exact top-1
+    99.06% in both. By length and kind it is not uniform: 100–166 aa 65.3 → 64.0 (75 queries), archaea 84.1 → 82.5 (63), eukaryotes 21.4 → 35.7 (14,
+    too few). The run's own guard tripped: the platform's int8 scorer was 1.5 points under the double score on this set (−1.5, CI −2.8 to −0.3,
+    guard 1 point), against +0.1 (−1.0 to +1.3) on the first two sets. It is counted here on the author's go-ahead for step 1.
+  - **Step 1 of the build card: on the platform's own pipeline, applied to the best 200 genes only, it keeps +3.3 of the +4.8.** Same two sets,
+    the first pass the stored int8 / 4-bit windows score today, the best 200 scored again by the shifted score at the library's setting, and
+    the new arm scoring the same 200 with the same shifts but each window's distance under A, on the stored levels decoded and the query in
+    double. Distances are scaled by one constant (1.080) so homolog pairs' mean squared distance equals today's, which keeps the shift cost's
+    units. 825 queries with a homolog, 64 test genomes:
+
+    | | Homolog top-1 | vs the shifted score | Exact top-1 |
+    |---|---|---|---|
+    | Today's first pass (L41 int8) | 71.4% | −1.9 (−4.1 to +0.0) | 98.91% |
+    | Shifted score on the best 200 (the platform's) | 73.3% | — | 98.91% |
+    | **Shifted score under A on the best 200** | **76.6%** | **+3.3 (+1.5 to +5.1)**, per set +4.9 / +1.7 | 98.91% (+0.0, −0.2 to +0.2) |
+    | A without shifts on the best 200 | 74.2% | +0.8 (−1.1 to +2.8) | 98.98% |
+    | A on the decoded windows, every candidate | 74.2% | +0.8 (−1.1 to +2.8) | 98.98% |
+    | A in double, every candidate (the search above) | 76.1% | +2.8 (+0.7 to +4.9) | 98.83% |
+    | Today in double, every candidate | 71.3% | −2.1 (−4.1 to −0.1) | 98.91% |
+
+    - **The rule of the card passes:** ≥ +2.0 with the CI above 0, exact loss ≤ 0.5, no set negative, and at least +3.0 (about 60% of the
+      full pool's +4.8, which this run reproduces: A in double against today in double, +4.8, +3.0 to +6.8).
+    - **Why 3.3 and not 4.8:** decoding the stored levels costs A 1.9 points (−3.2 to −0.8), and the shifts, which the full-pool search
+      didn't have, add 2.4 under A (+0.8 to +4.0). The two gains are about additive: shifts +1.9, A alone +2.8 (+0.8 to +4.7), both +5.2
+      (+3.1 to +7.2) over the first pass.
+    - **The shortlist costs nothing:** A on the best 200 and A on every candidate pick the same gene for every query (+0.0, +0.0 to +0.0). A
+      homolog is among the first pass's best 50 for 91.9% of the queries that have one, best 100 for 93.5% and best 200 for 95.3%; today's top-1 is
+      one for 71.4%.
+    - By length, shifted → shifted + A: 50–99 aa 76.7 → 76.7; 100–166 73.9 → 76.1; 167–332 67.6 → 71.3; 333–499 75.7 → 78.0; 500+ 75.6 → 81.8. None
+      is negative.
+    - *Checks, which void the run:* the library's unshifted score equals the first pass for every rescored gene; the harness's recurrence
+      equals the library's shifted score on each query's best gene (1e-9); the L41 int8 and double-score arms equal FamilyEvolution's per-query
+      outcomes (0 of 1,280 differ).
+  - **Limits:** A, its shrink and the choice among eight arms were made on these two sets, so +3.3 is not a clean estimate; the unseen set
+    decides, and confirm64c is spent on it. confirm64b alone gains +1.7 (−0.5 to +4.0). The query was scored in double, which the build can do
+    since the job holds the protein. Not measured: the time of the stage, its protein null (the shifted score's is version 8, 108 min on 6
+    threads), and the gain at catalogue scale.
+  - **Step 2, on a set nothing has seen: the pipeline arm gains +2.2 (+0.2 to +4.1), and the rule passes by little.** (`FamilyFitThirdSet`
+    11 min, `FamilyShifted` with `FAMILY_FIT` and `FAMILY_ALL_QUERIES` 39 min, `FamilyShiftedReport` with `FAMILY_REPORT`; no CSV kept.)
+    `data/genomes/confirm64d` was downloaded for it (seed 20261230, 64 genomes of 64 genera that no earlier set has: 50 bacteria, 10 archaea,
+    2 fungi, 2 plants; 314,650 CDS before the 50 aa cut) and is judged once. Fixed before the run: the metric refitted on the training
+    halves of confirm64, 64b and 64c (18,370 window differences: 6,163 + 6,475 + 5,732), shrink 0.1, nothing else tried; the queries from
+    all 64 genomes, since nothing is fitted on them (1,280 queries, 869 with a homolog); the card's rule, ≥ +2.0 points with the CI above 0
+    and exact loss ≤ 0.5. Checks that void the run held: the library's unshifted score equals the first pass and the recurrence equals the
+    library's shifted score (0 of 1,280 differ on each), and confirm64c's 41 mean squared differences lay within 0.3 of the other two sets'.
+
+    | | Homolog top-1 | vs the shifted score | Exact top-1 |
+    |---|---|---|---|
+    | Today's first pass (L41 int8) | 73.2% | −3.1 (−5.2 to −1.1) | 98.91% |
+    | Shifted score on the best 200 (the platform's) | 76.3% | — | 98.91% |
+    | **Shifted score under A on the best 200** | **78.5%** | **+2.2 (+0.2 to +4.1)** | 98.83% (−0.1, −0.2 to +0.0) |
+    | A without shifts on the best 200 | 75.9% | −0.3 (−2.5 to +1.8) | 98.91% |
+    | A on the decoded windows, every candidate | 75.9% | −0.3 (−2.5 to +1.8) | 98.91% |
+    | A in double, every candidate | 77.1% | +0.8 (−1.4 to +2.9) | 98.83% |
+    | Today in double, every candidate | 73.4% | −2.9 (−5.3 to −0.6) | 98.91% |
+
+    - **The rule passes: +2.2 against the bar of +2.0, and the CI starts at +0.2.** That is less than the +3.3 on the sets A was chosen on, as
+      the limits above warned; the metric alone over every candidate (A in double against today in double) fell from +4.8 to +3.7 (+1.8 to
+      +5.4) too. Over today's first pass the whole pipeline gains +5.3 (+3.1 to +7.6): the shifted score +3.1 (+1.1 to +5.2), the metric +2.2.
+    - **Where it comes from:** the shifts under A add +2.5 (+0.6 to +4.4); A alone on the stored windows does not beat the shifted score (−0.3).
+      Decoding the stored levels costs A 1.2 points (−2.3 to +0.0). The shortlist costs 0.0 again: a homolog is among the first pass's best
+      50 for 92.8% of the queries that have one, best 100 for 94.4% and best 200 for 96.0%, and today's top-1 is one for 73.2%. The int8
+      layer lost 0.2 to double here (it lost 1.5 on confirm64c).
+    - By length, shifted → shifted + A: 50–99 aa 83.8 → 87.5 (80 queries); 100–166 78.0 → 77.4 (159); 167–332 73.1 → 76.4 (212);
+      333–499 75.8 → 74.9 (227); 500+ 75.9 → 82.2 (191). Two middle bands lost 0.6 and 0.9 points, on 159 and 227 queries; whether that is
+      noise is not known. The gain is largest at 500+ aa (+6.3).
+  - **Limits:** one set of 64 genomes, and the interval's floor is near zero. Not measured: the time of the stage, its protein null
+    (version 9), and the gain at catalogue scale (a pool of 58,000 records, not 64 genomes). The per-query file of the run was overwritten by
+    the report (the same file name, fixed afterwards), so the numbers above are the report's, from its log and `ProteinFamilyShifted_report_confirm64d.csv`;
+    rerunning `FamilyShifted` for confirm64d (39 min) restores it.
     *Corrected 2026-12-30: this check is weaker than it reads.* The search window was 18–40 nt, so the rule that the median fall in 18–40
     could not fail, and a uniformly random pick there gives 23/29/35. The seed was `YNYURAY` with the A weighted highest, so the consensus
     partly returns the seed.
