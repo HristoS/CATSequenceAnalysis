@@ -114,23 +114,26 @@ namespace SequencePlatform.Ingest
                 string.Join(" + ", GeneProfiles.Tables.Select(t =>
                     $"(select count(*) from (select bucket < lag(bucket) over (order by ctid) as back from {t}) x where back)")).Insert(0, "select ")),
                 [["cluster-genes"]], false));
+            // The nulls read public records only, so an upload's rows owe nothing. Ends in a where clause on t's columns.
+            static string PublicRows(string table) =>
+                $"{table} t join sequence_record r on r.id = t.sequence_id join sequence_source s on s.id = r.source_id where s.owner_id is null";
             list.Add(new Step("protein-null", "gene layers newer than the protein null", () => CountAsync(
                 "select case when (select count(*) from protein_score_null where method_version = $1) < $2 " +
-                "  then (select count(*) from protein_kmer where status = $3) " +
-                "  else (select count(*) from protein_kmer where status = $3 " +
-                "    and checked_at > (select min(built_at) from protein_score_null where method_version = $1)) end",
+                $"  then (select count(*) from {PublicRows("protein_kmer")} and t.status = $3) " +
+                $"  else (select count(*) from {PublicRows("protein_kmer")} and t.status = $3 " +
+                "    and t.checked_at > (select min(built_at) from protein_score_null where method_version = $1)) end",
                 ProteinScoreNull.MethodVersion, (long)GeneProfiles.MaxBucket + 1, ProteinKmers.Done),
                 [WithContact("build-protein-null")], false));
             // The residue layer's two nulls (method version 7, and 8 for the shifted scores its searches report), owed once residue rows exist:
             // all of them while one isn't built, then the records whose gene layer or residue pass is newer than it.
             Step ResidueNull(string name, string unit, bool shifted, params string[] command) => new(name, unit, () => CountAsync(
-                $"select case when not exists (select 1 from {GeneProfiles.ResidueTable}) then 0 " +
+                $"select case when not exists (select 1 from {PublicRows(GeneProfiles.ResidueTable)}) then 0 " +
                 "  when (select count(*) from protein_score_null where method_version = $1) < $2 " +
-                $"  then (select count(*) from {GeneProfiles.ResidueTable} where bucket = 0) " +
-                "  else (select count(*) from protein_kmer where status = $3 " +
-                "    and checked_at > (select min(built_at) from protein_score_null where method_version = $1)) " +
-                "  + (select count(*) from gene_residue_pass where status = $4 " +
-                "    and checked_at > (select min(built_at) from protein_score_null where method_version = $1)) end",
+                $"  then (select count(*) from {PublicRows(GeneProfiles.ResidueTable)} and t.bucket = 0) " +
+                $"  else (select count(*) from {PublicRows("protein_kmer")} and t.status = $3 " +
+                "    and t.checked_at > (select min(built_at) from protein_score_null where method_version = $1)) " +
+                $"  + (select count(*) from {PublicRows("gene_residue_pass")} and t.status = $4 " +
+                "    and t.checked_at > (select min(built_at) from protein_score_null where method_version = $1)) end",
                 ProteinScoreNull.MethodVersionOf(GeneLayer.Residue, shifted), (long)GeneProfiles.MaxBucket + 1, ProteinKmers.Done, GeneResiduePass.Done),
                 [WithContact(command)], false);
             list.Add(ResidueNull("protein-null-residue", "residue gene layers newer than their protein null", false, "build-protein-null", "--layer", "residue"));

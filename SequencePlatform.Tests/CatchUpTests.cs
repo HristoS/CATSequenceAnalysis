@@ -121,6 +121,59 @@ namespace SequencePlatform.Tests
             Assert.That(check, Does.Contain("genes from relatives:").And.Contain("unannotated eukaryotes owed"), "check tells what is owed without it being a step");
         }
 
+        // Its own database: the counts are over the whole catalogue, and the nulls are made up.
+        [Test]
+        public async Task AnUploadOwesNoProteinNull()
+        {
+            await using var database = await ThrowawayDatabase.Separate.CreateAsync();
+            var catchUp = new CatchUp(database.DataSource, new CatchUpOptions(null, 1, null, false, true, [], false), noProdigal);
+            string[] steps = ["protein-null", "protein-null-residue", "protein-null-shifted"];
+            async Task<long[]> NullsOwedAsync()
+            {
+                var owed = (await catchUp.CountAllAsync()).ToDictionary(c => c.Name, c => c.Owed);
+                return steps.Select(s => owed[s]).ToArray();
+            }
+            async Task AddGenesAsync(long id)
+            {
+                await using var connection = await database.DataSource.OpenConnectionAsync();
+                await using var transaction = await connection.BeginTransactionAsync();
+                foreach (var k in ProteinKmers.Ks) await ProteinKmers.WriteAsync(connection, transaction, id, k, ProteinKmers.Done, 0, new int[(int)Math.Pow(AminoAcidKmers.Alphabet.Length, k)]);
+                await GeneResiduePass.WriteAsync(connection, transaction, id, GeneResiduePass.Done, null);
+                await using (var command = new Npgsql.NpgsqlCommand(
+                    "insert into gene_profile_residue (sequence_id, bucket, format_version, gene_count, window_count, payload, byte_size, sha256) " +
+                    "values ($1, 0, 7, 0, 0, '\\x00', 1, '\\x00')", connection, transaction))
+                {
+                    command.Parameters.AddWithValue(id);
+                    await command.ExecuteNonQueryAsync();
+                }
+                await transaction.CommitAsync();
+            }
+
+            var (owner, _) = await Users.CreateAsync(database.DataSource, "uploader");
+            var upload = await ThrowawayDatabase.InsertUploadAsync(owner.Id, "upload-before", 5_000, "bacterium", database.DataSource);
+            await AddGenesAsync(upload);
+            Assert.That(await NullsOwedAsync(), Is.All.EqualTo(0), "no null is built, and no public record to build one from");
+
+            await AddGenesAsync(await ThrowawayDatabase.InsertRecordAsync(GenomeIngestor.Provider, "before", 5_000, "bacterium", database.DataSource));
+            Assert.That(await NullsOwedAsync(), Is.EqualTo(new long[] { ProteinKmers.Ks.Count, 1, 1 }), "no null is built: the public record only");
+
+            string[] versions = [ProteinScoreNull.MethodVersion, ProteinScoreNull.MethodVersionOf(GeneLayer.Residue),
+                ProteinScoreNull.MethodVersionOf(GeneLayer.Residue, shifted: true)];
+            await using (var built = database.DataSource.CreateCommand(
+                "insert into protein_score_null (method_version, bucket, queries, pairs, exceed) " +
+                "select v, b, 1, 1, '{1,0}' from unnest($1) v, generate_series(0, $2) b"))
+            {
+                built.Parameters.AddWithValue(versions);
+                built.Parameters.AddWithValue(GeneProfiles.MaxBucket);
+                await built.ExecuteNonQueryAsync();
+            }
+            await AddGenesAsync(await ThrowawayDatabase.InsertUploadAsync(owner.Id, "upload-after", 5_000, "bacterium", database.DataSource));
+            Assert.That(await NullsOwedAsync(), Is.All.EqualTo(0), "an upload");
+
+            await AddGenesAsync(await ThrowawayDatabase.InsertRecordAsync(GenomeIngestor.Provider, "after", 5_000, "bacterium", database.DataSource));
+            Assert.That(await NullsOwedAsync(), Has.All.GreaterThan(0), "a public record");
+        }
+
         private static async Task<string> OutputAsync(Func<Task<int>> run)
         {
             var console = Console.Out;
