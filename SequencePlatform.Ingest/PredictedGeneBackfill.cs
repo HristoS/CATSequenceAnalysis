@@ -64,12 +64,12 @@ namespace SequencePlatform.Ingest
         /// them their own status; the layers written before it have none). Read the same here and in <see cref="StoredAsync"/>, or the pass
         /// would keep offering a genome it then does nothing for.
         /// </summary>
-        private const string owed =
-            "((exists (select 1 from protein_kmer p where p.sequence_id = r.id and p.k = 4 and p.status = 'no_cds') " +
+        private static readonly string owed =
+            $"((exists (select 1 from protein_kmer p where p.sequence_id = r.id and p.k = {ProteinKmers.Ks.Max()} and p.status = 'no_cds') " +
             "  and (r.kind = 'virus' or not exists (select 1 from sequence_record o join gene_name n on n.sequence_id = o.id " +
             "       where o.source_id = r.source_id and n.source <> 'predicted'))) " +
             " or (exists (select 1 from gene_name n where n.sequence_id = r.id and n.source = 'predicted') " +
-            "     and not exists (select 1 from protein_kmer p where p.sequence_id = r.id and p.k = 4 and p.status = 'predicted')))";
+            $"     and not exists (select 1 from protein_kmer p where p.sequence_id = r.id and p.k = {ProteinKmers.Ks.Max()} and p.status = 'predicted')))";
 
         /// <summary>What --again takes: a record whose layer our ORF rule read, finished or not.</summary>
         private const string ruleLayer = "exists (select 1 from gene_name n where n.sequence_id = r.id and n.finder = '" + GeneFinder.OrfRule + "')";
