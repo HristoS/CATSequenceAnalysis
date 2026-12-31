@@ -82,6 +82,11 @@ namespace SequencePlatform.Tests
             }
         }
 
+        [Test]
+        public void AnOptionDoesNotTakeTheNextFlagAsItsValue() =>
+            Assert.That(() => typeof(Ingest.CatchUp).Assembly.EntryPoint!.Invoke(null, [new[] { "profile", "--fasta", "--out", "x.zcwp" }]),
+                Throws.InnerException.InstanceOf<ArgumentException>().And.InnerException.Message.Contains("--fasta"));
+
         // Profile(path) against each record looked up by its own id, which is how it used to read a file.
         [TestCase("")]
         [TestCase(".gz")]

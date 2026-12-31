@@ -75,7 +75,8 @@ if (args.Length == 0)
 string? Option(string name)
 {
     var index = Array.IndexOf(args, name);
-    return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+    if (index < 0 || index + 1 >= args.Length) return null;
+    return args[index + 1].StartsWith("--", StringComparison.Ordinal) ? throw new ArgumentException($"{name} needs a value, not {args[index + 1]}.") : args[index + 1];
 }
 
 // Profiling a query needs no database, so it runs before the connection is opened.
