@@ -1362,10 +1362,12 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - *Limits:* a query much longer than a gene would need a shift far beyond ±50 to reach the matching stretch, which this mechanism can't do;
     and archaea lost 1.6 points on 62 queries.
 - **A metric learned from how homologs differ gains +4.9 points of homolog top-1 over the Euclidean score on the sets it was chosen on; applied
-  to the best 200 genes after the shifted score it gains +3.3 there and +2.2 (+0.2 to +4.1) on an unseen set** (2026-12-30,
+  to the best 200 genes after the shifted score it gains +3.3 there, +2.2 (+0.2 to +4.1) on an unseen 64-genome set and +0.9 (−0.1 to +1.9) of
+  genus-removed family top-1 over the whole catalogue, where the rule parks it** (2026-12-30 and 2026-12-31,
   `ProteinMomentCreditBenchmark.FamilyEvolution`, `.FamilyConfirmation` and
-  `.FamilyShifted`, about 40 min a set each; no CSV kept, the outputs are in `SequenceAnaliseTests/bin/Debug/net10.0/`). The author asked
-  whether how related genes evolve can be learned and used. Nothing is built; the card is under Open work, Genes, of the plan.
+  `.FamilyShifted`, about 40 min a set each, and `scripts/platform-checks/metric_catalogue_check.cs`; no CSV kept, the outputs are in
+  `SequenceAnaliseTests/bin/Debug/net10.0/`). The author asked
+  whether how related genes evolve can be learned and used. Nothing is built and the line is parked (step 3 below; the plan's Closed lines).
   - **The metric (A).** The second moment of the whitened window differences between a query and its alignment-keyed homologs (41 × 41, 12,638
     differences from the training halves of confirm64 and confirm64b, off-diagonal scaled by 0.9: "shrink 0.1"). The score is today's
     `1 − mean root of a window's squared distance`, taken under its inverse; the same as one linear map per window, y = L⁻¹x, then today's
@@ -1446,6 +1448,147 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     (version 9), and the gain at catalogue scale (a pool of 58,000 records, not 64 genomes). The per-query file of the run was overwritten by
     the report (the same file name, fixed afterwards), so the numbers above are the report's, from its log and `ProteinFamilyShifted_report_confirm64d.csv`;
     rerunning `FamilyShifted` for confirm64d (39 min) restores it.
+  - **Step 3, at catalogue scale: the stage gains +0.9 (−0.1 to +1.9) of genus-removed family top-1, under the bar of +2.0, and the rule parks
+    the line.** (`scripts/platform-checks/metric_catalogue_check.cs`: 10 min to draw, 46 min to run; no CSV kept.) The author asked for the
+    catalogue-scale check of the card. The 301 stored `protein-homolog` queries keep only their axes and 157 have a PGfam, too few for a +2
+    effect (the L41 check's 161 queries gave a half-width of 2.9 on a +3.8), so the script draws its own: whole BV-BRC proteins of 90 bacteria and
+    10 archaea (genomes in md5 order, so the first are `residue_catalogue_check.cs`'s), up to 5 per length band from each, only genes with a PGfam:
+    **2,401 queries from 100 genomes** (448 / 476 / 484 / 496 / 497 by band), kept with their proteins, never DNA, in
+    `data/genomes/catalogue_queries/queries.tsv` (git-ignored). Each query is the platform's own search on the residue layer: all 1,027,925 rows
+    scored in one pass, the best 200 kept with their windows (as `ProteinSearch` keeps them) and rescored with the shifted score at its settings,
+    then again with the same shifts under A (the three corpora's second moments, shrink 0.1, nothing refitted). Tiers: own gene kept, species
+    removed, genus removed. Fixed before the first run (a 40-query smoke test ran first and changed nothing): genus-removed family top-1 over the
+    reachable queries, shifted + A against shifted, paired, 95% interval from resampling the query genomes (10,000); a pass is ≥ +2.0 with the
+    interval above 0 and right gene first, own gene kept, losing ≤ 0.5; a verdict only with ≥ 1,000 reachable queries from ≥ 80 genomes. It is
+    powered (1,953 reachable queries from 93 genomes). Checks that void the run all held: the distance scale is the benchmark's 1.0828; the
+    library's unshifted score equals the first pass and the recurrence equals the library's shifted score for every query;
+    `ProteinSearch.SearchAsync` returns the same best gene, score and candidate count as the first-pass and shifted arms for 10 queries (2 per
+    band, both modes); the own gene is among the first pass's best 200 for 99.3%.
+
+    | Genus removed, 1,953 reachable queries | Family top-1 | Paired difference |
+    |---|---|---|
+    | First pass (residue layer, no shifts) | 83.9% | — |
+    | Shifted score on the best 200 (the platform's) | 85.0% | +1.1 (+0.1 to +2.3) over the first pass |
+    | **Shifted score under A on the best 200** | **85.9%** | **+0.9 (−0.1 to +1.9)** over the shifted score |
+    | A without shifts on the best 200 | 84.7% | |
+
+    - **Parked.** +0.9 is under the bar and the interval reaches 0. It is the fourth estimate and each is smaller than the one before: +4.9 and
+      +3.3 on the sets A was chosen on, +2.2 on an unseen 64-genome set, +0.9 here. With species removed the same arms give 92.0 / 92.6 / 92.9%
+      (+0.3, −0.3 to +0.9). The stage's time would not have stopped it: median over 40 queries, one at a time, the platform's rescoring 15.5 ms,
+      the metric's stage 7.3 ms when it shares that recut of the query and 22.0 ms with its own (the card's clause: at most 100 ms added). Taken
+      on a shared machine, so upper bounds: the smoke run on the same code measured the platform's rescoring at 26.0 ms.
+    - **The second clause also fails as written, and is not read as a loss.** Right gene first with the own gene kept is 92.5 / 91.3 / 87.3% for
+      the first pass, shifted and shifted + A: −4.0 (−5.4 to −2.6) against shifted, rule ≤ 0.5. At catalogue scale that counts another copy of the
+      family (the same protein in another strain, a paralog) outscoring the own gene as a miss, and right family first moves the other way, 99.8 /
+      98.6 / 99.6% (+1.0, +0.6 to +1.5). `residue_catalogue_check.cs` gated on right family first for that reason. The clause was carried over from
+      the 64-genome steps, where no other strain's copy is in the pool: a flaw of the rule as written. The verdict doesn't rest on it, since the
+      primary bar fails alone. Whether the outscoring genes are identical copies was not measured (that script's stand-ins were not computed).
+    - **Where the +0.9 comes from.** Only the 50–99 aa band gains clearly, +2.8 (+0.4 to +5.4) on 284 queries; from 100 aa the stage adds +0.6
+      (−0.4 to +1.7) on 1,669. By band, A against shifted: +2.8, +0.3, −0.2, +1.6, +0.7; archaea +1.5 (−1.9 to +5.5), bacteria +0.9 (−0.1 to +1.9).
+      The 50–99 band is where the shifted score itself goes wrong, next.
+    - **The shifted score loses the right family for proteins of 50–99 aa** (a finding about the stage the platform runs locally, not about A).
+      With the exact gene in the catalogue, right family first is 99.6% on the first pass and 93.1% with shifts (−6.5, −8.9 to −4.2; 448 queries),
+      and genus-removed family top-1 falls 77.1 → 74.3% (−2.8, −7.1 to +1.5); A restores both (99.1%, 77.1%). No other band loses; 100–166 aa has
+      99.6% in both. Checked on the platform's own code: for 5 queries of 51–57 aa, taken from the 27 in this band whose own gene is first on the
+      first pass, outscored under shifts and first again under A, `ProteinSearch.SearchAsync` put only genes without a PGfam in its top 3 under
+      shifts, scoring −0.43 to −0.55 for four of the queries and −1.06 to −1.42 for the fifth, against the own gene's −1.1 to −3.5 on the first pass.
+      The same few genes recur: record 40061 (*Aeromonas taiwanensis*) is in the top 3 of all five, record 28871 (*Romboutsia* sp.) of four, record
+      9754 (*Pseudescherichia vulneris*) of two. Shifts are local only; the server has none.
+    - **Why: the winner reads empty windows (step 0 of the card, 2026-12-31, a read-only script, not kept).** For the 28 queries that lose and
+      could be joined (all 50–66 aa; the 29th matched two lines of the query file), the winner under shifts is a gene without a PGfam in 28 of 28.
+      Its unshifted score against the query is −9.2 to −11.5; the shifts move every window by about the range (+43 to +50 or −50 residues, all five
+      together) and lift it by +9.5 on average, to −0.4 to −2.4 and twice above 0. In the alignment it chose, 89.8% of each window reads from outside
+      the protein, against 0.0% for the own gene, which doesn't move (+0.00 from shifts); every winner has a window at least half empty, and for
+      most four of the five are 100% empty. An empty window is the same point for every query, so the same few family-less genes win for all of them.
+      Forbidding any window to read outside the protein sends the winner back to −8.9 to −10.8, and the own gene beats it in 28 of 28; so does limiting
+      the shifts to ±10 (winner −7.2 to −9.7) or to ±25 (−4.0 to −6.7). The library's recurrence reproduced its shifted score for all 56 genes. This
+      tests that one winner against the own gene, not whether another gene would win in its place, and is a diagnosis, not an evaluation of a fix.
+      **The defect is confined to the shortest proteins:** 24 of 67 queries of 50–59 aa (35.8%) lose their own gene to shifts, 5 of 75 at 60–66 aa
+      (6.7%), none of 112 at 67–79 aa and none of 193 at 80–99 aa. ±50 residues is as long as a 50–66 aa protein, so every window can be slid off it.
+      A strict ban on reading outside would also stop what shifts are for, a moved start (the first window then reads a few residues before the
+      protein): `WithItsLettersAQueryForgivesAMovedStart` shifts a 641 aa protein's windows 20 residues.
+    - **At catalogue scale the shifted score gains less than on the corpora:** +1.1 (+0.1 to +2.3) of genus-removed family top-1 over the first pass
+      (+3.1 on confirm64d, +4.4 on confirm64c), +1.8 (85.0 → 86.8%) from 100 aa up.
+    - **Step 1 of the short-protein card (2026-12-31, `scripts/platform-checks/short_protein_fix_check.cs`, 12 min; no CSV kept): three fixes restore the
+      right family, and the rule takes the simplest, no shifts under 100 aa.** The same drawn queries from 50 to 332 aa, without the 105 hypothetical proteins
+      (1,303 queries from 100 genomes, 414 / 441 / 448 by band). Each arm scores the best 200 of the first pass as `ProteinSearch.Rescore` does, with the
+      library's own recurrence and some shifts forbidden (with none forbidden it reproduced the library's shifted score for every gene): the first pass
+      alone, which is what "no shifts under 100 aa" gives; today's shifted score; shifted with no window entirely empty; shifted with at most half of a window
+      empty; and a ±10 control. The rule for choosing was fixed in the script's header before the run. Six replays through `ProteinSearch.SearchAsync` gave
+      the same best gene and score as the arms.
+
+      | 50–99 aa | Right family first, own gene kept (414) | Genus removed, family top-1 (252) |
+      |---|---|---|
+      | First pass, no shifts | 99.5% | 80.6% |
+      | Shifted, today | 93.0% (−6.5, −9.1 to −4.1) | 78.6% (−2.0, −6.4 to +2.5) |
+      | No window entirely empty | 99.5% | 82.5% (+2.0 against the first pass, −1.8 to +6.0) |
+      | At most half of a window empty | 99.5% | 83.7% (+3.2, 0.0 to +6.9) |
+      | ±10 (control) | 99.5% | 83.7% (+3.2, 0.0 to +6.9) |
+
+      - **The loss is large at 50–66 aa and absent from 67 aa.** At 50–66 aa (133 queries) right family first is 99.2% on the first pass and 78.9% with today's
+        shifts (−20.3, −27.6 to −13.5), and genus-removed family top-1 goes 85.1 → 71.6% (−13.4, −22.9 to −5.5; 67 queries). At 67–99 aa (281 queries) right family
+        first is 99.6% in every arm, and genus removed goes 78.9% (first pass), 81.1% (today's shifts), 82.7% (the three fixes: +3.8 against the first pass, −0.6 to
+        +8.7, and +1.6 over today's, 0.0 to +3.6; 185 queries).
+      - **From 100 aa nothing changes under any fix:** every query's outcome is the same as with today's shifts, which help there (genus removed 100–166 aa 84.0 →
+        85.5%, +1.5, −0.9 to +3.9; 167–332 aa 85.4 → 88.3%, +2.9, +0.8 to +5.2; 338 and 376 queries).
+      - **The rule's outcome.** Eligible: the first pass, no window entirely empty, and at most half empty (the ±10 control is never one). Chosen: the first pass,
+        no shifts under 100 aa, because neither of the others beats it at 67–99 aa with the interval above 0 (+3.8, −0.6 to +8.7). "Not entirely empty" is the weaker
+        rule: at 50–66 aa it leaves genus-removed family top-1 at 82.1% against 85.1%, so nearly empty windows still pay. "At most half" and the ±10 control give the
+        same result in every group and the best point estimates (genus removed, 50–99 aa: +3.2 over the first pass, and +5.2, +2.4 to +8.4, over today's); they keep
+        shifts for short proteins at the cost of rebuilding the short buckets of null version 8. The ±10 form is only a smaller range at the call site, since
+        `ShiftedGeneScore.Score` already takes one.
+      - *Limits:* chosen on the draw that showed the defect, so a fresh draw is the test (step 2); 185 queries at 67–99 aa cannot tell the first pass from the other
+        fixes; right gene first is confounded as before (other copies of the family); the family truth leaves out hypothetical proteins.
+    - **Step 2 of the short-protein card, on a fresh draw (2026-12-31, `short_protein_fix_check.cs`, 5 min; no CSV kept): the loss replicates, and the rule now keeps
+      the shifts, restricted.** 1,136 whole proteins of 50–99 aa from 100 genomes that share none with the first draw (`metric_catalogue_check.cs --draw --offset 100
+      --min-aa 50 --max-aa 99 --per-band 12`, 6 min; 1,033 bacterial and 103 archaeal; 321 at 50–66 aa and 815 at 67–99 aa; no hypothetical proteins, which `--draw` now leaves
+      out), the same rule, unchanged since step 1. Three `ProteinSearch.SearchAsync` replays matched the arms.
+
+      | 50–99 aa, fresh draw | Own gene kept, right family first (1,136) | Genus removed, family top-1 (713) | 67–99 aa alone, genus removed (561) |
+      |---|---|---|---|
+      | First pass, no shifts | 99.9% | 80.8% | 82.2% |
+      | Shifted, today | 94.2% (−5.7, −7.0 to −4.5) | 79.1% (−1.7, −3.8 to +0.4) | 83.1% (+0.9, −1.3 to +3.0) |
+      | No window entirely empty | 99.9% | 82.2% (+1.4, −0.4 to +3.2) | 84.3% (+2.1, +0.3 to +4.0) |
+      | At most half of a window empty | 99.9% | 83.0% (+2.2, +0.5 to +4.0) | 84.3% (+2.1, +0.3 to +4.0) |
+      | ±10 (control) | 99.9% | 83.0% (+2.2, +0.5 to +4.0) | 84.3% (+2.1, +0.3 to +4.0) |
+
+      (Differences are against the first pass.)
+      - **The loss replicates.** At 50–66 aa (321 queries) right family first is 100.0% on the first pass and 79.8% with today's shifts (−20.2, −24.6 to −16.1), against −20.3
+        in step 1; genus removed 75.7 → 64.5% (−11.2, −17.0 to −5.8; 152 queries). At 67–99 aa the own gene is first in 99.9% under every arm.
+      - **Every fix restores it, and the interval is clear of the card's bar:** over today's shifts right family first gains +5.7 (+4.5 to +7.0) at 50–99 aa, and right gene first
+        93.9% on the first pass, 88.3% today, 93.8% under the fixes.
+      - **The shifts pay at 67–99 aa when they are restricted.** Both empty-window rules beat the first pass there by +2.1 (+0.3 to +4.0) of genus-removed family top-1 (step 1:
+        +3.8, −0.6 to +8.7, on 185 queries) and today's unrestricted shifts by +1.2 (+0.4 to +2.2), so the rule's condition for keeping them (≥ +1.0 with the interval above 0)
+        is met, and the first pass, step 1's choice, is not chosen. At 50–66 aa "at most half empty" and ±10 give 78.3% against the first pass's 75.7% (+2.6, −1.4 to +6.8); "not
+        entirely empty" gives 74.3%, so it is the weaker form. **"At most half empty" and ±10 are the same result in every group on both draws;** the script's printed pick, "no window
+        entirely empty", is only the first of a tie at 67–99 aa and is worse than the other two at 50–66 aa. Species removed, 50–99 aa: first pass 89.1%, today's 85.6%
+        (−3.5, −5.1 to −1.9), "at most half" and ±10 89.7% (+4.1, +3.0 to +5.3 over today's).
+      - **The card's stop criteria:** (1) the loss reproduces (−20.2, interval wholly below 0); (2) the best fix gains +5.7 (+4.5 to +7.0) of right family first over today's, ends 0.0
+        from the first pass, and leaves genus removed +2.2 above it; (3) searches of 100 aa or more were measured only in step 1, where no fix changed any outcome. None triggers.
+      - *Limits:* the choice between the first pass and a restricted range was made on this draw's 67–99 aa queries, with step 1's the same direction but not alone significant; there is no
+        third draw. The range is measured only as ±10 for proteins under 100 aa (and, in step 1, as a control on 100–332 aa, where it changed no outcome); other lengths and the
+        fungi, whose moved starts are larger, were not measured, and a range of ±10 would not suit them.
+      - **Built the same day (the author's go-ahead; not committed):** `ShiftedGeneScore.RangeFor` gives ±10 for a protein under 100 aa, used by `ProteinSearch.Rescore` and the shifted
+        null's builder, with one new test (`AProteinUnderAHundredResiduesSlidesItsWindowsOnlyTenResidues`). Null version 8 was rebuilt in full (`build-protein-null --layer residue
+        --shifted`, 26 buckets in 82.3 min, under load): the same 780 queries and pairs per bucket as before; buckets 1–8 changed (929 to 1,414 of 2,001 cells each), bucket 0 and
+        buckets 9–25 are cell for cell identical to the old rows. `SequencePlatform.Tests` 315 passed.
+        **Rerun after the build (2026-12-31, the same 1,136 fresh queries, 8 min under load):** no void check fired, so for every shortlisted gene of every query the library's
+        short-range score equals the ±10 arm to 1e-9 (the check added to `short_protein_fix_check.cs`), and 12 of 12 `ProteinSearch.SearchAsync` replays, first pass and shifted,
+        returned the arms' best gene and score. Every table figure above is unchanged, which is expected, since the arms are the same code: the finished search now gives the
+        ±10 row (50–99 aa right family first 99.9%, genus removed 83.0%, +2.2, +0.5 to +4.0 over the first pass). Not measured: whether the impostor hits carried a significant E, and
+        the p and E of the rebuilt null against them.
+  - **A flaw in the truth, found afterwards: PGF_08225224 is "hypothetical protein".** It holds 186 of the 2,401 queries (7.7%, 75 genomes, 51 to
+    1,433 aa), so for those "right family first" only asks for some hypothetical protein, which is no homology at all. BV-BRC's own family table
+    names it (one public API request). Without it (1,773 reachable genus-removed queries, 93 genomes): first pass 86.6%, shifted 87.5%, shifted + A
+    88.1%, **A against shifted +0.6 (−0.3 to +1.5)**, and +0.6 (−0.2 to +1.5) without any family shared by five or more queries; the 180 queries
+    of that family alone gave +4.4 (−0.5 to +9.4), which is what lifted the headline from +0.6 to +0.9. From 100 aa up A adds +0.1 (−0.8 to +1.1)
+    and the shifted score +1.4; at 50–99 aa A adds +3.2 (+0.4 to +6.2) and the shifted score −2.0. The verdict and the rule's outcome are the same;
+    the +0.9 above is the pre-registered figure and is a little optimistic. The earlier PGfam-based catalogue checks (L41's, the `protein-homolog`
+    experiment's, and any "right family first" figure) count this family too, which nobody has recomputed.
+  - **Limits of step 3:** one draw, of bacteria and archaea (viruses, plasmids and eukaryotes have few PGfams), and a PGfam says which family,
+    not how near, and for a hypothetical protein nothing at all (above). A and the shifted score's settings were fitted on other data. The first
+    pass's 83.9% is not comparable with the 77.4% of the L41 check, whose 161 queries came from 13 genomes including plasmids and viruses. Anything
+    chosen on these queries needs a fresh draw. The summary and per-query outputs were scratch files and are not kept.
 - **The branch point and the polypyrimidine tract are real in the sequence and add nothing to the model: the composition around them already
   carried it** (2026-12-23, `splice_join_check.cs --branch`, 5 min on *Podospora*; no CSV kept). The author asked to work through the five
   signals that mark an intron. Two were already modelled (the 5′ and 3′ site PWMs) and the enhancers are out of reach, so this adds the

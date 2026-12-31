@@ -132,7 +132,7 @@ namespace SequencePlatform.Core
                     {
                         var stored = windows.AsSpan(genes[g].FirstWindow * ZCurveResidueProfile.QueryStride, genes[g].WindowCount * ZCurveResidueProfile.QueryStride);
                         scorer!.Measure(atShifts[q], stored, ShiftedGeneScore.CommonWindows(atShifts[q][ShiftedGeneScore.Range], stored));
-                        return scorer.Score();
+                        return scorer.Score(ShiftedGeneScore.PerResidue, ShiftedGeneScore.StartCost, ShiftedGeneScore.RangeFor(queries[q].Query.LengthAa));
                     }
                     for (int q = 0; q < queries.Count; q++)
                     {

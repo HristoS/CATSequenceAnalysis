@@ -46,8 +46,12 @@ using SequencePlatform.Core;
 //
 // Run from the repo root with SEQUENCE_PLATFORM_DB set (never printed):
 //   dotnet run -c Release scripts/platform-checks/metric_catalogue_check.cs -- --draw data/genomes/catalogue_queries/queries.tsv [--bacteria 90] [--archaea 10] [--force]
+//     [--offset n] [--per-band n] [--min-aa n] [--max-aa n] [--keep-hypothetical] [--list]: since step 1 of the short-protein card, a second draw can skip the
+//     first n genomes of each kind (so it shares none), keep only a length range, change the quota per band and leave out the genes of PGF_08225224, BV-BRC's
+//     "hypothetical protein" family, which holds 7.7% of the first draw's queries and is no homology class (--keep-hypothetical keeps them; the first draw did).
+//     --list prints the genomes it would take, with no network, and writes nothing.
 //   dotnet run -c Release scripts/platform-checks/metric_catalogue_check.cs -- --run data/genomes/catalogue_queries/queries.tsv <moment.csv,...> [output.csv] [--limit n] [--searches n] [--no-time]
-const int seed = 20261105, perBand = 5, resamples = 10_000, shortlist = ShiftedGeneScore.RescoreTop, maxShift = ShiftedGeneScore.Range;
+const int seed = 20261105, resamples = 10_000, shortlist = ShiftedGeneScore.RescoreTop, maxShift = ShiftedGeneScore.Range, hypotheticalFamily = 8225224;
 const int width = ZCurveResidueProfile.FeatureCount, stride = ZCurveResidueProfile.QueryStride, shifts = 2 * maxShift + 1;
 const int genomesNeeded = 80, reachableNeeded = 1_000, timedQueries = 40;
 const double shrink = 0.1, distanceScale = 1.0828, gainNeeded = 2.0, exactLossAllowed = 0.5;
@@ -63,7 +67,8 @@ string Option(string name, string fallback)
 
 if (args.Length < 2 || args[0] is not ("--draw" or "--run") || (args[0] == "--run" && args.Length < 3))
 {
-    Console.WriteLine("usage: --draw <queries.tsv> [--bacteria n] [--archaea n] [--force] | --run <queries.tsv> <moment.csv,...> [output.csv] [--limit n] [--searches n] [--no-time]");
+    Console.WriteLine("usage: --draw <queries.tsv> [--bacteria n] [--archaea n] [--offset n] [--per-band n] [--min-aa n] [--max-aa n] [--keep-hypothetical] [--list] [--force] | " +
+        "--run <queries.tsv> <moment.csv,...> [output.csv] [--limit n] [--searches n] [--no-time]");
     return 1;
 }
 await using var dataSource = NpgsqlDataSource.Create(ConnectionString.Resolve());
@@ -71,13 +76,17 @@ await using var dataSource = NpgsqlDataSource.Create(ConnectionString.Resolve())
 if (args[0] == "--draw")
 {
     string target = args[1];
-    if (File.Exists(target) && !args.Contains("--force"))
+    bool list = args.Contains("--list");
+    if (!list && File.Exists(target) && !args.Contains("--force"))
     {
         Console.WriteLine($"{target} exists: the queries stay as drawn; --force draws them again.");
         return 1;
     }
     var counts = new[] { ("bacterium", int.Parse(Option("--bacteria", "90"))), ("archaeon", int.Parse(Option("--archaea", "10"))) };
-    File.WriteAllText(target, "");
+    int offset = int.Parse(Option("--offset", "0")), perBand = int.Parse(Option("--per-band", "5"));
+    int minAa = int.Parse(Option("--min-aa", ZCurveGeneProfile.MinResidues.ToString(CultureInfo.InvariantCulture))), maxAa = int.Parse(Option("--max-aa", "100000"));
+    bool keepHypothetical = args.Contains("--keep-hypothetical");
+    if (!list) File.WriteAllText(target, "");
     using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
     http.DefaultRequestHeaders.UserAgent.ParseAdd("CATSequenceAnalysis-platform-check/1.0");
     http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
@@ -113,15 +122,21 @@ if (args[0] == "--draw")
             "where r.kind = $1 and s.provider = 'BV-BRC' and s.owner_id is null and s.accession in (" +
             "  select s2.accession from sequence_source s2 join sequence_record r2 on r2.source_id = s2.id " +
             $"  join {residueTable} g on g.sequence_id = r2.id and g.bucket = 0 " +
-            "  where r2.kind = $1 and s2.provider = 'BV-BRC' and s2.owner_id is null group by s2.accession order by md5(s2.accession || $2) limit $3) and exists (" +
+            "  where r2.kind = $1 and s2.provider = 'BV-BRC' and s2.owner_id is null group by s2.accession order by md5(s2.accession || $2) limit $3 offset $4) and exists (" +
             $"  select 1 from {residueTable} g where g.sequence_id = r.id)"))
         {
             command.Parameters.AddWithValue(kind);
             command.Parameters.AddWithValue(seed.ToString(CultureInfo.InvariantCulture));
             command.Parameters.AddWithValue(count);
+            command.Parameters.AddWithValue(offset);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
                 samples.Add((reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+        }
+        if (list)
+        {
+            foreach (var accession in samples.Select(s => s.Genome).Distinct()) Console.WriteLine($"{kind}\t{accession}");
+            continue;
         }
 
         foreach (var genome in samples.GroupBy(s => s.Genome))
@@ -130,7 +145,7 @@ if (args[0] == "--draw")
             {
                 var records = genome.ToDictionary(s => s.Record);
                 var features = await GetAsync($"https://www.bv-brc.org/api/genome_feature/?and(eq(genome_id,{genome.Key}),eq(feature_type,CDS)," +
-                    $"eq(annotation,PATRIC),ge(aa_length,{ZCurveGeneProfile.MinResidues}))&select(accession,start,end,strand,aa_length,aa_sequence_md5)&sort(+feature_id)&limit(25000)");
+                    $"eq(annotation,PATRIC),ge(aa_length,{minAa}),le(aa_length,{maxAa}))&select(accession,start,end,strand,aa_length,aa_sequence_md5)&sort(+feature_id)&limit(25000)");
                 var picker = new Random(seed);
                 var picked = features.EnumerateArray()
                     .Where(f => f.TryGetProperty("aa_sequence_md5", out _) && records.ContainsKey(f.GetProperty("accession").GetString()!))
@@ -150,7 +165,7 @@ if (args[0] == "--draw")
                     var record = records[feature.GetProperty("accession").GetString()!];
                     if (!proteins.TryGetValue(feature.GetProperty("aa_sequence_md5").GetString()!, out var protein) || protein.TrimEnd('*').Contains('*')) continue;
                     protein = protein.TrimEnd('*');
-                    if (protein.Length < ZCurveGeneProfile.MinResidues) continue;
+                    if (protein.Length < minAa || protein.Length > maxAa) continue;
                     int band = BandOf(protein.Length);
                     if (taken[band] == perBand) continue;
                     if (!profiles.TryGetValue(record.Id, out var profile))
@@ -158,7 +173,7 @@ if (args[0] == "--draw")
                     int start = feature.GetProperty("start").GetInt32() - 1, end = feature.GetProperty("end").GetInt32();
                     bool reverse = feature.GetProperty("strand").GetString() == "-";
                     int gene = profile is null ? -1 : IndexOf(profile.Genes, start, end, reverse);
-                    if (gene < 0 || profile!.Genes[gene].Family == ZCurveGeneProfile.NoFamily) continue;
+                    if (gene < 0 || profile!.Genes[gene].Family == ZCurveGeneProfile.NoFamily || (!keepHypothetical && profile.Genes[gene].Family == hypotheticalFamily)) continue;
                     int geneticCode = record.Order is not null && mycoplasmaOrders.Contains(record.Order) ? ProteinQuery.MycoplasmaCode : ProteinQuery.StandardCode;
                     try
                     {
@@ -185,6 +200,7 @@ if (args[0] == "--draw")
             }
         }
     }
+    if (list) return 0;
     Console.WriteLine($"{drawn} proteins from {genomesDrawn} genomes ({string.Join(" / ", perBandDrawn)} by band), {refused} refused as queries, {failed} genomes left out; written to {target}.");
     return 0;
 }

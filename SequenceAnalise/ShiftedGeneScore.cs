@@ -34,6 +34,17 @@ namespace SequenceAnalyses
         public const int Range = 50;
         /// <summary>How many of today's best genes are scored again. A rescored gene can only rise, so the winner is always one of them.</summary>
         public const int RescoreTop = 200;
+        /// <summary>
+        /// Proteins under this many residues use <see cref="ShortRange"/>, not <see cref="Range"/>. At 50-66 residues a range of 50 can slide every window
+        /// off the protein, where it reads empty; an empty window is the same point for every query, so the same few genes without a family won for all of
+        /// them (right family first with the own gene kept 100.0% on the first pass, 79.8% shifted; results/README.md section 2, 2026-12-31).
+        /// </summary>
+        public const int ShortResidues = 100;
+        /// <summary>How far a window of a protein under <see cref="ShortResidues"/> may slide, in residues: the same results as allowing at most half an empty window, on two draws.</summary>
+        public const int ShortRange = 10;
+
+        /// <summary>The range a protein of <paramref name="residues"/> residues slides its windows: pass it to <see cref="Score(double, double, int, int[], int)"/>.</summary>
+        public static int RangeFor(int residues) => residues < ShortResidues ? ShortRange : Range;
 
         private const int stride = ZCurveResidueProfile.QueryStride;
 

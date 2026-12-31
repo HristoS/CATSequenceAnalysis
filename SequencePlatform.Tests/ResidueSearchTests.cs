@@ -27,9 +27,9 @@ namespace SequencePlatform.Tests
         }
 
         // A record of `genes`, each its own family, written as the gene passes write it: both layers.
-        private static async Task<(long Id, string[] Genes)> StoreAsync(string accession, int count, int seed, int family, string provider = provider)
+        private static async Task<(long Id, string[] Genes)> StoreAsync(string accession, int count, int seed, int family, string provider = provider, int shortCodons = 180)
         {
-            var genes = Enumerable.Range(0, count).Select(i => RandomGene(i % 2 == 0 ? 640 : 180, seed + i)).ToArray();
+            var genes = Enumerable.Range(0, count).Select(i => RandomGene(i % 2 == 0 ? 640 : shortCodons, seed + i)).ToArray();
             var flank = Generator.GetRandomDNA(200, seed);
             var dna = new StringBuilder(flank);
             var places = new List<PlacedCds>();
@@ -77,7 +77,39 @@ namespace SequencePlatform.Tests
             int common = ShiftedGeneScore.CommonWindows(atShifts[ShiftedGeneScore.Range], windows);
             var scorer = new ShiftedGeneScore(ShiftedGeneScore.Range, common);
             scorer.Measure(atShifts, windows, common);
-            return scorer.Score();
+            return scorer.Score(ShiftedGeneScore.PerResidue, ShiftedGeneScore.StartCost, ShiftedGeneScore.RangeFor(protein.Length));
+        }
+
+        [Test]
+        public async Task AProteinUnderAHundredResiduesSlidesItsWindowsOnlyTenResidues()
+        {
+            Assert.That((ShiftedGeneScore.RangeFor(50), ShiftedGeneScore.RangeFor(99), ShiftedGeneScore.RangeFor(100), ShiftedGeneScore.RangeFor(640)),
+                Is.EqualTo((ShiftedGeneScore.ShortRange, ShiftedGeneScore.ShortRange, ShiftedGeneScore.Range, ShiftedGeneScore.Range)));
+
+            const string own = "residue-short-range";
+            var (id, genes) = await StoreAsync("RS000050", 4, 470, 9_500, own, shortCodons: 60);
+            var stored = (await GeneProfiles.ReadResidueAsync(ThrowawayDatabase.DataSource, id))!;
+            var protein = ZCurveGeneProfile.Translate(genes[1]);
+            Assert.That(protein.Length, Is.InRange(ZCurveGeneProfile.MinResidues, 99));
+            var query = ProteinQuery.FromProtein(protein, layer: GeneLayer.Residue);
+            var result = await ProteinSearch.SearchAsync(ThrowawayDatabase.DataSource, query, new CatalogueFilter(Provider: own), protein: protein);
+
+            int gene = Enumerable.Range(0, stored.Genes.Count).Single(i => stored.Genes[i].Family == 9_501);
+            Assert.That(result.Hits[0].Family, Is.EqualTo(9_501));
+            Assert.That(result.Hits[0].Score, Is.EqualTo(ShiftedScore(protein, stored, gene)), "the search's score is the library's, at the short range");
+
+            // Every other stored gene of this length is scored at the short range too, so no window can have been slid off the protein for any of them.
+            var wide = ShiftedGeneScore.AtShifts(protein, ShiftedGeneScore.Range);
+            var scorer = new ShiftedGeneScore(ShiftedGeneScore.Range, query.WindowCount);
+            foreach (var hit in result.Hits)
+            {
+                int g = Enumerable.Range(0, stored.Genes.Count).Single(i => stored.Genes[i].Family == hit.Family);
+                var windows = ZCurveResidueProfile.QueryFromFeatures(stored.WindowsOf(g));
+                int common = ShiftedGeneScore.CommonWindows(wide[ShiftedGeneScore.Range], windows);
+                if (common == 0) continue;
+                scorer.Measure(wide, windows, common);
+                Assert.That(hit.Score, Is.LessThanOrEqualTo(scorer.Score() + 1e-12), "the short range can only lower a score");
+            }
         }
 
         [Test]

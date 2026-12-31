@@ -238,13 +238,14 @@ namespace SequencePlatform.Core
             var atShifts = ShiftedGeneScore.AtShifts(protein, ShiftedGeneScore.Range, CodeOf(query.GeneticCode));
             var scorer = new ShiftedGeneScore(ShiftedGeneScore.Range, query.WindowCount);
             var unshifted = atShifts[ShiftedGeneScore.Range];
+            int range = ShiftedGeneScore.RangeFor(query.LengthAa);
             for (int i = 0; i < Math.Min(shortlist.Count, ShiftedGeneScore.RescoreTop); i++)
             {
                 if (shortlist[i].Windows is not { } windows) continue;
                 int windowCount = ShiftedGeneScore.CommonWindows(unshifted, windows);
                 if (windowCount == 0) continue;
                 scorer.Measure(atShifts, windows, windowCount);
-                shortlist[i] = shortlist[i] with { Hit = shortlist[i].Hit with { Score = scorer.Score() } };
+                shortlist[i] = shortlist[i] with { Hit = shortlist[i].Hit with { Score = scorer.Score(ShiftedGeneScore.PerResidue, ShiftedGeneScore.StartCost, range) } };
             }
         }
 
