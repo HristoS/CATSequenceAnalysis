@@ -77,6 +77,22 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
+        public async Task ADamagedGzipBodyIsABadRequest()
+        {
+            var (_, alice) = await factory.NewClientAsync("alice");
+            var (dna, features) = GenBankText.Sample(5202);
+            var whole = GenBankText.Gzip(GenBankText.Write("GBU0002", "Damaged", dna, features));
+            var corrupted = (byte[])whole.Clone();
+            corrupted[corrupted.Length / 2] ^= 0xFF;
+
+            foreach (var (body, what) in new[] { (whole[..(whole.Length / 2)], "cut in half"), (corrupted, "one byte corrupted") })
+            {
+                var response = await alice.PostAsync("/api/sequences?kind=bacterium", GenBankBody(body));
+                Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.BadRequest), $"{what}: {await response.Content.ReadAsStringAsync()}");
+            }
+        }
+
+        [Test]
         public async Task AnUploadsGenesAreFoundOnlyByItsOwnersProteinSearch()
         {
             var (alice, aliceClient) = await factory.NewClientAsync("alice");

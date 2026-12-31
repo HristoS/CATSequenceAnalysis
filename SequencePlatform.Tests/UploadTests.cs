@@ -285,6 +285,24 @@ namespace SequencePlatform.Tests
         }
 
         [Test]
+        public async Task AFinderTheCallerAskedForThatFailsIsA503WithItsReason()
+        {
+            var tool = new TestGeneFinder("failing-tool", ["eukaryote"], failure: "The test finder exited with 3.");
+            var finders = new GeneFinders([.. GeneFinders.Default(new ProdigalRunner(["prodigal-not-installed"], Path.GetTempPath())).All, tool],
+                [new FinderRule(tool.Name)]);
+            using var added = ApiHost.Create(finders: finders);
+            var (alice, client) = await added.NewClientAsync("alice");
+
+            var response = await client.PostAsync("/api/sequences?kind=eukaryote&finder=failing-tool", Fasta($">e\n{Generator.GetRandomDNA(2_000, seed: 54)}\n"));
+
+            Assert.That((response.StatusCode, response.Content.Headers.ContentType!.MediaType), Is.EqualTo((HttpStatusCode.ServiceUnavailable, "application/problem+json")));
+            Assert.That((await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString(), Is.EqualTo("The test finder exited with 3."));
+            await using var count = ThrowawayDatabase.DataSource.CreateCommand("select count(*) from sequence_source where owner_id = $1");
+            count.Parameters.AddWithValue(alice.Id);
+            Assert.That((long)(await count.ExecuteScalarAsync())!, Is.Zero);
+        }
+
+        [Test]
         public async Task RejectedUploadsStoreNothing()
         {
             var (alice, client) = await factory.NewClientAsync("alice");

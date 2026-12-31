@@ -146,7 +146,7 @@ namespace SequencePlatform.Tests
     }
 
     /// <summary>A finder a test adds: the ORF rule under another name, for the kinds it is given.</summary>
-    internal sealed class TestGeneFinder(string name, string[] kinds, bool available = true) : IRecordGeneFinder
+    internal sealed class TestGeneFinder(string name, string[] kinds, bool available = true, string? failure = null) : IRecordGeneFinder
     {
         public string Name => name;
 
@@ -165,6 +165,7 @@ namespace SequencePlatform.Tests
         public string Description => "A finder a test added.";
 
         public Task<PredictedLayer[]> PredictAsync(IReadOnlyList<UnannotatedRecord> records, CancellationToken cancellationToken = default) =>
-            Task.FromResult(records.Select(r => new PredictedLayer(Name, GenePrediction.Layer(r.Sequence), Version: Version)).ToArray());
+            failure is null ? Task.FromResult(records.Select(r => new PredictedLayer(Name, GenePrediction.Layer(r.Sequence), Version: Version)).ToArray())
+                : throw new ProdigalException(failure);
     }
 }

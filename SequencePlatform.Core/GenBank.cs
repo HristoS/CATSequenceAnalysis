@@ -256,7 +256,10 @@ namespace SequencePlatform.Core
 
             public override int Read(byte[] buffer, int offset, int count)
             {
-                int n = inner.Read(buffer, offset, count);
+                int n;
+                // Core also throws InvalidDataException for a damaged stored row, so only the upload's gzip is turned into a bad request.
+                try { n = inner.Read(buffer, offset, count); }
+                catch (InvalidDataException e) { throw new FormatException("The gzip body is damaged.", e); }
                 read += n;
                 if (read > limit) throw new FormatException($"The file unpacks to more than {limit / (1024 * 1024)} MB.");
                 return n;
