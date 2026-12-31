@@ -45,6 +45,24 @@ namespace SequencePlatform.Tests
             Directory.Delete(workRoot, recursive: true);
         }
 
+        [Test]
+        public void TheSweepLeavesAFolderMiniprotMayStillBeUsing()
+        {
+            var root = Path.Combine(workRoot, "sweep");
+            string Folder(string name, double hoursOld)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(root, "relatives-" + name)).FullName;
+                Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow - TimeSpan.FromHours(hoursOld));
+                return folder;
+            }
+            var running = Folder("running", 3);
+            var leftover = Folder("leftover", 14);
+
+            RelativesBackfill.SweepStale(root);
+
+            Assert.That((Directory.Exists(running), Directory.Exists(leftover)), Is.EqualTo((true, false)));
+        }
+
         // A genome of two nuclear sequences and a mitochondrion: a forward gene and a spliced one on the first, a reverse one on the second.
         private static readonly string gene1 = ProteinSearchTests.RandomGene(200, seed: 101);
         private static readonly string gene2 = ProteinSearchTests.RandomGene(240, seed: 102);

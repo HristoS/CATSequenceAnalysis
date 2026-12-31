@@ -30,7 +30,7 @@ namespace SequencePlatform.Core
         /// <summary>How to start miniprot, split at spaces; by default <c>miniprot</c> on the path.</summary>
         public const string CommandVariable = "MINIPROT_COMMAND";
         private const long thinnerIndexFromBases = 300_000_000;
-        private static readonly TimeSpan defaultTimeout = TimeSpan.FromHours(12);
+        internal static readonly TimeSpan defaultTimeout = TimeSpan.FromHours(12);
 
         private readonly string[] command;
         private readonly TimeSpan timeout;

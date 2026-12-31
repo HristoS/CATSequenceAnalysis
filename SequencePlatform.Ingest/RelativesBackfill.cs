@@ -41,7 +41,8 @@ namespace SequencePlatform.Ingest
     internal sealed class RelativesBackfill
     {
         private const string workPrefix = "relatives-";
-        private static readonly TimeSpan staleAfter = TimeSpan.FromHours(2);
+        // An hour past the longest a placement may run, so a sweep never takes a running job's folder.
+        private static readonly TimeSpan staleAfter = MiniprotRunner.defaultTimeout + TimeSpan.FromHours(1);
 
         // After "from": the genomes the pass still owes, with the parameters AddPending gives. One definition for the pass and for check.
         private const string pending =
@@ -111,7 +112,7 @@ namespace SequencePlatform.Ingest
                 .ThenByDescending(c => c.LevelRank).ThenByDescending(c => c.ContigN50).ThenBy(c => c.Accession, StringComparer.Ordinal)
                 .DistinctBy(c => c.Species, StringComparer.OrdinalIgnoreCase)];
 
-        /// <summary>Deletes the work folders an earlier run left behind (it was stopped), as old as two hours: a run in progress isn't touched.</summary>
+        /// <summary>Deletes the work folders an earlier run left behind (it was stopped), older than miniprot may run: a run in progress isn't touched.</summary>
         public static void SweepStale(string? workDirectory = null)
         {
             var root = workDirectory ?? Path.GetTempPath();
