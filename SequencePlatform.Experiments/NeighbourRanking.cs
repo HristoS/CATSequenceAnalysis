@@ -6,7 +6,8 @@ using SequencePlatform.Core;
 namespace SequencePlatform.Experiments
 {
     /// <summary>
-    /// neighbour-ranking (P3 S3.4b), ported from scripts/platform-checks/neighbour_eval.cs unchanged in what it computes: does re-ranking
+    /// neighbour-ranking (P3 S3.4b), ported from scripts/platform-checks/neighbour_eval.cs unchanged in what it computes, but with queries from
+    /// public records only (the script draws uploads too): does re-ranking
     /// find-similar's top 100 by shared top-20 neighbours (the stored neighbour graph) find more same-genus records? 150 bacteria and 150
     /// viruses of at least 8 kbp with an NCBI genus and a same-genus record in their length band, searched through the production path
     /// (<see cref="SimilaritySearch.SearchRecordAsync"/>) with and without the neighbours; precision at 10 and the reciprocal rank of the first
@@ -29,7 +30,8 @@ namespace SequencePlatform.Experiments
             var search = new SimilaritySearch(dataSource);
             var meta = new Dictionary<long, (long Length, string Kind, string? Genus)>();
             await using (var command = dataSource.CreateCommand(
-                "select r.id, r.length_bp, r.kind, t.tax_genus from sequence_record r left join taxon t on t.taxid = r.ncbi_taxid order by r.id"))
+                "select r.id, r.length_bp, r.kind, t.tax_genus from sequence_record r join sequence_source s on s.id = r.source_id " +
+                "left join taxon t on t.taxid = r.ncbi_taxid where s.owner_id is null order by r.id"))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 while (await reader.ReadAsync(cancellationToken))
                     meta[reader.GetInt64(0)] = (reader.GetInt64(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3));

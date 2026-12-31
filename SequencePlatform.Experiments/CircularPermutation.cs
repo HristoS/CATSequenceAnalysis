@@ -8,7 +8,8 @@ using SequencePlatform.Core;
 namespace SequencePlatform.Experiments
 {
     /// <summary>
-    /// wrap-around (P3, 2026-11-12), ported from scripts/platform-checks/circular_permutation_check.cs unchanged in what it computes: would
+    /// wrap-around (P3, 2026-11-12), ported from scripts/platform-checks/circular_permutation_check.cs unchanged in what it computes, but over
+    /// public records only (the script reads uploads too): would
     /// find-similar gain from scoring virus candidates wrapped around their end? Phage genomes are often circularly permuted, deposited from a
     /// different start. Each query is scored as find-similar scores it (level chosen by length at ratio 0.5, candidates of length [0.5 L, 2 L],
     /// both query strands), once plain and once against each candidate's windows followed by themselves (every start). Viruses with an NCBI
@@ -35,7 +36,8 @@ namespace SequencePlatform.Experiments
             var meta = new Dictionary<long, (long Length, string Genus, string? Family)>();
             await using (var command = dataSource.CreateCommand(
                 "select r.id, r.length_bp, t.tax_genus, t.tax_family from sequence_record r join taxon t on t.taxid = r.ncbi_taxid " +
-                "where r.kind = 'virus' and t.tax_genus is not null and r.length_bp between 10000 and 400000"))
+                "join sequence_source s on s.id = r.source_id " +
+                "where s.owner_id is null and r.kind = 'virus' and t.tax_genus is not null and r.length_bp between 10000 and 400000"))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 while (await reader.ReadAsync(cancellationToken))
                     meta[reader.GetInt64(0)] = (reader.GetInt64(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3));

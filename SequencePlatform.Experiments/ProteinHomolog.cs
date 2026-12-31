@@ -63,7 +63,10 @@ namespace SequencePlatform.Experiments
                 throw new ExperimentNotRunnableException($"No query set is stored for {ExperimentName}: run the Ingest's seed-experiment-queries {ExperimentName} first.");
 
             var taxa = new Dictionary<long, Taxon>();
-            await using (var command = dataSource.CreateCommand("select id, source_id, tax_species, tax_genus from sequence_record"))
+            // Findings are about public records: an upload isn't among them, so its gene rows are passed over below.
+            await using (var command = dataSource.CreateCommand(
+                "select r.id, r.source_id, r.tax_species, r.tax_genus from sequence_record r join sequence_source s on s.id = r.source_id " +
+                "where s.owner_id is null"))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
                 while (await reader.ReadAsync(cancellationToken))
                     taxa[reader.GetInt64(0)] = new Taxon(reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2),
@@ -214,7 +217,8 @@ namespace SequencePlatform.Experiments
             try
             {
                 await using var command = dataSource.CreateCommand(
-                    $"select sequence_id, bucket, payload from {GeneProfiles.Table} where bucket = any($1) and window_count > 0");
+                    $"select g.sequence_id, g.bucket, g.payload from {GeneProfiles.Table} g join sequence_record r on r.id = g.sequence_id " +
+                    "join sequence_source s on s.id = r.source_id where g.bucket = any($1) and g.window_count > 0 and s.owner_id is null");
                 command.Parameters.AddWithValue(needed);
                 await using var reader = await command.ExecuteReaderAsync(stop.Token);
                 while (await reader.ReadAsync(stop.Token)) rows.Add((reader.GetInt64(0), reader.GetInt16(1), reader.GetFieldValue<byte[]>(2)), stop.Token);
