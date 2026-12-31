@@ -677,6 +677,10 @@ data/genomes/eukaryotes/*
 data/genomes/confirm64*/*
 !data/genomes/confirm64*/README.md
 
+# The catalogue-scale metric check's drawn proteins and fitted moments (never DNA): scripts/platform-checks/metric_catalogue_check.cs
+data/genomes/catalogue_queries/*
+!data/genomes/catalogue_queries/README.md
+
 # Local Docker stack (hosting/local/): its .env holds the containers' database password; out/ is what Ingest commands write
 hosting/local/.env
 hosting/local/out/
