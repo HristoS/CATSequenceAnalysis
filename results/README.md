@@ -1192,6 +1192,75 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   - *Limits:* one genome, used before.
   - *Reproduce:* the outputs are in `data/genomes/eukaryotes/gene-search/augustus/out/genus` and `/class`. They were scored by scratch copies of
     `augustus_check.cs` and `augustus_search_check.cs` with those two folders as extra arms and only *A. fumigatus* searched (5.5 min).
+- **Genes placed from a close relative's proteins by miniprot keep 85–88% of the protein-search answers within a genus and 91% in one plant family,
+  but only 65–67% in one fungal family and 74% across orders of one class** (2026-12-31, `relative_genes_check.cs`, no CSV kept). The author's "connecting the dots": the annotated proteins of the closest
+  relatives are placed on the genome by miniprot 0.18 (MIT, Li 2023), placements are merged (best score first, one sharing over 10% of its bases
+  with a kept one is dropped) and their ends mended (nearest in-frame ATG within 30 codons, first in-frame stop). The test is
+  `augustus_search_check.cs`'s: proteins of a third genus search the target's genes by the residue profile; "keeps" = of the queries the annotated
+  genes answer right, the share these calls answer right too. Rules and settings fixed before any score (the script's header): the arm "placed +
+  ends", the one that would be stored, keeps ≥ 80% for every query genome in both same-genus cases, or the idea is dropped. **Both pass.** The
+  same-family pair came next, chosen by a rule fixed in code before any score (the header: of the 16 families with two genera among NCBI's annotated
+  reference genomes up to 300 Mbp, left out the query genomes' and the already judged ones, the one holding the lowest accession, *Brassicaceae*;
+  that accession is the target and the lowest of up to two other genera the relatives), with the same rule, and **passes too**. A second family,
+  fungal, chosen the same way with the plants left out (*Ophiostomataceae*, first of 10 fungal families that qualified: target *Grosmannia
+  clavigera*, relative *Sporothrix brasiliensis*, the one other genus in the pool), **fails**. That meets the card's stop criterion, a second
+  family under 80%, so the scope of the idea falls from genus and family to the genus. Controls hold: 616 to 1,314 queries answered in each case
+  (rule 500), and AUGUSTUS with its own settings keeps 87.3% on *P. oryzae* (recorded 85.7%, within 3).
+
+  | Target, from | Queries | Annotated right first (answered) | Raw placements keep | **Placed + ends keep** [95%] | No call at all, raw / + ends |
+  |---|---|---|---|---|---|
+  | *P. pseudocomata*, from *P. bellae-mahoneyi* (same genus) | *P. oryzae* | 64.4% (985) | 90.3% | **87.4%** [85.3–89.5] | 6.3 / 9.2% |
+  | the same | *A. fumigatus* | 49.1% (803) | 91.5% | **88.2%** [85.9–90.4] | 4.5 / 7.8% |
+  | *N. nucifera*, from *N. lutea* (same genus) | *Solanum* | 56.3% (1,314) | 86.5% | **85.1%** [83.2–87.0] | 5.8 / 7.9% |
+  | *A. thaliana*, from *C. rubella* and *E. salsugineum* (same family) | *Solanum* | 57.1% (1,262) | 91.0% | **90.9%** [89.3–92.5] | 0.7 / 2.9% |
+  | the same | *Prunus* | 52.2% (866) | 91.2% | **90.8%** [88.8–92.7] | 1.0 / 2.7% |
+  | *G. clavigera*, from *S. brasiliensis* (same family, another genus), **fails** | *P. oryzae* | 56.6% (711) | 69.3% | **67.4%** [63.9–70.8] | 17.2 / 24.2% |
+  | the same | *A. fumigatus* | 45.2% (616) | 68.3% | **64.9%** [61.2–68.7] | 18.3 / 25.6% |
+  | *P. oryzae*, from the two *Podospora* (another order, same class), reported only | *A. fumigatus* | 53.7% (876) | 75.6% | **73.9%** [70.9–76.8] | 11.5 / 21.9% |
+  | *P. oryzae*, AUGUSTUS own settings (control) | *A. fumigatus* | | | 87.3% [85.1–89.5] | 0.3% |
+
+  - **Distance decides.** Kept placements per protein of one relative (with two, the average of their proteomes): 0.86 (*Podospora*) and 1.07
+    (*Nelumbo*) within a genus, 0.97 in the plant family (24,840 kept of 25,614), 0.63 in the fungal family (5,676 of 9,072), 0.54 across orders
+    (6,048 of 11,130); across orders 59% of the annotated genes get no call and 28% are exactly right (AUGUSTUS own: 51.5%), in the fungal family
+    41.7% get none and 30.2% are right. Exact genes (placed + ends): 63.5% and 66.4% within a genus, 64.8% in the plant family, against 37–40% for
+    the corrected decoder and 51% for AUGUSTUS with its own settings, which were measured on other fungi. **The five cases line up on that one number**:
+    the three that pass sit at 0.86 to 1.07, the two that fail at 0.63 and 0.54. A gate at 0.7, written into the plan before the fungal run (from the
+    other four), would have refused both: five points, one of them out of sample, and the gate was never part of a rule.
+  - **The ends step costs search answers and buys exact genes.** Raw placements keep 1.4 to 3.3 points more than mended ones within a genus and
+    1.7 across orders, where at 50–199 aa the share falls from 65.4 to 47.4%; in exchange exact genes rise 1.9 and 2.9 points within a genus
+    (61.6 → 63.5%, 63.5 → 66.4%) and 20.6 across orders. In the family pair it cost nothing (91.0 → 90.9%, 91.2 → 90.8%) and exact genes rose from
+    49.5 to 64.8%; in the fungal family it cost 1.9 and 3.4 points (69.3 → 67.4%, 68.3 → 64.9%) and raised exact genes from 12.6 to 30.2%. A mended
+    gene needs a start and a stop near where the relative's protein ends; one without is dropped. Untested: keep the raw placement when no ends
+    are found.
+  - **What a gene pass over the DNA left over could win back** is the last column, at most: 4.5 to 6.3 points of answered queries (raw placements)
+    within a genus and 0.7 to 1.0 in the plant family, but **17.2 and 18.3 in the fungal family**. The annotated genes with no overlapping call are
+    13.6 to 20.3% of them (35.5% in the fungal family). The pre-set line was 10 points: the genus cases and the plant family are under it, the fungal
+    family over. In the plant family most of the answers lost are to another call that scores higher (60 to 80%), which is paralogs, not missing
+    genes; in the fungal family 56 to 58% of the answers lost (raw) are to genes with no call at all.
+  - **Memory** (peak resident set in miniprot's own log): 0.55 GB (35 Mbp, 11,000 proteins), 0.66 GB (41 Mbp, 22,000), 0.71 GB (30 Mbp, 9,000),
+    1.10 GB (119 Mbp, 51,000), **4.34 GB (815 Mbp, 22,000, `-M 2`)**: about 6 to 7 bytes a base at the default sampling and 5 with `-M 2`, plus
+    about 0.4 GB. **Times are not results**: wall and CPU seconds (98 / 266, 905 / 2,149, 868 / 1,727, 123 / 244 and 1,032 / 2,052 s) were
+    taken while another session's check held the machine at 100% CPU and my own runs overlapped, so they are upper bounds and were not compared. A first
+    attempt, one chromosome at a time, was stopped before any score; nothing about speed follows from it.
+  - *Limits:* (1) Both same-genus pairs are close species sequenced and annotated together; a catalogue genus can be wider. The two family pairs are
+    one plant family that passes (*Arabidopsis* against two closely related genera) and one fungal family that fails (*Grosmannia* against
+    *Sporothrix*: one relative, a scaffold assembly of 289 sequences, and a distance nobody measured here beyond the placed fraction); with one of
+    each, whether the difference is the kingdom or the age of the genera isn't known, and a plant family with older relatives is untested. The other-order case,
+    which also fails, is the only other probe of greater distance. (2) The truth of *Podospora* and *Nelumbo* is NCBI's
+    annotation, made with protein alignments to related species (the *Nelumbo* file's `model_evidence` says "similarity to N Protein"), so a
+    relative's genes may be in it by construction, which favours the method. *Arabidopsis*' is TAIR and Araport's curated annotation (NCBI's metadata
+    names them as its provider), which takes that circularity away for the family pair but isn't independent of homology either; no independent
+    truth was tried. (3) 3,000 random proteins a query genome (seed 20261231); one plant pair per rule, with one or two query genomes; animals not
+    tested. (4) 11.4% of the plant calls (15.6% raw) lie where the target's annotation has no complete
+    gene of 50 aa or more; not traced (pseudogenes, partial genes, genes NCBI left out, or false calls); 1.2% in *Podospora*, 0.7% in *Pyricularia*.
+    (5) `-M 2` (half the sampled k-mers) for the 815 Mbp genome: its effect on sensitivity is untested. (6) Placements with a frameshift or a stop
+    inside were left out (5% to 34% of all placements), by rule, so a relative's pseudogene copy can't become a gene.
+  - *Reproduce:* `relative_genes_check.cs prepare`, then miniprot in `quay.io/biocontainers/miniprot:0.18--h577a1d6_0` as the script's header says
+    (`-t3 -G 3.6·sqrt(length) --outs=0.7 --gff`, `-M 2` over 300 Mbp), then `score`; the genomes and proteins are the files on disk in
+    `data/genomes/eukaryotes/`, `confirm64/` and `confirm64b/`. The family cases' files (the target's genome, and the CDS file and assembly report
+    of each genome: 76.5 MB for *Brassicaceae*, 18 MB for *Ophiostomataceae*, each checked against NCBI's `md5checksums.txt`) were downloaded into
+    a folder of their own, given to the script as its last argument, and deleted after the run. The miniprot output was kept only in the session's
+    scratch folder.
 - **A query cut along its real alignment puts the right gene first for 68 / 69%, so the shifted windows are most of the loss: step 0 of the
   insertion-tolerant score passes its 65% rule** (2026-12-29, `aligned_cut_ceiling.cs`, 2.3 min, no CSV kept). The ceiling of any per-window
   shift rule, on the annotated genes of *P. oryzae* and *A. fumigatus* searched by each other's proteins: every gene keeps today's score
