@@ -24,6 +24,46 @@ internal static class GeneStructures
         return new GeneStructure(f[0], f[1] == "called", f[2], f[3] == "-", exons, f[5], f[6], bool.Parse(f[7]), f[8], f[9]);
     }).ToList();
 
+    /// <summary>
+    /// Isoforms of one gene, where nothing names the gene. A GenBank submitter's CDS file can carry no locus tag or GeneID (<i>Trichoderma semiorbis</i>:
+    /// none of its 11,720 records), and the checks then name a model by its sequence and lowest forward coordinate, so two isoforms that differ at that
+    /// coordinate became two "genes": 278 of 10,525 (7.7% of the genes on + against 2.5% on -, because that coordinate is the 5′ end on + and the 3′ end
+    /// on -, where isoforms differ less often). Found 2026-12-30 from a merged-gene rate of 6.1% on + against 2.1% on -; the NCBI file counts 10,247 genes.
+    /// For the models <paramref name="namedByPosition"/> marks, on each sequence and strand the longest is kept and any other that shares exon bases
+    /// with a kept one is dropped. Tagged models are returned as they are, so a genome whose records all carry a tag comes out unchanged.
+    /// </summary>
+    public static List<T> KeepLongestPerLocus<T>(IEnumerable<T> models, Func<T, bool> namedByPosition, Func<T, string> sequence, Func<T, bool> reverse,
+        Func<T, (long Start, long End)[]> exons, Func<T, long> length)
+    {
+        var all = models.ToList();
+        var kept = all.Where(m => !namedByPosition(m)).ToList();
+        foreach (var group in all.Where(namedByPosition).GroupBy(m => (sequence(m), reverse(m))))
+        {
+            var chosen = new List<(long Start, long End)[]>();
+            foreach (var model in group.OrderByDescending(length).ThenBy(m => exons(m).Min(e => e.Start)))
+            {
+                var own = exons(model).OrderBy(e => e.Start).ToArray();
+                if (chosen.Any(other => SharesBases(other, own))) continue;
+                chosen.Add(own);
+                kept.Add(model);
+            }
+        }
+        return kept;
+    }
+
+    /// <summary>Whether two exon lists, each ascending, have a base in common.</summary>
+    static bool SharesBases((long Start, long End)[] a, (long Start, long End)[] b)
+    {
+        int i = 0, j = 0;
+        while (i < a.Length && j < b.Length)
+        {
+            if (a[i].End <= b[j].Start) i++;
+            else if (b[j].End <= a[i].Start) j++;
+            else return true;
+        }
+        return false;
+    }
+
     /// <summary>The genome by sequence name (the header's first word), letters as in the file: lower case is soft-masked repeat.</summary>
     public static Dictionary<string, string> ReadGenome(string path)
     {

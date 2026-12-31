@@ -585,12 +585,14 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
 
   | as built / counted once | *P. pseudocomata* | *T. semiorbis* | *V. effusa* | *P. oryzae* | *A. fumigatus* |
   |---|---|---|---|---|---|
-  | **Exact genes** | 44.2 / **47.8%** | 50.2 / **55.7%** | 41.7 / **47.1%** | 33.2 / **36.7%** | 35.9 / **39.9%** |
+  | **Exact genes** | 44.2 / **47.8%** | 51.2 / **56.7%** | 41.7 / **47.1%** | 33.2 / **36.7%** | 35.9 / **39.9%** |
   | Missed altogether | 15.3 / 13.0% | 8.1 / 4.9% | 4.3 / 2.9% | 26.5 / 23.7% | 16.4 / 13.8% |
   | Calls on no annotated gene | 7.0 / 8.2% | 13.9 / 14.8% | 9.9 / **14.7%** | 11.3 / 13.0% | 2.4 / 2.6% |
-  | Merged with a neighbour | 2.73 / 0.75% | 5.82 / 4.10% | 3.83 / 0.50% | 1.91 / 0.44% | 4.93 / 0.76% |
-  | Split | 0.52 / 1.46% | 1.29 / 2.95% | 3.99 / **7.69%** | 0.71 / 2.39% | 0.71 / 2.22% |
+  | Merged with a neighbour | 2.73 / 0.75% | 2.23 / 0.41% | 3.83 / 0.50% | 1.91 / 0.44% | 4.93 / 0.76% |
+  | Split | 0.52 / 1.46% | 1.42 / 3.21% | 3.99 / **7.69%** | 0.71 / 2.39% | 0.71 / 2.22% |
 
+  - The *T. semiorbis* column was corrected on 2026-12-30 (exact 50.2 / 55.7%, merged 5.82 / 4.10%, split 1.29 / 2.95% before): its truth set
+    held 278 duplicate gene models. The gain on it is +5.5 either way; see the correction entry after the retuning one.
   - *P. oryzae* and *A. fumigatus* were never tuned on and gain +3.5 and +4.0, so this is a defect fix, not a setting. Missed genes fall on all five.
   - **The tuner lowers the price of a gene by itself**, 15 → 10 with the site bonus 2 → 3: the double count had been propping up an inflated
     `GeneCost`, which is also why a cheaper gene bought so much on 2026-12-29.
@@ -608,8 +610,8 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   the price to be retuned on more genomes. The coding weight, gene price and site bonus were tuned under the chain score on the three longest
   chromosomes of *P. bellae-mahoneyi*, *P. pseudocomata* and *T. semiorbis* by mean exact-gene F1 (which is what now trades exact genes against
   junk), then applied unchanged to the genomes nobody tuned on. Decoder matched its independent scorer on every gene of every arm.
-  - **The pick does not move: coding weight 0.5, gene price 10, site bonus 3**, identical to the single-genome pick, mean F1 0.5007 in 7 grid
-    points. So the price was not an artefact of one genome, and *V. effusa*'s 14.7% of calls on no annotated gene is the accepted cost of the recall.
+  - **The pick does not move: coding weight 0.5, gene price 10, site bonus 3**, identical to the single-genome pick, mean F1 0.5015 in 7 grid
+    points (0.5007 before the 2026-12-30 loader correction, same pick). So the price was not an artefact of one genome, and *V. effusa*'s 14.7% of calls on no annotated gene is the accepted cost of the recall.
   - **Arm 7 again, the cap on any model of a gene's surroundings** — the genome's own annotated splice sites in place of the transferred ones:
 
     | exact genes | *V. effusa* | *P. oryzae* | *A. fumigatus* |
@@ -625,6 +627,65 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     beats the annotation's own. *Caveat:* the chain form's discount must be the marginal of the same model, and arm 6 pairs an annotated
     hexamer table with the annotated codon table; if those two are not formed against the same background the arm is distorted and its size
     means nothing. Arm 7 has no such confound, since it changes only which sites are kept.
+- **Correction: *T. semiorbis*'s truth set held 278 duplicate gene models, because its CDS file has no gene tags; fixed in the loaders, and the
+  tables that could be rerun were** (2026-12-30, `splice_join_check.cs --coding` and `--retune`, `branch_point_check.cs`, new
+  `GeneStructures.KeepLongestPerLocus`; a few minutes each, no CSV kept). A split of the five fungi by strand showed *T. semiorbis* merging
+  6.1% of its + genes with a neighbour against 2.1% on −, which the decoder cannot cause: it reads each chromosome and its reverse complement
+  through the same code.
+  - **Cause.** No record of GCA_020045945.2's CDS file carries a `GeneID` or `locus_tag` (the other four genomes of the five tag every record).
+    The loaders then name a gene `sequence:lowest forward coordinate`, so two isoforms that differ at that coordinate became two genes. That
+    coordinate is the 5′ end on + and the 3′ end on −, which is why + suffered more: 409 + genes (7.7%) and 133 − genes (2.5%) shared exon bases
+    with a gene on the same strand, the pairs differing at the low forward coordinate and sharing the high one. The loader held 10,525 genes
+    against NCBI's 10,247.
+  - **Fix.** For records named by position, keep per sequence and strand the longest model and drop any that shares exon bases with a kept one.
+    Tagged records pass through untouched. It gives 10,247 genes, and 7,924 complete spliced genes in training (8,167 before). It sits in both
+    loaders of `splice_join_check.cs` and in `branch_point_check.cs`; `lariat_reads_check.cs` has the same naming rule but reads only
+    *A. fumigatus*, which is fully tagged, and was left alone.
+  - **What moved, *T. semiorbis* only.** The four tagged genomes reproduce every row of the counted-once table to the decimal. Counted once:
+    exact 55.7 → 56.7%, merged 4.10 → 0.41% (+: 6.1 → 0.5%, −: 2.1 → 0.3%), split 2.95 → 3.21%, base specificity 88.3 → 85.5% (the duplicates
+    had counted the same bases twice); missed and calls on no annotated gene are unchanged. The gain from counting once is +5.5 either way,
+    so "+3.5 to +5.5 points" stands, and the pooled retuning picks the same price (0.5 / 10 / 3). The branch-point numbers move by 0.05 to
+    0.08× on the ratios and 0.003 on the AUC; every verdict is as before ((a) 5 of 5, (b) 0 of 5, (c) passes).
+  - **Not rerun, so on the old gene set.** (1) The seven-arm `--genome` table of 2026-12-29 and every entry that reads its gene list: the
+    missed-gene, relative-protein and protein-search entries that quote *T. semiorbis*
+    (`decoder_combination_check.cs`, `fungal_gene_evidence_check.cs`, `short_gene_homology_check.cs`, `missed_gene_signals_check.cs` read it). (2) The GC..AG rule's table: its `--gcag` option is in neither the committed script nor its history. (3) The tables of the GC..AG size,
+    restored-frame ORF, UACUAAC and U-rich entries: their scripts (`gcag_size.cs`, `orf_introns.cs`, `branch_select.cs`, `urich.cs`) were never
+    committed, and their *T. semiorbis* columns presumably count duplicate isoforms too. Expect their cells to move by about the amounts above;
+    that is not measured. Other scripts read the CDS files with their own fallbacks (a transcript id, the header); what those do for an untagged
+    genome was not examined.
+- **The decoder does not favour a strand: exact genes differ by +0.5 points between + and − over five fungi, and a mirrored genome gives the
+  same totals to the digit** (2026-12-30, `splice_join_check.cs --retune --price=0.5,10,3 --strand`, and the same with `--flip`, 3 to 8 min a
+  batch; no CSV kept). The author asked whether the rules were proven on the + strand alone, so that the DNA should be completed
+  (reverse-complemented) when it is not read on +. The decoder already reads every chromosome and its reverse complement through one code
+  path, so what was open is whether the results differ by strand. The five genomes of the counted-once table, at the pooled price, with the
+  loader as corrected above; outcomes split by the annotated gene's strand.
+
+  | exact genes | *P. pseudocomata* | *T. semiorbis* | *V. effusa* | *P. oryzae* | *A. fumigatus* |
+  |---|---|---|---|---|---|
+  | on + (genes) | 48.1% (5,635) | 57.5% (5,068) | 48.0% (5,409) | 36.3% (6,402) | 40.1% (4,960) |
+  | on − (genes) | 47.6% (5,673) | 56.0% (5,179) | 46.2% (5,411) | 37.1% (6,401) | 39.7% (4,863) |
+  | **+ minus −, points** | **+0.5** | **+1.5** | **+1.8** | **−0.8** | **+0.4** |
+  | 95% interval | −1.3 to +2.3 | −0.4 to +3.4 | 0.0 to +3.7 | −2.5 to +0.8 | −1.6 to +2.3 |
+  | single-exon genes, + / − | 70.4 / 69.5% | 81.7 / 78.6% | 78.5 / 83.7% | 66.3 / 66.5% | 65.5 / 59.9% |
+  | genes of 4+ exons, + / − | 29.0 / 29.0% | 30.9 / 28.6% | 21.2 / 18.3% | 15.5 / 14.3% | 20.8 / 22.2% |
+  | merged with a neighbour, + / − | 0.6 / 0.9% | 0.5 / 0.3% | 0.6 / 0.4% | 0.5 / 0.4% | 0.8 / 0.7% |
+  | calls on no annotated gene, + / − | 8.9 / 7.5% | 14.8 / 14.8% | 15.3 / 14.1% | 12.7 / 13.2% | 2.3 / 2.9% |
+
+  - **No strand is favoured.** Pooled, 45.6% of 27,474 genes on + against 45.1% of 27,527 on −: **+0.5 points (−0.3 to +1.4**, worked from the
+    table's rounded rates; genes are treated as independent, so the interval is a little narrow). + leads in four genomes and − in one, and no
+    interval excludes 0 (*V. effusa*'s touches it). Single-exon genes sit about 5 points apart in *V. effusa* (− ahead) and *A. fumigatus*
+    (+ ahead), in opposite directions, which looks like noise in small groups. Genes of 4+ exons favour + in three genomes (by 2.9, 2.3 and
+    1.2 points), tie in one and favour − by 1.4 in the fifth.
+  - **The mirror test, `--flip`.** Every sequence of the judged genome is reverse-complemented and every annotated gene moved to the other
+    strand, then the same run. A strand-blind decoder gives identical totals and swapped strand rows, and that is what came out on all five:
+    exact, missed, merged, split, calls, base accuracy and arms 6 and 7 are identical to the digit; each plain run's + row is its mirror's
+    − row, as are the exon-count rows and the call rows, so every + minus − only changes sign (−0.5, −1.5, −1.8, +0.8, −0.4). A preference for +
+    in the decoder's code would have broken that swap.
+  - *Limits:* the mirror flips only the genome being judged. The models come from *P. bellae-mahoneyi* and from the genome's own long ORFs,
+    and both are fitted on genes read in coding orientation (a − gene is reverse-complemented first), so a strand preference could not have
+    entered there. Five filamentous ascomycetes; plants and animals, which the decoder is not built for, were not tried. The one strand gap
+    this check first showed, *T. semiorbis* merging 6.1% of its + genes against 2.1% of its −, came from the loader and is the correction
+    above (0.5 / 0.3% now).
 - **The acceptor carries arm 7's +2.7 points, not the donor — but the donor is not nothing in *A. fumigatus*** (2026-12-30,
   `splice_join_check.cs --retune --sites`, 3 min a batch; no CSV kept). Arm 7 swapped both site models and both 99%-recall cut-offs, so its
   +2.7 was never split. Here the donor and the acceptor are taken one at a time, each with the source's cut-offs and again with the genome's
@@ -809,16 +870,17 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
   and the intron's own AG bar the first 10 nt; ranked by Turner 2004 nearest-neighbour pairing energy with U2's `GUAGUA`, the A bulged out
   (NNDB tables, cited in the script, not typed from memory). The control is an Altschul–Erikson doublet shuffle of each intron's interior,
   which keeps all 16 dinucleotide counts and both splice sites. Band 11–25 nt, chosen on *P. bellae-mahoneyi* alone at 3.61× and applied
-  unchanged.
+  unchanged. The *T. semiorbis* column was rerun on 2026-12-30 after the loader correction (see the correction entry after the 2026-12-30
+  retuning entry): it had counted duplicate isoforms as separate genes, and no verdict changes.
 
   | Band 11–25 nt | *P. pseudocomata* | *T. semiorbis* | *V. effusa* | *P. oryzae* | *A. fumigatus* |
   |---|---|---|---|---|---|
-  | Candidates per intron, real / shuffled | 0.948 / 0.263 | 0.957 / 0.308 | 0.845 / 0.278 | 0.768 / 0.248 | 0.839 / 0.294 |
-  | **(a) ratio** | **3.61×** | **3.10×** | **3.04×** | **3.10×** | **2.85×** |
-  | ... strict rule 3 | 4.04× | 3.53× | 3.48× | 3.55× | 3.19× |
-  | ... over 15–25 nt only (report) | 2.95× | 2.77× | **1.53×** | 3.37× | 2.25× |
-  | **(b) upstream U share, AUC** | **0.444** | **0.467** | **0.462** | **0.459** | **0.469** |
-  | Introns with no candidate, real / shuffled | 18.5 / 76.5% | 19.3 / 73.0% | 25.8 / 75.3% | 34.2 / 77.7% | 28.3 / 73.9% |
+  | Candidates per intron, real / shuffled | 0.948 / 0.263 | 0.957 / 0.304 | 0.845 / 0.278 | 0.768 / 0.248 | 0.839 / 0.294 |
+  | **(a) ratio** | **3.61×** | **3.15×** | **3.04×** | **3.10×** | **2.85×** |
+  | ... strict rule 3 | 4.04× | 3.61× | 3.48× | 3.55× | 3.19× |
+  | ... over 15–25 nt only (report) | 2.95× | 2.85× | **1.53×** | 3.37× | 2.25× |
+  | **(b) upstream U share, AUC** | **0.444** | **0.464** | **0.462** | **0.459** | **0.469** |
+  | Introns with no candidate, real / shuffled | 18.5 / 76.5% | 19.3 / 73.4% | 25.8 / 75.3% | 34.2 / 77.7% | 28.3 / 73.9% |
 
   - **(a) passes 5 of 5** (rule: ≥ 2× in four of five), and survives the strictest reading: on the strict form of rule 3 it rises to
     3.2–4.0×, and restricted to the author's ≥ 15 nt soft limit it still passes four of five, *V. effusa* falling to 1.53×.

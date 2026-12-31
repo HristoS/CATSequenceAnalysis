@@ -412,6 +412,7 @@ List<GeneIntrons> Load(string prefix, bool withProteins)
     var range = new Regex(@"(\d+)\.\.(\d+)");
     var geneId = new Regex(@"GeneID:(\d+)|\[locus_tag=([^\]]+)\]");
     var longest = new Dictionary<string, (string SeqId, bool Reverse, (int Start, int End)[] Exons, long Length)>();
+    var byPosition = new HashSet<string>(StringComparer.Ordinal);   // names made from a position because the record has no tag
     using (var reader = Open(Path.Combine(folder, prefix + "_cds_from_genomic.fna.gz")))
     {
         string? line;
@@ -430,10 +431,17 @@ List<GeneIntrons> Load(string prefix, bool withProteins)
             if (parts.Length < minExons) continue;
             var match = geneId.Match(line);
             string name = match.Success ? match.Groups[match.Groups[1].Success ? 1 : 2].Value : seqId + ":" + parts[0].Start;
+            if (!match.Success) byPosition.Add(name);
             long length = parts.Sum(p => (long)(p.End - p.Start));
             if (!longest.TryGetValue(name, out var current) || length > current.Length)
                 longest[name] = (seqId, location.Contains("complement("), parts, length);
         }
+    }
+    if (byPosition.Count > 0)
+    {
+        // No tag on the record: the name is the forward start, so isoforms that differ there were two genes (GeneStructures.KeepLongestPerLocus).
+        longest = GeneStructures.KeepLongestPerLocus(longest, kv => byPosition.Contains(kv.Key), kv => kv.Value.SeqId, kv => kv.Value.Reverse,
+            kv => kv.Value.Exons.Select(e => ((long)e.Start, (long)e.End)).ToArray(), kv => kv.Value.Length).ToDictionary(kv => kv.Key, kv => kv.Value);
     }
     var genome = GeneStructures.ReadGenome(Path.Combine(folder, prefix + "_genomic.fna.gz"));
     var found = new List<GeneIntrons>(longest.Count);

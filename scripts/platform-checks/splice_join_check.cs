@@ -101,6 +101,14 @@ using SequenceAnalyses;
 // --relatives --unseen (step 2, the same day): the settings step 1 chose (shared score, one relative, w 160), nothing tuned, on two fungi of
 // orders not used before. Rule fixed before the run: exact genes rise by >= 2.0 points on both, or the decoder line closes.
 // Since 2026-12-30 --relatives scores each codon once, at --coding's settings (gene cost 10, site bonus 3); --as-built gives the runs above.
+// --retune --strand and --retune --flip (2026-12-30, the author: are the rules proven on the + strand alone, so should the DNA be completed
+// when it is not read on +?). The decoder reads every chromosome and its reverse complement through the same code, so the question is whether
+// the results still differ by strand. --strand splits each judged genome's outcomes by the annotated gene's strand (exact, missed, merged,
+// split, start / stop / inside wrong; exact by exon count; calls on no annotated gene) with a 95% interval on + minus - that treats genes as
+// independent, so it is a little narrow. --flip is the mirror test: every sequence of the judged genome reverse-complemented and every
+// annotated gene moved to the other strand, then the same run. A strand-blind decoder gives identical totals and swapped strand rows; the
+// models come from the home genome and the genome's own ORFs, which are read in coding orientation, so nothing trained changes. Neither
+// option judges anything against a rule: both are checks that the code is symmetric (--flip) and where a gap lies if it is not (--strand).
 bool unseen = args.Contains("--unseen"), relatives = args.Contains("--relatives"), improve = args.Contains("--improve"), again = args.Contains("--again");
 bool genomeWide = relatives || improve || args.Contains("--genome");
 bool coding = args.Contains("--coding"), once = !args.Contains("--as-built");
@@ -152,6 +160,7 @@ Genome Load(string label, string prefix)
 {
     var g = new Genome { Label = label };
     var range = new Regex(@"(\d+)\.\.(\d+)"); var geneId = new Regex(@"GeneID:(\d+)|\[locus_tag=([^\]]+)\]");
+    var byPosition = new HashSet<string>(StringComparer.Ordinal);   // names made from a position because the record has no tag
     using (var reader = Open(Path.Combine(folder, prefix + "_cds_from_genomic.fna.gz")))
     {
         string? line;
@@ -168,9 +177,17 @@ Genome Load(string label, string prefix)
             list.Add((complement, parts));
             if (location.IndexOfAny(['<', '>']) >= 0 || location.Contains("order(") || line.Contains("[partial=")) continue;
             var m2 = geneId.Match(line); string name = m2.Success ? m2.Groups[m2.Groups[1].Success ? 1 : 2].Value : id + ":" + parts[0].Start;
+            if (!m2.Success) byPosition.Add(name);
             long length = parts.Sum(p => p.End - p.Start);
             if (!g.Longest.TryGetValue(name, out var current) || length > current.Length) g.Longest[name] = (id, complement, parts, length);
         }
+    }
+    if (byPosition.Count > 0)
+    {
+        // No tag on the record: the name is the forward start, so isoforms that differ there are two genes (GeneStructures.KeepLongestPerLocus).
+        var loci = GeneStructures.KeepLongestPerLocus(g.Longest, kv => byPosition.Contains(kv.Key), kv => kv.Value.SeqId, kv => kv.Value.Complement,
+            kv => kv.Value.Parts.Select(p => (p.Start, p.End)).ToArray(), kv => kv.Value.Length);
+        g.Longest = loci.ToDictionary(kv => kv.Key, kv => kv.Value);
     }
     using (var reader = Open(Path.Combine(folder, prefix + "_genomic.fna.gz")))
         foreach (var (id, _, sequence) in FastaReader.ReadRecordStreams(reader))
@@ -830,6 +847,7 @@ void LoadAnnotated(Genome g, string prefix)
     foreach (var id in organelles) g.Sequences.Remove(id);
     var range = new Regex(@"(\d+)(?:\.\.(\d+))?"); var tag = new Regex(@"GeneID:\d+|\[locus_tag=[^\]]+\]"); var product = new Regex(@"\[protein=([^\]]+)\]");
     var genes = new Dictionary<string, Annotated>(StringComparer.Ordinal);
+    var byPosition = new HashSet<string>(StringComparer.Ordinal);   // names made from a position because the record has no tag
     int elsewhere = 0;
     using var reader = Open(Path.Combine(folder, prefix + "_cds_from_genomic.fna.gz"));
     while (reader.ReadLine() is { } line)
@@ -842,10 +860,15 @@ void LoadAnnotated(Genome g, string prefix)
         var exons = range.Matches(location.Replace("<", "").Replace(">", "")).Select(m => (Start: int.Parse(m.Groups[1].Value) - 1,
             End: int.Parse(m.Groups[m.Groups[2].Success ? 2 : 1].Value))).OrderBy(e => e.Start).ToArray();
         string name = tag.Match(line) is { Success: true } t ? t.Value : id + ":" + exons[0].Start;
+        if (!tag.IsMatch(line)) byPosition.Add(name);
         var gene = new Annotated(name, id, location.Contains("complement("), exons, partial, product.Match(line) is { Success: true } p ? p.Groups[1].Value : "");
         if (!genes.TryGetValue(name, out var known) || gene.Bases > known.Bases) genes[name] = gene;
     }
-    g.All = [.. genes.Values.OrderBy(x => x.SeqId, StringComparer.Ordinal).ThenBy(x => x.Exons[0].Start)];
+    // A record with no tag was named by its forward start, so isoforms that differ there were two genes (GeneStructures.KeepLongestPerLocus).
+    var loci = GeneStructures.KeepLongestPerLocus(genes.Values, x => byPosition.Contains(x.Name), x => x.SeqId, x => x.Reverse,
+        x => x.Exons.Select(e => ((long)e.Start, (long)e.End)).ToArray(), x => x.Bases);
+    if (loci.Count < genes.Count) Log($"{g.Label}: {genes.Count - loci.Count:N0} models share exon bases with a longer one on the same strand and no tag names them; kept the longest");
+    g.All = [.. loci.OrderBy(x => x.SeqId, StringComparer.Ordinal).ThenBy(x => x.Exons[0].Start)];
     Log($"{g.Label}: {g.All.Count:N0} nuclear genes ({g.All.Count(x => x.Exons.Length == 1):N0} single-exon, {g.All.Count(x => x.Partial):N0} partial), {elsewhere} CDS on sequences not read");
 }
 
@@ -1572,6 +1595,13 @@ if (genomeWide)
         foreach (var (genome, own) in ready[1..])
         {
             bool tunedOn = tuningLabels.Contains(genome.Label);
+            if (args.Contains("--flip"))
+            {
+                var lengths = genome.Sequences.ToDictionary(x => x.Key, x => x.Value.Length);
+                foreach (var id in genome.Sequences.Keys.ToList()) genome.Sequences[id] = ReverseComplement(genome.Sequences[id]);
+                genome.All = [.. genome.All.Select(a => a with { Reverse = !a.Reverse, Exons = Flip(a.Exons, lengths[a.SeqId]) })];
+                Log($"   MIRRORED {genome.Label}: {lengths.Count} sequences reverse-complemented, {genome.All.Count:N0} genes moved to the other strand");
+            }
             var strands = KeptStrands(genome, source, looseCuts);
             var calls = DecodeGenome(strands, Make((own.SelfHexamerTable, own.SelfCodonTable), true, true, p), genome.All, true).Kept;
             var outcomes = Classify(genome, calls);
@@ -1579,6 +1609,29 @@ if (genomeWide)
             int Count(string c) => outcomes.Count(o => o.Class == c);
             Log($"   {(tunedOn ? "tuned-on" : "JUDGE  ")} {genome.Label,-24} {Summary(genome, calls, outcomes).Text}");
             Log($"      merged {Count("merged with a neighbour") / n:P2}, split {Count("split") / n:P2}, start wrong {Count("start wrong") / n:P2}, inside wrong {Count("both ends right, inside wrong") / n:P2}");
+            if (args.Contains("--strand"))
+            {
+                var plus = outcomes.Where(o => !o.Gene.Reverse).ToList(); var minus = outcomes.Where(o => o.Gene.Reverse).ToList();
+                string Row(string name, List<Outcome> g)
+                {
+                    double m = g.Count; int C(string c) => g.Count(o => o.Class == c);
+                    return $"      {name} {g.Count,6:N0} genes: exact {C("exact") / m:P1}, missed {g.Count(o => o.Class.StartsWith("missed")) / m:P1}, merged {C("merged with a neighbour") / m:P1}, " +
+                        $"split {C("split") / m:P1}, start wrong {C("start wrong") / m:P1}, stop wrong {C("stop wrong") / m:P1}, inside wrong {C("both ends right, inside wrong") / m:P1}";
+                }
+                Log(Row("+", plus)); Log(Row("-", minus));
+                double pe = plus.Count(o => o.Class == "exact") / (double)plus.Count, me = minus.Count(o => o.Class == "exact") / (double)minus.Count;
+                double se = Math.Sqrt(pe * (1 - pe) / plus.Count + me * (1 - me) / minus.Count);
+                Log($"      exact, + minus -: {(pe - me) * 100:+0.0;-0.0} points (95% interval {(pe - me - 1.96 * se) * 100:+0.0;-0.0} to {(pe - me + 1.96 * se) * 100:+0.0;-0.0}; genes treated as independent)");
+                foreach (var (label, lo, hi) in new[] { ("1 exon", 1, 1), ("2-3 exons", 2, 3), ("4+ exons", 4, int.MaxValue) })
+                {
+                    var a = plus.Where(o => o.Gene.Exons.Length >= lo && o.Gene.Exons.Length <= hi).ToList(); var b = minus.Where(o => o.Gene.Exons.Length >= lo && o.Gene.Exons.Length <= hi).ToList();
+                    Log($"         {label,-10} +: {a.Count,5:N0} genes, exact {a.Count(x => x.Class == "exact") / (double)a.Count:P1}   -: {b.Count,5:N0} genes, exact {b.Count(x => x.Class == "exact") / (double)b.Count:P1}");
+                }
+                var genesBy = genome.All.ToLookup(x => (x.SeqId, x.Reverse));
+                int Extra(IEnumerable<Called> cs) => cs.Count(c => !genesBy[(c.SeqId, c.Reverse)].Any(x => Shared(x.Exons, c.Exons) > 0));
+                var callPlus = calls.Where(c => !c.Reverse).ToList(); var callMinus = calls.Where(c => c.Reverse).ToList();
+                Log($"      calls +: {callPlus.Count,6:N0}, {Extra(callPlus) / (double)callPlus.Count:P1} on no annotated gene   -: {callMinus.Count,6:N0}, {Extra(callMinus) / (double)callMinus.Count:P1} on no annotated gene");
+            }
             if (tunedOn) continue;
             // The caps: what the genome's own annotation would be worth, under the chain score, to the coding table and to the splice sites.
             var six = DecodeGenome(strands, Make((own.AnnotatedHexamerTable, own.CodonTable), true, true, p), null, true).Kept;
