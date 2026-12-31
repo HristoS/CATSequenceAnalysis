@@ -952,6 +952,17 @@ On the catalogue (58,141 BV-BRC records plus 131 annotated eukaryotes, 64.3M gen
     - **Consequence:** whether the conserved 10–14 nt zone is a branch point or a 3′-splice-site element stays open. The one direct test
       would need ribo-depleted total RNA with far more depth, which is a new download and a decision for the author, not a step of this card.
       No distance distribution was read, by design.
+    - **The pilot on rRNA-depleted and total-RNA runs finds none either** (2026-12-30, `lariat_reads_check.cs --dir total`, 75 s). One run each
+      of the two small studies that name rRNA depletion in their methods: `SRR18430054` (PRJNA818612, 24,377,569 reads of 50 nt) and
+      `SRR12036538` (PRJNA640098, stranded, RiboZero-depleted, 29,657,301 reads of 65 nt), 54.0 M reads in all. The detector passes its
+      self-test again (2,235 of 2,240 synthetic lariat reads). **4 introns carry a stage-2 read against a rule of 200, and the decoys are 27.1%
+      of the real count against 10%.** The hits are not lariats: the base before the jump is G in 84.1% and T in 15.3%, A in 0.6%, and 167 of the 170
+      come from one intron in one run. The libraries are not empty of unspliced RNA (51,140 reads in the stranded run carry an intron's 5′ end
+      in the body of the read, 0.17%), so this is not a library with no pre-mRNA; it holds no lariats at this depth.
+    - **So 108.8 M reads across seven public *A. fumigatus* runs, poly-A or depleted, give no lariat.** The direct test of whether the conserved
+      10–14 nt zone is a branch point cannot be made with public data of this kind at this depth; a larger set from the same studies would
+      only be worth pulling on a reason this pilot does not give. What would be needed is RNA made to hold lariats (for example a
+      debranching-enzyme mutant or nuclear RNA), which is general knowledge here and not something checked for this species.
   - *Three choices the card left open, fixed in the script and reported:* `GG/UU` uses the measured +0.47 rather than the −0.5 the NNDB prints
     for structure prediction; the `GGUC/CUGG` three-stack special case and the per-G·U-end term are left out; and a stack whose two pairs are
     not both Watson–Crick or G·U has no table entry and contributes nothing. Introns too short to span the band (0.0–0.6%) are truncated, not
